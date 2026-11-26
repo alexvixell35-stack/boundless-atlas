@@ -44,7 +44,7 @@ try {
   $fail=0
   & '.\unit.exe' (Join-Path $OutDir 'atlas-oop.dll') (Join-Path $OutDir 'unit-work')
   if($LASTEXITCODE -ne 0){$fail++}
-  foreach($m in 'full','off','noapex','noplugin','badhash','nots3native','noscript'){
+  foreach($m in 'full','off','noapex','noplugin','badhash','nots3native','noscript','late'){
     & '.\roundtrip.exe' $m (Join-Path $OutDir 'oop_host.exe') (Join-Path $OutDir "rt-$m")
     if($LASTEXITCODE -ne 0){$fail++; Write-Host "  log: $(Join-Path $OutDir "rt-$m\atlas.log")"}
   }

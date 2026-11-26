@@ -87,6 +87,16 @@ static DWORD WINAPI SceneQuadTree(LPVOID) {
   return 0;
 }
 
+static char g_ini[MAX_PATH];
+static DWORD g_stamp;
+// The start-up patches, once: from DllMain, or from the store's worker when [PagedLots] Oop=1 and its gate passed.
+void AtlasPatchesApply() {
+  static volatile LONG once;
+  if (InterlockedExchange(&once, 1)) return;
+  PhysicsRoot(g_ini);
+  World8192Install(g_ini, g_stamp);
+}
+
 BOOL WINAPI DllMain(HINSTANCE self, DWORD why, LPVOID) {
   if (why != DLL_PROCESS_ATTACH) return TRUE;
   DisableThreadLibraryCalls(self);
@@ -101,8 +111,10 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD why, LPVOID) {
   const char* name = strrchr(exe, '\\');
   Log("atlas " ATLAS_VERSION " built " __DATE__ " " __TIME__ ", %s link stamp 0x%08X", name ? name + 1 : exe, stamp);
   strcpy(path + n - 3, "ini");
-  PhysicsRoot(path);
-  World8192Install(path, stamp);
+  strcpy(g_ini, path); g_stamp = stamp;
+  // docs/025 §6.1: with the region store on, nothing is patched before its gate passes (oop.cpp calls AtlasPatchesApply)
+  if (GetPrivateProfileIntA("PagedLots", "Oop", 0, path) == 1) Log("patches: held until the region store gate passes ([PagedLots] Oop=1)");
+  else AtlasPatchesApply();
   if (g_log) { fclose(g_log); g_log = NULL; }
   strcpy(path + n - 3, "log"); strcpy(g_logPath, path);
   HANDLE t = CreateThread(NULL, 0, SceneQuadTree, NULL, 0, NULL); // runs once the loader lock is released; read only

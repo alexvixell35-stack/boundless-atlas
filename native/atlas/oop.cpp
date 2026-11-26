@@ -44,16 +44,32 @@ static char g_notice[320];           // the sentence for the main menu / in-play
 static int g_on, g_verbose;
 static wchar_t g_log[MAX_PATH];
 static CRITICAL_SECTION g_cs;        // verify queue, results, rate limit
+static CRITICAL_SECTION g_decide;    // the one gate verdict: armed (patches in) or stood down, never both
+static volatile LONG g_at;           // the gate check in progress (1-7), for a verdict forced by the world load
 static volatile LONG g_scriptGate = -1;  // D6: -1 no report yet, 0 ok, else the script half's reason code
 static DWORD g_scriptWaitMs = 600000;
 static DWORD g_stamp;                // TS3W.exe link stamp: pages are sealed with it
 
 // ---- log: one line per call, appended to atlas.log; identical keys rate-limited ----
 
+// One write per line on an append-only handle: the OS puts it at the end, so lines of other threads (pagedlots.cpp,
+// atlas.cpp) never overwrite it.
+static void Append(const char* tag, const char* text) {
+  char line[1100];
+  int n = _snprintf(line, sizeof line - 2, "%s%s", tag, text);
+  if (n < 0 || n > (int)sizeof line - 2) n = (int)sizeof line - 2;
+  line[n++] = '\n';
+  HANDLE f = g_log[0] ? CreateFileW(g_log, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, 0, NULL) : INVALID_HANDLE_VALUE;
+  if (f == INVALID_HANDLE_VALUE) return;
+  DWORD put = 0;
+  WriteFile(f, line, (DWORD)n, &put, NULL);
+  CloseHandle(f);
+}
 static void LogV(const char* fmt, va_list a) {
-  FILE* f = g_log[0] ? _wfopen(g_log, L"a") : NULL;
-  if (!f) return;
-  fputs("atlas:oop ", f); vfprintf(f, fmt, a); fputc('\n', f); fclose(f);
+  char s[1024];
+  _vsnprintf(s, sizeof s, fmt, a);
+  s[sizeof s - 1] = 0;
+  Append("atlas:oop ", s);
 }
 static void Log(const char* fmt, ...) { va_list a; va_start(a, fmt); LogV(fmt, a); va_end(a); }
 static struct { DWORD key; int n; } g_seen[32];
@@ -129,10 +145,14 @@ static bool Call(uint32_t svc, uint32_t op, uint32_t arg, const void* in, uint32
 static bool StandDown(int check, const char* fmt, ...) {
   char what[240];
   va_list a; va_start(a, fmt); _vsnprintf(what, sizeof what, fmt, a); va_end(a); what[sizeof what - 1] = 0;
-  g_check = check;
-  _snprintf(g_notice, sizeof g_notice, "Boundless Atlas is off: %s", what); g_notice[sizeof g_notice - 1] = 0;
-  Log("[Atlas] stood down: D%d: %s", check, what);  // before the state: whoever sees the state finds the line
-  InterlockedExchange(&g_state, kOopStoodDown);
+  EnterCriticalSection(&g_decide);
+  if (g_state == kOopGate) {  // the first verdict counts; a later one (the worker after a forced stand-down) is dropped
+    g_check = check;
+    _snprintf(g_notice, sizeof g_notice, "Boundless Atlas is off: %s", what); g_notice[sizeof g_notice - 1] = 0;
+    Log("[Atlas] stood down: D%d: %s", check, what);  // before the state: whoever sees the state finds the line
+    InterlockedExchange(&g_state, kOopStoodDown);
+  }
+  LeaveCriticalSection(&g_decide);
   return false;
 }
 
@@ -148,6 +168,7 @@ static const char* PluginStateText(uint32_t s) {
 }
 
 static bool Gate() {
+  g_at = 1;
   HMODULE apex = NULL;
   for (int i = 0; i < 200 && !(apex = GetModuleHandleW(L"ApexRadiance.asi")); i++) Sleep(50);  // ASI load order: up to 10 s
   if (!apex) return StandDown(1, "Apex Radiance (ApexRadiance.asi) is not loaded: install Apex Radiance");
@@ -158,6 +179,7 @@ static bool Gate() {
   if (abi >> 16 != kApexOopAbi >> 16) return StandDown(1, "Apex plugin ABI 0x%08X, Atlas needs major %u: install matching versions", abi, kApexOopAbi >> 16);
   Log("D1 pass: ApexRadiance.asi, plugin ABI 0x%08X", abi);
 
+  g_at = 2;
   uint32_t hs = kApexOopHostOff;
   for (int i = 0; i < 200 && (hs = pHostState()) != kApexOopHostReady && hs != kApexOopHostGone; i++) Sleep(50);
   if (hs != kApexOopHostReady)
@@ -165,11 +187,13 @@ static bool Gate() {
                      hs == kApexOopHostGone ? "gone" : hs == kApexOopHostStarting ? "not answering" : "off");
   Log("D2 pass: restart host ready");
 
+  g_at = 3;
   ApexOopServiceInfo info = {};
   g_svc = pService(kAtlsTag, &info);
   if (!g_svc) return StandDown(3, "%s (plugin state %u)", PluginStateText(info.state), info.state);
   Log("D3 pass: plugin ATLS service %u, version %u, ABI 0x%08X", g_svc, info.pluginVersion, info.abi);
 
+  g_at = 7;
   static BYTE ping[256 << 10], back[256 << 10];
   for (DWORD i = 0; i < sizeof ping; i++) ping[i] = (BYTE)(i * 131 + 7);
   uint32_t n = 0;
@@ -177,6 +201,7 @@ static bool Gate() {
     return StandDown(7, "the Apex helper channel failed its 256 KB echo (%u bytes back)", n);
   Log("D7 pass: 256 KB echo compared");
 
+  g_at = 4;
   AoHelloIn hi = { kAtlasOopProto, kPageFormat, ATLAS_PAGECORE_HASH, g_stamp, (uint32_t)g_verbose, 0 };
   AoHelloOut ho = {};
   if (!Call(g_svc, kAoHello, 0, &hi, sizeof hi, &ho, sizeof ho, &n, "hello") || n != sizeof ho)
@@ -186,6 +211,7 @@ static bool Gate() {
                      kAtlasOopProto, ho.proto, kPageFormat, ho.pageFormat, ATLAS_PAGECORE_HASH, ho.pageCoreHash);
   Log("D4 pass: Hello match, protocol %u, page format %u, page core 0x%08X, plugin %u", ho.proto, ho.pageFormat, ho.pageCoreHash, ho.pluginVersion);
 
+  g_at = 5;
   // shortcut: D5 checks presence and the caps block version only; the version range is open with s3 (docs/025 §11 item 1)
   HMODULE s3 = GetModuleHandleW(L"ts3native.asi");
   const uint32_t* caps = s3 ? (const uint32_t*)GetProcAddress(s3, "ts3native_caps") : NULL;
@@ -193,6 +219,7 @@ static bool Gate() {
   if (caps[0] < 1) return StandDown(5, "ts3native.asi caps version %u is not supported", caps[0]);
   Log("D5 pass: ts3native.asi, caps version %u", caps[0]);
 
+  g_at = 6;
   for (DWORD w = 0; g_scriptGate < 0 && w < g_scriptWaitMs; w += 50) Sleep(50);
   if (g_scriptGate < 0) return StandDown(6, "the Atlas script half did not report ts3fixes in %lu s: install mods/atlas and sims3-modernization's ts3fixes", g_scriptWaitMs / 1000);
   if (g_scriptGate) return StandDown(6, "the script half reports ts3fixes missing, of an unsupported version or a needed switch off (code %ld)", g_scriptGate);
@@ -215,8 +242,7 @@ static void Drain() {
   for (uint32_t i = 0; i < g_host.lines && p < end; i++) {
     size_t len = strnlen(p, end - p);
     if (len == (size_t)(end - p)) break;
-    FILE* f = _wfopen(g_log, L"a");
-    if (f) { fprintf(f, "atlas:oop-host %s\n", p); fclose(f); }
+    Append("atlas:oop-host ", p);
     p += len + 1;
   }
 }
@@ -245,10 +271,19 @@ static void VerifyStep() {
   }
 }
 
+void AtlasPatchesApply();  // atlas.cpp: the world-size patches, held while [PagedLots] Oop=1 until the gate passes
+
 static DWORD WINAPI Worker(LPVOID) {
   if (!Gate()) return 0;
-  InterlockedExchange(&g_state, kOopArmed);
-  Log("armed: service %lu, D1-D7 pass", g_svc);
+  EnterCriticalSection(&g_decide);
+  const bool armed = g_state == kOopGate;  // else the world load gave up waiting and Atlas stood down
+  if (armed) {
+    Log("armed: service %lu, D1-D7 pass; world-size patches now", g_svc);
+    AtlasPatchesApply();
+    InterlockedExchange(&g_state, kOopArmed);
+  }
+  LeaveCriticalSection(&g_decide);
+  if (!armed) return 0;
   double lastDrain = 0, lastSummary = Us();
   while (g_state == kOopArmed) {
     VerifyStep();
@@ -312,6 +347,16 @@ int AtlasOopSaveOk(int needsPageCopies) {
 
 // D6, from the script half at script load: 0 = ts3fixes present with the needed switches, else its reason code.
 void AtlasOopScriptGate(int code) { InterlockedExchange(&g_scriptGate, code); }
+
+int AtlasOopState();
+// From the script half at world load start (sim thread): wait for the verdict, so the world-size patches are in before the
+// world loads, or Atlas is off for the session. No verdict in ms: stand down; patching a world in load is never done.
+int AtlasOopWaitVerdict(DWORD ms) {
+  if (!g_on) return 0;
+  for (DWORD w = 0; g_state == kOopGate && w < ms; w += 20) Sleep(20);
+  if (g_state == kOopGate) StandDown(g_at ? g_at : 1, "the dependency gate did not decide before the first world load (at D%ld after %lu s)", g_at, ms / 1000);
+  return AtlasOopState();
+}
 // low byte: state (0 off, 1 gate, 2 armed, 3 stood down, 4 host lost); next byte: the failed check (1-7)
 int AtlasOopState() { return (int)g_state | g_check << 8; }
 const char* AtlasOopNotice() { return g_notice; }
@@ -320,6 +365,7 @@ int AtlasOopStatus() { if (g_on) Summary("status"); return AtlasOopState(); }
 // Reads the switches and starts the worker. dir: folder of atlas.ini / atlas.log with a trailing backslash.
 void AtlasOopBoot(const wchar_t* dir, DWORD linkStamp) {
   InitializeCriticalSection(&g_cs);
+  InitializeCriticalSection(&g_decide);
   wchar_t ini[MAX_PATH];
   _snwprintf(ini, MAX_PATH, L"%satlas.ini", dir); ini[MAX_PATH - 1] = 0;
   _snwprintf(g_log, MAX_PATH, L"%satlas.log", dir); g_log[MAX_PATH - 1] = 0;
@@ -342,7 +388,8 @@ void AtlasOopTestScriptWait(DWORD ms) { g_scriptWaitMs = ms; }
 
 static const DWORD kHostStamp = 0x52DEC247, kHostSize = 0x00E5A000, kScriptHostPP = 0x011EE514, aAddIcall = 0x00E82550; // as pagedlots.cpp
 
-static void __cdecl IcOopGate(int code) { AtlasOopScriptGate(code); }
+// code: D6 from the script half (0 = ts3fixes and its save gate present); wait 1 at world load start (blocks up to 10 s)
+static void __cdecl IcOopGate(int code, int wait) { AtlasOopScriptGate(code); if (wait) AtlasOopWaitVerdict(10000); }
 static int __cdecl IcOopState() { return AtlasOopState(); }
 static int __cdecl IcOopSaveOk(int needsCopies) { return AtlasOopSaveOk(needsCopies); }
 static int __cdecl IcOopStatus() { return AtlasOopStatus(); }
