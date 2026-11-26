@@ -19,7 +19,7 @@ section. Features: **P0** load a world above 2048 m at all; **P1** paged-lot pro
 own staged loader build A (docs/023 §9); **regions** region files, switch mode, manifest (docs/022); **freeze** frozen
 home copy, FZ (docs/022 §11, s3 docs/361); **rebase** live rebase, window mode (docs/022 §8); **seedSims** s3 docs/361
 seed-only far Sims; **W8192** 8192 m patches (docs/008, 010, 026); **OOP** out-of-process store (docs/025); **rings**
-fog, imposter pager, save guard (docs/019, 021, 028, 029); **CAW** CAW tool jobs (docs/005, 009, 028b7).
+fog, imposter pager, save guard (docs/019, 021, 028, 029); **CAW** CAW tool jobs (docs/005, 009, 028b7); **bareSq** bare-square stand-ins (docs/043; rows G-480..G-485, past the docs/041 block G-470..G-479).
 
 How the rows were made: five read passes, one per doc group, each listing every open item of its docs, then merged
 here. Rows keep their source, so a gap that several docs name appears once per source group (for example the
@@ -294,7 +294,7 @@ Severity: **GAME** = blocks a game run, **SHIP** = blocks a ship, **NICE** = nic
 | G-181 | 022 §4.3 | EA behaviour for a world file edited under a save [community]; region reset offer for "changed under the save" not built | regions | SHIP | game job: edit region, load old save | 1 game job + 1 h build |
 | G-182 | 022 §3.1, Q-E, docs/027 §2.2 | where blocks go: 022 `blocks/` subfolder vs docs/027 top level of `InstalledWorlds`; whether EA reads `InstalledWorlds` subfolders [unknown, docs/027] | regions | SHIP | static: EA world list scan; or no-mod game check | 30 min + 1 game job |
 | G-183 | 022 [RF] §5.3 manifest | `seaLevelM` taken from `--sea`: where a world stores its sea level not known (docs/004 Q4) | regions | SHIP | static read of world resource with sea height (`0xC61670` reader) | 30-60 min |
-| G-184 | 022 [RF] §5.3 gaps, §3.4 step 2 | layer objects (`0x4D1A5589`, `0x04A4D951`) not cut: transforms not decoded, stay in main region | regions | SHIP | static decode of layer object transforms (docs/004 §3.7) | 1-2 h |
+| G-184 | 022 [RF] §5.3 gaps, §3.4 step 2 | layer objects (`0x4D1A5589`, `0x04A4D951`) not cut: transforms not decoded (position decoded since docs/043 §1.1, rest G-483), stay in main region | regions | SHIP | static decode of layer object transforms (docs/004 §3.7) | 1-2 h |
 | G-185 | 022 [RF] §5.3 gaps, §9 MR-3, §3.4 step 6 | blocks and proxies: rebuild, staleness, proxy bake (docs/019 §3), gate junction merge in `world-stitch.ts`: not built | regions, rings | SHIP | build | 3-5 h + 2 CAW jobs |
 | G-186 | 022 [RF] §5.3 gaps | installer step (copy into real `InstalledWorlds`, docs/027 rule 7) and `.sims3`/save-side rules not in the tools | regions | SHIP | build installer step | 1-2 h |
 | G-187 | 022 §9 MR-4 | load check in `atlas.asi` (closed regions, message, sidecar hashes) not built; [RF] `checkSet()` is its reference | regions | SHIP | build + 2 game jobs | 2-3 h + 2 game jobs |
@@ -550,6 +550,12 @@ Severity: **GAME** = blocks a game run, **SHIP** = blocks a ship, **NICE** = nic
 | G-444 | 039 §2.3 | largest-free-block loss per world switch over many legs (one round trip measured: 0 MB) | regions | NICE | T6: s3 `travel-3x-session`, five legs | 1 job |
 | G-445 | 039 §3.2, I-039-3 | native limit on world entries per save; away-to-away travel leg (region A to B, neither home); Traveler's handling of it not read | regions | SHIP | read Traveler's departure flow (cite only); T7 trip to three installed worlds + reload | 30 min static + 1-2 jobs |
 | G-446 | 039 §3.2 item 3 | compat with NRaas Traveler when both replace the departure flow | regions, compat | SHIP | stand-down rule per s3 compat track | design 30 min |
+| G-480 | 043 §1.2, I-043-1 | resident in-process cost of one layer deco object (native half, scene node, script half); 2-5 KB assumed | bareSq | NICE | `[MemDiag]` A/B on a generated world with N deco objects placed and removed | 2 jobs |
+| G-481 | 043 §1.2 | residency of the per-256 m terrain cell resources `0x033B2B66` / `0xAE39399F` (15.8 KB of file per 64 m square): all resident, or camera-bound | bareSq, W8192 | NICE | static read of their loader and free path | 30-60 min |
+| G-482 | 043 §1.2, I-043-2 | in-process share of terrain chunk meshes on the bridge (CPU copies before the idle free) | bareSq | NICE | rides docs/041 G3 | rides job |
+| G-483 | 043 §1.1 | rest of the world-file object record after x, y, z (rotation, scale, catalog key) not decoded | regions, bareSq | NICE | static decode against CAW `.layer` files | 1 h |
+| G-484 | 043 §1.1 | water squares of Isla Paradiso not told apart (sea-level guess from lot heights fails: lots on water) | bareSq | NICE | read the world's sea level from the water resource | 30 min |
+| G-485 | 043 §4, BS-1 | side effects of destroying and re-creating a layer deco object with its world-file id (holders, scene, routing footprint) | bareSq | NICE (SHIP if built) | static read; one save census job | 1.5-2 h + 1 job |
 
 ## 5. docs/022 kill criteria status (§10)
 
