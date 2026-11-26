@@ -229,3 +229,18 @@ as far as pattern scans reach. What it lacks are three world-check rules (U1-U3)
 | I-037-4 | The cell A* node cap bounds one lot or room leg, not a world route | s3 644 §8 call graph | inferred |
 | I-037-5 | `0x6B6EC0` belongs to the lighting system (light grid) | neighbour tags | inferred |
 | I-037-6 | No routing code forms products of absolute coordinates | not found by this pass | open, T3 |
+
+## 7. World-check rules (T2, built 2026-11-26)
+
+Rules 1-4 of §3 are in `tools/world-empty.ts` `engineRules()` on branch `feature/w8192-world-rules-1126` (not
+merged), run by `check` in every mode; HS-6 takes the ini Y with `--scene-y`. Self-check has a pass and a fail case
+per rule, and each rule removed in turn fails it. `AtlasStrip_8192.world` passes (terrain top 16.3 m, paint header
+max height 100 m). Rule 3 does not count objects standing on the top (no object heights in the world file).
+
+## 8. HS-1 mitigation design
+
+See docs/040. Chosen: a size-gated pre-reserve of the three terrain blocks at ASI start, served through five call
+patches (`0xC884A5`, `0xAA86FB` allocations; `0xC87C3F`, `0xC88437`, `0xAA87ED` frees), default off, released
+under address-space pressure; with s3 docs/360 `UnloadOnLive` and an Edit Town / bulldoze refusal as fallback. T1
+(docs/040 §8) decides whether it is needed. New fact for I-037-2: the optimizer allocation has no null check
+(`0xC884AA`), the height map allocation has one (`0xAA8700`) [verified, docs/040 V-040-1/2].
