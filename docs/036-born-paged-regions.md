@@ -1,60 +1,50 @@
 # 036. Born-paged region loads: skip far lots at load, page them in later (2026-11-26)
 
-Question (Rodney, 2026-11-26): when a region world loads, can far lots start out paged (pages on disk from the
-tools or an earlier visit) instead of EA creating every lot and object and Atlas paging them out afterwards?
-docs/033 puts lot and object instantiation at about 26% (~10 s) of a 36-43 s region switch, so this looked like
-the main lever. Conditions: the save stays loadable without Atlas (every lot complete), household lots, the active
-lot and lots with a household or selected Sim in or near them are never skipped, and the kill criterion is "no
-guaranteed vanilla-loadable save".
+Question (Rodney, 2026-11-26): when a region world loads, can far lots start out paged instead of EA creating every
+lot and object and Atlas paging them out afterwards? docs/033 puts lot and object instantiation at about 26% (~10 s)
+of a 36-43 s region switch.
 
-Static only: no build, no game run. Read for this doc: docs/012 §4 (O7), 013, 016, 020, 022 (regions), 023 (Loader
-A, §9.10), 029 (save guard), 031 §11 (SaveBracket v2), 033 (switch phases); `native/atlas/pagedlots.cpp`,
-`loadera.inl`, `mods/atlas/src/PagedLots.cs`, `SaveBracket.cs` on main (0.3.6). Disassembly: capstone 5.0.7 on
-`sims-3-modernization/game-copy/bin/TS3W.exe` (Steam 1.67, link stamp `0x52DEC247`, image size `0xE5A000`); xrefs by
-a rel32 and immediate scan of the same image. Managed: decompiled ScriptCore in `game-copy/decompiled/` (local only).
-EA app 1.69 is not checked.
+**History.** The first pass of this doc (commit `e96a47a`, as docs/035) kept the no-mod rule "a save loaded without
+Atlas is complete" and stopped at the kill criterion: travel saves cannot be refused, so a skipped lot could reach a
+save empty. **Rodney reopened it the same day with a relaxed rule ("Relax for all saves"):** any save, the main
+world's included, may hold skipped far lots empty, with their contents kept outside the save; a save loaded without
+Atlas shows those lots empty. Household, active and near-household lots are still never skipped (unknown counts as
+household), and no Atlas data goes inside `.sims3`. This version is the design and build under that rule.
+
+Read for this doc: docs/012 §4 (O7), 013, 016, 020, 022 (regions), 023 (Loader A, §9.10), 027 (rule 6), 029 (save
+guard), 031 §11 (SaveBracket v2), 033 (switch phases), 038 §5 (hard stops for born-paged lots); `native/atlas/
+pagedlots.cpp`, `loadera.inl`, `mods/atlas/src/PagedLots.cs`, `SaveBracket.cs` on main (0.3.6). Disassembly:
+capstone 5.0.7 on `sims-3-modernization/game-copy/bin/TS3W.exe` (Steam 1.67, link stamp `0x52DEC247`, image size
+`0xE5A000`); xrefs by a rel32 and immediate scan of the same image. Managed: decompiled ScriptCore and gameplay
+assemblies in `game-copy/decompiled/` (local only). EA app 1.69 is not checked. Apex PR #159 (save companions) read
+on GitHub as data.
 
 Tags: **[verified]** = read in the disassembly or decompiled code in this pass; **[verified NNN]** = from that doc,
-not re-checked; **[inferred]** = reasoning or estimate, not checked.
+not re-checked; **[inferred]** = reasoning or estimate, not checked; **[built]** = in the code of this branch, not
+run in a game.
 
 ## 0. Verdict
 
-**Stop after the doc: kill criterion met. Phase 1 is not built and no queue was written.**
+**Built behind `[PagedLots] BornPaged=0` (default off), self-checks pass, not run in a game; the s3 queue
+`atlas-born-paged-1126` is written and dry-run checked.**
 
-1. **The skip itself is cheap and clean, but only for one kind of load.** EA loads a lot's objects through one
-   virtual call, lot vtable `+0x24` (`0xC70320`), made from `Lot_LoadObjectLayer 0xACE0D0` after the empty object
-   layer exists; one pointer swap at `0x0106528C` can skip it per lot (§1). That is safe only when the script state is
-   per lot (script context `+0x42` = 0): a load from a `.world` file, so a new game or the **first** visit of a region.
-   A load from a save (every revisit of a region, every normal load) carries one world-level script stream, and EA's
-   managed reader creates **every** record of it eagerly and runs each one's post-load (§2). Skipping the native side
-   there leaves unbound managed copies of the skipped objects that other objects may hold. Blocked until someone
-   filters that stream, which is the transcoder docs/012 §4 says nobody has.
-2. **A vanilla-loadable save cannot be guaranteed.** A skipped lot has an empty object layer, so EA's save would
-   write it empty. The save cannot be written from the page either (§3.2): a save's script state is one world-level
-   stream and a page's is a per-lot stream. So every skipped lot must be paged in before any save. A normal save can
-   be refused while one is left (SaveBracket gate, kill-safe). **A travel save cannot be refused** (`SaveTravel`'s
-   result is ignored by `GameStates` [verified 031]), and a region switch is an EA travel. If one page-in fails during
-   the pre-travel drain, the source region's `.nhd` is written with that lot empty or partly created. P1's page-in
-   has never run in a game (docs/020), so its failure rate is unknown, and no travel gate exists that could page in
-   first and cancel the travel on failure. **This is the kill.**
-3. **Even with a travel gate the gain is mostly a deferral, not a saving** (§5). EA always saves the source region
-   before it loads the next one (phase S of docs/033, ~31%). Under the no-mod rule that save must page in every lot
-   the previous load skipped, so the ~0.85 ms per object saved at load is paid back at the next switch. Net per round
-   trip: about 0 ± 3 s on a 36-43 s switch [inferred]. What stays is a shorter first-visit load screen and fewer
-   resident and ticking objects **between** load and the first save (or autosave).
-4. **With the default rings a 2048 m class region has almost no D0 lots.** The D1 ring reaches 2,304-2,560 m
-   (docs/019 §3, corrected by docs/021 §8). Only the far corners of a region can be D0, and only from a viewer in the
-   opposite corner [inferred from the ring table]. On a filled 8192 m world most lots are D0, but there the first save
-   would page every lot in, which is exactly the memory docs/012 says does not fit.
-
-**What would change the verdict** (Rodney's call, not an agent's):
-
-- **Relax the no-mod rule for regions** to docs/012 §4's earlier wording ("the save holds resident lots only; a save
-  opened without the mod shows far lots unfurnished", accepted there). Then born paged is a real saving, not a
-  deferral, but phase 2 (world-level loads, §2) is still needed for revisits.
-- **A travel gate:** page in every skipped lot when travel is committed (Atlas's own region switch, EA vacation,
-  university, the travel phone) and cancel the travel on any failure. Only that makes the guarantee hold for travel
-  saves. Even then the gain is the deferral of point 3.
+1. **The skip is one pointer swap and is safe only for per-lot loads** (§1): lot vtable `+0x24` slot `0x0106528C`.
+   A load from a `.world` file (new game, first visit of a region) has per-lot script state and can skip a lot. A
+   load from a save cannot (§2): EA reads the whole world-level script stream eagerly.
+2. **Under the relaxed rule save loads do not need to skip.** A lot that stays empty is saved empty; the next load
+   from that save loads an empty lot at no cost, and the lot's contents come from the **world file**, which never
+   changes while the game runs (§3). So the gain is no longer a deferral: every load of every save pays nothing for
+   a lot that nobody went near, until someone does (§5).
+3. **The page of a born lot is EA's world file**, not a P1 page: it is the exact source EA was about to read, it is
+   valid for every game made from that world, and it needs no Atlas page file. Per save Atlas keeps only a small
+   manifest (which lots are still empty, the world file's size and time) next to P1's pages (§6).
+4. **The skip list is narrow by design**: community lots only, no household, not a purchasable venue type, P1's
+   `Refusal`, and none of the docs/038 §5 pins (§4, §7). Residential lots are never skipped, so story progression,
+   NPC residents and real estate never see an empty home.
+5. **Open, for the queue to answer:** P1's page-in has never run in a game (docs/020); a deferred per-lot load
+   without the world-start events equals EA's load (I-036-2, checked by the census, lot worth and T9); the world
+   file's package vtable is `0xFB2600` (logged at runtime); how many lots survive the pins (T8; a 2048 m region
+   with default rings has few D0 lots anyway).
 
 ## 1. Where EA's load can skip a lot (Steam 1.67)
 
@@ -117,73 +107,189 @@ docs/016 §1 [verified 016]). At load:
 So with the native objects of a lot skipped, every managed object of that lot is still built, never bound, runs
 its post-load (which may register itself somewhere), and stays referenced by whatever held it (docs/013 §5: Sims,
 world-layer spawners, descriptions, other lots). A later page-in makes a second copy. Skipping needs those records
-removed from the stream before `BeginLoadObjects`, with every index in the stream renumbered: a transcoder. Not
-attempted here.
+removed from the stream before `BeginLoadObjects`, with every index in the stream renumbered: a transcoder (§10).
 
-## 3. The save
 
-### 3.1 Requirement
+## 3. The save under the relaxed rule
 
-The no-mod rule: a save loaded without Atlas must be complete. EA saves a lot with lot vtable `+0x28` (`0xC6F520`)
-from its live object vector (docs/016 §1 [verified 016]). A skipped lot's vector is empty, so the lot is saved empty.
+EA saves a lot with lot vtable `+0x28` (`0xC6F520`) from its live object vector (docs/016 §1 [verified 016]). A
+skipped lot's vector is empty, so the lot is saved empty, which is now allowed. What the save path must still never
+do is write a **half-built** lot (some objects created, the rest not):
 
-### 3.2 Writing the lot from its page instead: not possible
-
-- Native part: a lot's object list resource could be copied from the source package into the save package.
-- Script part: no. The save holds one world-level script stream with indices across all lots; a page (or a world
-  file) has per-lot script state or none at all (world files carry no script indices for lots, docs/013, docs/016
-  [verified 016]). Objects created from a world file get fresh script objects by class name at load (host `+0xE4`),
-  so their saved state does not exist anywhere until they are instantiated. Merging needs the same transcoder as §2.
-
-### 3.3 Paging in before the save
-
-| Save path | Mechanism | Guaranteed? |
+| Save path | What born paged does | Tag |
 |---|---|---|
-| Normal save (menu, autosave, NRaas Saver, harness) | SaveBracket gate (docs/031 §11): page in every skipped lot inside the gate; any left returns `kRefuseCode` 4281420, EA shows its save-failed dialog, the file is untouched [verified 031]. Native backstop: a save-guard source in rings (`AtlasSaveBlock`) while a lot is skipped, which `0x742A50` refuses with `SaveGuard=1` | **yes**: an incomplete save is never written |
-| Travel save (`SaveTravel`: region switch, vacation, university) | the same gate runs, but a nonzero code is logged as `travel-unrefusable` and the save goes on [verified 031, `SaveBracket.TravelHook`] | **no**: one failed page-in writes that lot empty or partial into the source region's `.nhd` |
-| Saves outside SaveBracket | none known; SaveBracket's header says every path calls the two forwarders [verified 031] | as above |
+| Normal save (menu, autosave, NRaas Saver, harness) | SaveBracket gate `born` (order 30): refuses with `kRefuseCode` 4281420 while a born page-in is in flight (`IcBornGate` returns 1), EA shows its save-failed dialog and the file is untouched; the player is told once to retry | [built]; mechanism [verified 031] |
+| Travel save (region switch, vacation, university) | cannot be refused [verified 031]; loader A's drain handler (order 10) finishes the page-in in flight before EA writes (docs/023 §9.10.1), so the lot is complete | [built], drain [verified 023] |
+| Page-in failed half way | the lot stays in the session's set, rings save-guard source 6 `born-partial` is raised (`AtlasSaveBlock`), so with `SaveGuard=1` the native refusal at `0x742A50` blocks normal saves; P1's `Damage` marks the session | [built] |
+| Empty born lot, imposter | the gate clears `lot+0xBA` (imposter dirty) on empty born lots so no empty imposter is baked into the save | [built]; byte [verified 029] |
 
-Loader A's drain (docs/023 §9.10.1) is not the tool for this: it releases parked proxies of a page-in already in
-flight, it does not start page-ins, and it also cannot refuse a travel save.
+After every successful save the native half writes the manifest of the lots still empty (§6). A travel save that
+drains a page-in writes a manifest with that lot no longer listed.
 
-**Guarantee for travel needs a gate before the travel is committed:** page in every skipped lot when the player (or
-Atlas's switch, docs/022 S-1) commits to the travel, and cancel the travel if one fails. Nothing like it exists in
-Atlas or sims3-modernization. Without it the kill criterion is met.
+The empty lot's cached values may be saved too: `Lot.PostWorldLoad` calls `UpdateCachedValues` and
+`UpdateCachedCost` stores `World.GetLotWorth` (land only on an empty lot) into `mSavedData.mCachedCost`, a saved
+field (decompiled `Lot.cs` `UpdateCachedCost`, `PostWorldLoad`) [verified]. After a page-in the script half calls
+`UpdateVirtualResidentialSlots` and `UpdateCachedValues(true)` (§7) [built]. A save loaded without Atlas keeps the
+land-only cost for a lot that is empty anyway.
 
-## 4. Household rule and no-mod rule (as designed, for the record)
+## 4. Which lots are skipped (household rule, residents, story progression, real estate)
 
-- **Never skipped:** the active lot (`lot+0xC1`, natively in the thunk) and anything the native side cannot judge.
-  At `LoadLots` time the active household is not known to native code, so the skip list is the script half's,
-  written with P1's `Refusal` rules (household home and property, a household living there, houseboats, rabbit holes,
-  urnstones) and armed for the next load only. A lot that a household or selected Sim nears or refers to, or that
-  becomes active or owned, is paged in at once (loader A's `HurryReason`). With no active household (a new game before
-  the household is picked) every skipped lot is paged in at once: unknown scope counts as household.
-- **No-mod:** §3. A world-file first visit is the only skippable case, and the save after it must contain every lot.
+The skip list (`ts3native\lw\born-skip\<world file name>.txt`) is written by the script half's `born mark <n>` in a
+session loaded from that world file, and used at the **next** load of that world file. Only lots that pass **all**
+of these are listed [built]:
+
+- **Community lot, no household** (`IsCommunityLot`, `Household == null`), not the world lot. Residential lots are
+  never listed: **decision for NPC residents: never skip a lot with residents** (and never a residential lot at all),
+  rather than keeping residents valid on an empty home. EA story progression moves families only into vacant
+  residential lots, so it never sees a skipped lot as vacant [inferred from the residential-only rule]; a lot that
+  becomes a home or gets a household later is paged in at once (`HouseholdRefusal`).
+- **Not a purchasable venue type** (`RealEstateData.IsPurchasableType(CommercialLotSubType)` false): real estate
+  prices and sells a lot by its contents, so a skipped venue would be listed at land value. Furnished houses are
+  residential and never skipped, so the docs/038 real-estate case does not arise.
+- **P1's `Refusal`** with a fresh scope: no household home or property, no Sim on or near, nothing a Sim routes to or
+  refers to, no rabbit hole, urnstone or houseboat, only EA gameplay classes.
+- **None of the docs/038 §5 pins** (§7).
+- Farthest from the camera first, up to `n`.
+
+In the game, natively (thunk) a lot is never skipped when it is the active lot (`lot+0xC1`), the world is already
+loaded (`WM+0x41`), the script state is world-level (save load) or absent, the source is not a DBPF file package,
+the lot is not listed, or the set is full (512). The script half pages a born lot in once a second, one at a time,
+when the household or selected Sim nears it (FarM, 250 m) or refers to it, it becomes active, owned or a home, any
+Sim stands on it, or **Edit Town** opens (every born lot then pages in, so the player and EA's Edit Town code never
+see an empty community lot). With no active household (a new game before the family pick) nothing is paged and no
+rule is judged; the rules start with the household, and until then no household Sim simulates.
 
 ## 5. Expected gain
 
 | Item | Size | Tag |
 |---|---|---|
-| Object part of a lot load at world load | ~0.85 ms per object, 85-120 ms per lot including the renderer, which the skip keeps | [measured 033] |
-| Load-screen time saved on a first visit | far share of lots x ~9.7-10.5 s; with default rings on a 2048 m region about 0-10% of lots are D0, so 0-1 s | [inferred] |
-| Paid back before the next save | page-in through P1's path, docs/023 §4: 20-80 ms per ordinary lot | [inferred 023] |
-| Net per region round trip (A save + B load, B save + A load) | about 0 ± 3 s on 36-43 s: B's skipped lots are paged in at B's source save, and A loads from a save (world-level, no skip) | [inferred] |
-| Memory and per-tick cost between load and the first save or autosave | far lots' objects not resident and not ticking (docs/012: 115-253 MB per town of lot content at D2) | [inferred 012/019] |
+| Object part of a lot load | ~0.85 ms per object, 85-120 ms per lot including the renderer, which the skip keeps | [measured 033] |
+| **First visit** (world-file load) | skipped objects x 0.85 ms; e.g. 20 community lots x 150 objects = ~2.5 s of a 36-43 s switch | [inferred] |
+| **Revisit** (load from a save that holds the lots empty) | the same ~0.85 ms per object, every load, for as long as the lot stays empty: EA reads an empty lot | [inferred] |
+| **Round trip** (A save, B load, B save, A load) | no payback at the save: an empty lot is saved empty. Net = the skipped objects of B at B's load plus those of A at A's reload | [inferred] |
+| Page-in on approach | P1's path, docs/023 §4: 20-80 ms per ordinary lot, spread over ticks by loader A's dispatch when `LoaderA=1` | [inferred 023] |
+| Memory and per-tick cost | skipped lots' objects are never resident and never tick (docs/012: 115-253 MB per town of lot content at D2) | [inferred 012/019] |
+| Save size and save time | empty lots write no objects | [inferred] |
 
-Born paged pays off only if the save is allowed to hold resident lots only (docs/012 §4's earlier rule), and for
-revisits only once §2 is solved.
+Limits: the pins of docs/038 (§7) remove every lot with a counter, a vehicle, a parking space, a mailbox, ... so the
+skippable share of an EA town may be small (T8 measures it); with default rings a 2048 m region has 0-10% D0 lots,
+so `born mark` picks by distance from the camera, not by ring. The gain grows on large Atlas worlds, where most lots
+are far.
 
-## 6. Packages, if Rodney reopens it
+## 6. Page files as save data (retention, Apex save companions, missing pages)
 
-| Package | Work | Needs |
+- **What is stored.** Nothing inside `.sims3`. Per save and world: `ts3native\lw\<key>\<world>\born.<clock ticks,
+  16 hex>.txt`, a text manifest: header `atlas-born 1 guid=<game guid> ticks=<SimClock ticks at the save> size=<world
+  file bytes> time=<world file write time> src=<world file path, UTF-8>`, then one line per empty lot `<lot id>
+  <vanilla objects> <class census> <lot worth>`. `<key>` is P1's save key (`Key`: the save folder name, characters
+  `[A-Za-z0-9._-]`, others replaced, at most 100) [built]. The skip list `lw\born-skip\<world file>.txt` belongs to
+  the world file, not to a save.
+- **Matching at load.** A load from a save reads the manifest whose guid equals `LoadSaveManager.GetCurrentGameGuid()`
+  and whose ticks equal `SimClock.CurrentTicks` right after the load [built; I-036-7: the clock read at load equals
+  the one read in the save gate]. Lots in it that are empty in the loaded world become born lots of the session.
+- **Retention (docs/027 rule 6).** Keep the manifests of the newest 5 saves per save key and world (`kBornKeep`),
+  pruned after each write [built]. Older saves of the same folder then load with their lots empty (notice below).
+- **Apex PR #159 (save companions, open).** Declaration file `Documents\Electronic Arts\The Sims 3\Save companions
+  (Apex Launcher)\boundless-atlas.json`, so Apex copies, renames and deletes the folder with the save:
+
+  ```json
+  {"paths": ["Electronic Arts/The Sims 3/ts3native/lw/{key}"],
+   "key": {"allowed": "A-Za-z0-9._-", "replace": "_", "maxLength": 100}}
+  ```
+
+  The key is the save folder name with `.sims3`, the same rule as P1's `Key`. Open: check edge cases (a name with a
+  leading dot) against #159 when it merges; written by the Atlas installer once #159 is in Apex main, not now.
+- **Missing page.** The manifest is missing, or the world file's size or time differs (an EA patch or an expansion
+  install changed it): the lots stay empty, `atlas:born pages-missing <path>: <reason>` is logged, the player gets one
+  notice per session ("the page files of some far lots of this save are missing or the world file changed; those lots
+  stay empty") [built]. A born lot whose page-in finds a changed world file is refused the same way
+  (`born source not usable`).
+
+## 7. docs/038 fences (hard stops for born-paged lots)
+
+| Hard stop (docs/038 §5) | Fence | Tag |
 |---|---|---|
-| BP-0 | decision: no-mod rule for region saves (complete vs resident only) | Rodney |
-| BP-1 | travel gate: page in all skipped lots when travel is committed, cancel on failure; EA travel entry points mapped | static RE first; 1-2 h static, 2-4 h build |
-| BP-2 | skip thunk (`0x0106528C` swap, per-lot mode only, armed list, active-lot check), page-in from `lot+0x3A8`, SaveBracket gate, save-guard source, `[PagedLots] BornPaged=0` | P1 run first (its page-in has never run); 2-3 h build |
-| BP-3 | queue: Sunset Valley new game with N far lots armed, load time on vs off, census after page-in vs the off arm, save, reload with Atlas off | BP-2; 2 game jobs |
-| BP-4 | world-level loads: filter the save's script stream for skipped lots | transcoder, open research |
+| World-start registries and ~43 post-world-load fixups (beds, cribs, counters, bars, fish tanks, TVs, stereos, buffets, time portals, velvet ropes, pedestals, keystone panels, tomb room markers, spawners, mailboxes, buy-mode suites, seasonal markers, treasure spawns, elevators, scrap, bike racks, mooring posts, parking spaces, vehicles) never run for an object created later | **pin**: `born mark` never lists a lot holding an object of such a class or a subclass (`Born.PinClasses`), or a lot with a `TombRoomManager`. Replaying the fixups per object is not built | [built] |
+| Virtual-resident flag saved false on an empty lot (`Lot.cs` `UpdateVirtualResidentialSlots`, `HasVirtualResidentialSlots`) | pin apartment shells (`HasVirtualResidentialSlots`, `IsApartmentLot`; residential anyway) and `PublicRoomMarker` / `BuildableShell` classes; recompute after page-in | [built] |
+| Cached lot worth (`World.GetLotWorth` into `mCachedCost`) | recompute after page-in (`UpdateCachedValues(true)`); the skip list carries the vanilla worth and the page-in check compares it | [built] |
+| Real estate lists skipped furnished houses at land value | residential lots and purchasable venue types are never skipped | [built] |
+| `GameStates.PostLoadEditTownFixup` and the build / buy / blueprint `Startup` lot walks | Edit Town pages every born lot in first; the build-mode walks are UI only | [built]; fixup ordering [inferred] |
+| Sim, routing and cause-effect world-start walks (`Sim.Startup`, `RoutingComponent.PostWorldLoad`, `CauseEffectService`) | not fenced per class: they walk every object, and a born lot's objects get their routing at creation (docs/023 §9.8.3). Checked by T9 and the census; open | [inferred] |
 
-## 7. Claims
+**T8** (queue, off arm): `atlas:born pin-census <reason> lots=<n>` per reason and `atlas:born pin-summary
+candidates=<n> pinned=<n> skippable=<n>`. **T9** (queue, on arm): `born compare auto` runs the same recompute and
+census on a community lot that was never skipped and must equal itself before; `born in all` then compares every
+paged-in lot's count, class census and worth with the vanilla values from the skip list.
+
+## 8. What is built (BP-1, BP-2)
+
+Branch `feature/born-paged-1126` (from main `ce7c648`): `96dacf4` (BP-1/BP-2), `15a257b` (docs/038 fences).
+
+- **Native** `native/atlas/born.inl` (included by `pagedlots.cpp`): swap of `0x0106528C` (expected `0x00C70320`,
+  read back; another value = left alone and logged), the thunk `BornThunk` with the decision `BornWhy` (reasons 1-8
+  as in §4), `BornPage` (fills P1's header from the world file and checks its size and time), `In()` changes in
+  `pagedlots.cpp` (born request: guid and world check skipped, lot must be empty (-7), `0xAB5130` after the call as
+  EA), loader A's W1 runs `BornPage` instead of `LastPage`, internal calls `BornCount`, `BornId`, `BornExpect`,
+  `BornBegin`, `BornDone`, `BornGate`, `BornSave`, `BornOpen`, `BornMark`, `BornQuit`; rings `kSources` 7
+  (`born-partial`). Self-check `AtlasBornSelfCheck`: 16 checks (skip list parse, manifest round trip with a path with
+  a space, bad manifest refused, slot swap and refusal, skip decision on synthetic memory).
+- **Script** `mods/atlas/src/Born.cs`: `born mark <n>`, `born in <lot|all>`, `born compare <lot|auto>`, `born
+  status` (through `PagedLots.Command`), the approach rule once a second, the save gate and after-save manifest, the
+  pages-missing notice, the recompute after page-in.
+- **Switch** `[PagedLots] BornPaged=0` (needs `Probe=1`; Steam 1.67 only); `Verbose=1` adds one `atlas:born skip`
+  line per skipped lot. Installs as P1 does (no shared install gate on main yet).
+- **Log lines:** `atlas:born start` (version, switch, self-check, slot), `list`, `load-summary` (lots seen, skipped,
+  EA's load ms for the rest, counts per reason not skipped), `pagein` and `pagein-native`, `save-gate`, `after-save`,
+  `manifest-written|read|skip|fail`, `pages-missing`, `notify`, `mark-written`, `pin-census`, `pin-summary`,
+  `world-loaded`, `world-quit`.
+- **Checks:** native build `/W4 /WX`; self-checks born 16/16, P1 30/30, rings 41/41; script build PASS. Not run in a
+  game.
+
+## 9. Risks
+
+- P1's page-in (`In()`) has never run in a game; the queue is its first run through the born path.
+- A deferred per-lot load misses world-load events (`OnStartup`, world-start walks of §7); the pins and T9 cover the
+  known ones, not unknown ones.
+- The world file's package vtable is assumed to be the DBPF file package `0xFB2600`; another value refuses the skip
+  (reason 5, logged with the vtable).
+- Opening the world file read-only while EA holds it: share mode not checked; a failure refuses the page-in, the lot
+  stays empty and is logged.
+- Manifest matching by clock ticks (I-036-7) is inferred.
+- The skip list is per world file: a list written in one game is used by every new game of that world until removed.
+- Imposter of an empty lot after a load from a save: the stored imposter of the empty lot is used until the page-in
+  rebuilds it [inferred].
+
+## 10. Revisit: save-stream rewrite tool (design only, not built)
+
+Today a lot can only become born (empty in the save) at a world-file load. Lots that are already instantiated in a
+save (every lot of an existing save, and every born lot after its page-in) stay in the save for good. A **save-stream
+rewrite tool** would page such lots out of a save offline: read the save's world-level script stream (`0x06B981ED`
+instance 1), split it per lot, write the save back with chosen lots empty, and their contents as per-lot pages.
+
+| Step | Work | Effort |
+|---|---|---|
+| R-1 | Static RE of the persist format: class table, object table, record layout, index references between records (docs/013 has the outline); `PersistReader` / `PersistWriter` decompiled | 2-4 h static (one agent) |
+| R-2 | Reader in TypeScript (`node tool.ts`, no deps): parse the stream, build the reference graph, assign each record to a lot (the native object list per lot gives the roots) | 3-5 h build |
+| R-3 | Split: per lot, the records only that lot's objects reach; references from outside (Sims, households, world-layer spawners, other lots) become P1 tokens or block the lot (a lot with an outside reference is not paged) | 3-5 h build |
+| R-4 | Writer: the save stream without the lot's records, every index renumbered; the lot's object list emptied; pages in P1's format with per-lot script state | 3-5 h build |
+| R-5 | Checks: round trip without a split equals the input byte for byte; vanilla load of a rewritten save (no script error); Atlas page-in of the split lots with the census | 3-5 game jobs (~10-15 min each) |
+
+Total: about 1 day wall clock with agents, plus the game jobs and one clean night for a soak. Blocker to check
+first: whether the post-load of any record depends on its position in the stream.
+
+## 11. Packages
+
+| Package | Work | State |
+|---|---|---|
+| BP-0 | rule: any save may hold skipped far lots empty | decided 2026-11-26 (Rodney) |
+| BP-1 | first-visit skip: thunk, skip list, page-in from the world file through loader A, approach rule | built `96dacf4` |
+| BP-2 | save handling: gate, drain, manifest, retention, missing pages | built `96dacf4` |
+| BP-2b | docs/038 fences: pins, recompute, worth check, T8, T9 | built `15a257b` |
+| BP-3 | s3 queue `atlas-born-paged-1126`: off arm with `born mark`, on arm with load time, save, reload, `born compare`, `born in all`, load without Atlas | written, dry-run checked |
+| BP-4 | save-stream rewrite tool (§10) | design only |
+| BP-5 | Apex #159 declaration in the installer | after #159 merges |
+
+## 12. Claims
 
 | ID | Claim | Tag |
 |---|---|---|
@@ -195,7 +301,13 @@ revisits only once §2 is solved.
 | V-036-6 | `0x7D7720` copies a 0x18-byte stream context (package, byte order, ok byte) without a call; `0x7D7840` releases the open resource | [verified] |
 | V-036-7 | `PersistReader.Load` reads every record (`ReadObjects`) in one call; `ExecutePostLoads` runs every record's `PersistPostLoad` and `RenamePostLoad`, exceptions swallowed | [verified] decompiled |
 | V-036-8 | P1 `In()` refuses a page of another game guid or world | [verified] source |
-| I-036-1 | The package behind `lot+0x3A8` stays alive while the world is loaded, so a deferred `+0x24` call from it equals EA's load of that lot | [inferred] |
-| I-036-2 | A deferred per-lot load without the world-load events gives the same objects and state as at world load | [inferred]; P1 has the same open question |
+| V-036-9 | DBPF package vtable `0xFB2600`: slot `+0x2C` `0x4A8D30` stores the path as a wide string at `pkg+0x24` / `+0x28`, slot `+0x28` `0x6E8400` returns `[pkg+0x24]` | [verified] |
+| V-036-10 | `Lot.UpdateCachedCost` stores `World.GetLotWorth` into the saved `mCachedCost`; `Lot.PostWorldLoad` calls `UpdateCachedValues`; `UpdateVirtualResidentialSlots` sets the saved flag from `PublicRoomMarker` objects on a residential lot | [verified] decompiled |
+| I-036-1 | The package behind `lot+0x3A8` is the world file; reopening it by path read-only later gives the same lot data | [inferred]; size and time checked at page-in |
+| I-036-2 | A deferred per-lot load without the world-load events gives the same objects and state as at world load, for lots without the §7 pins | [inferred]; census, worth and T9 in the queue |
 | I-036-3 | A 2048 m class region has 0-10% D0 lots under default rings | [inferred] from the docs/019 ring table |
-| I-036-4 | Net gain per region round trip is about zero under the no-mod rule | [inferred] from docs/033 phases and docs/023 §4 |
+| I-036-5 | Story progression and real estate act only on residential lots and purchasable venue types, so a skipped lot is never treated as vacant | [inferred] |
+| I-036-6 | The world package's vtable is `0xFB2600` | [inferred]; logged at runtime (reason 5) |
+| I-036-7 | `SimClock.CurrentTicks` read right after a load equals the value read in the save gate of the save it came from | [inferred] |
+
+I-036-4 of the first pass (net gain about zero per round trip) is void under the relaxed rule.
