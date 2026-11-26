@@ -36,10 +36,13 @@
 // --strip-lots: removes every resource whose instance is the id of a lot record (0xD063545B) first.
 // Refuses: a template with lot records (without --strip-lots), a template whose origin is not (0, 0), sizes over 8192 m
 // (R chunk index is 16-bit on the file side) or not a multiple of 256 m.
+// check also applies the engine rules of docs/037 §3 in every mode (engineRules): at most 8193 height samples per side
+// (HS-1), no waypoint in routing chunk 65,535 (HS-2), a square routing graph (HS-7), terrain top and paint header max
+// height below the scene quadtree Y extent, 512 m or --scene-y for an ini SceneQuadTree Y (HS-6).
 //
 // Usage: node tools/world-empty.ts build <template.world> <out.world> --size 2048|4096|8192 [--height-pct 75] [--strip-lots] [--thin] [--uniform-grid] [--grow-paint] [--strip]
 //          [--keep height,r,grid4]   bisect aid: leave those template parts as they are (same size only; rules not checked)
-//        node tools/world-empty.ts check <file.world> --size N [--thin] [--grow-paint] [--strip]     exit 1 when a P0 world rule fails
+//        node tools/world-empty.ts check <file.world> --size N [--thin] [--grow-paint] [--strip] [--scene-y 512]     exit 1 when a P0 world rule fails
 //        node tools/world-empty.ts --self-check                     synthetic template, no game data
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -114,10 +117,31 @@ export function build(pkg: Buffer, to: number, heightPct = 75, keep: string[] = 
   return { out: dbpf.writePackage(world.res), log };
 }
 
-// The P0 world rules (docs/008 §1 "World file rules", docs/006 §1): failed rules as text, empty = pass.
+// Engine rules of docs/037 §3 for any world file, whatever the mode: failed rules as text, empty = pass.
+// hm: heightmap 0x2AD195F2 body, d: rt.parse of R, wt: WTXT body, sceneY: the scene quadtree Y extent (ini SceneQuadTree).
+export const MAX_SAMPLES = 8193, SCENE_Y = 512;
+export function engineRules(hm: Buffer, d: { w: number; h: number; chunks: unknown[][] }, wt: Buffer, sceneY = SCENE_Y): string[] {
+  const bad: string[] = [], n = [hm.readUInt32LE(0), hm.readUInt32LE(4)];
+  // HS-1: the terrain optimizer copy is one N x N x 4 block with N = 2^k + 1; past 8193 samples it is 1,074 MB
+  if (n.some(v => v > MAX_SAMPLES)) bad.push(`heightmap ${n[0]} x ${n[1]} samples, over ${MAX_SAMPLES} per side (HS-1: the optimizer copy would be one 1,074 MB block; use a region set, docs/022)`);
+  // HS-7: the loader / builder take the chunk row from c div h, search and path converter from c div w
+  if (d.w !== d.h) bad.push(`R ${d.w} x ${d.h} chunks is not square (HS-7: loader and search disagree on chunk rows)`);
+  // HS-2: the path record converter reads chunk 0xFFFF as a virtual water node (0x6565A1)
+  if (d.chunks[65535]?.length) bad.push('R has waypoints in chunk 65,535 (HS-2: the 0xFFFF virtual node marker)');
+  // HS-6: scene quadtree Y extent (default 512.0 at 0x1063524) against the highest sample and the paint header max height.
+  // shortcut: objects standing on the top are not counted (no object heights in the world file), add margin with --scene-y.
+  const scale = hm.readFloatLE(8), end = Math.min(hm.length, 20 + n[0] * n[1] * 2);
+  let topSample = 0; for (let i = 20; i + 1 < end; i += 2) topSample = Math.max(topSample, hm.readUInt16LE(i));
+  const terrainTop = topSample * scale, maxH = [11, 12].includes(wt.readUInt32LE(0)) && wt.length >= 22 ? wt.readUInt32LE(18) : 0;
+  if (terrainTop >= sceneY) bad.push(`terrain top ${terrainTop.toFixed(1)} m reaches the scene quadtree Y extent ${sceneY} m (HS-6: raise Y in SceneQuadTree)`);
+  if (maxH >= sceneY) bad.push(`paint header max height ${maxH} m reaches the scene quadtree Y extent ${sceneY} m (HS-6: raise Y in SceneQuadTree)`);
+  return bad;
+}
+
+// The P0 world rules (docs/008 §1 "World file rules", docs/006 §1), plus engineRules: failed rules as text, empty = pass.
 // thin: lots, hills and waypoints are allowed, but only in chunks the 14-bit planner field can name (index <= 16,383, docs/008 §0).
 // paint: the rules of --grow-paint. strip: thin + paint, and the routing test needs a lot and waypoints above chunk 16,383.
-export function check(pkg: Buffer, size: number, thin = false, o: { paint?: boolean; strip?: boolean } = {}): string[] {
+export function check(pkg: Buffer, size: number, thin = false, o: { paint?: boolean; strip?: boolean; sceneY?: number } = {}): string[] {
   if (o.strip) thin = true;
   const w = wg.readWorld(pkg), bad: string[] = [], b = (type: number) => { const r = w.get(type); return r && (w.body(r) as Buffer); };
   const layer = b(T.layer), hm = b(T.height), r = b(T.R), wt = b(T.wtxt);
@@ -128,11 +152,11 @@ export function check(pkg: Buffer, size: number, thin = false, o: { paint?: bool
   if (hm.readUInt32LE(0) !== size + 1 || hm.readUInt32LE(4) !== size + 1 || hm.length !== 20 + (size + 1) ** 2 * 2) bad.push(`heightmap ${hm.readUInt32LE(0)} x ${hm.readUInt32LE(4)}, want ${size + 1}`);
   else if (!thin) { const first = hm.readUInt16LE(20); for (let i = 20; i < hm.length; i += 2) if (hm.readUInt16LE(i) !== first) { bad.push(`heightmap not flat at sample ${(i - 20) / 2}`); break; } }
   const d = rt.parse(r), wps = d.chunks.reduce((s: number, c: unknown[]) => s + c.length, 0);
+  bad.push(...engineRules(hm, d, wt, o.sceneY));
   if (d.w !== size / CHUNK || d.h !== size / CHUNK) bad.push(`R ${d.w} x ${d.h} chunks, want ${size / CHUNK}`);
   const top = d.chunks.reduce((m: number, c: unknown[], i: number) => (c.length ? i : m), -1);
   if (o.strip) {
     if (top <= 16383) bad.push(`R has no waypoint above chunk 16,383 (top ${top})`);
-    if (d.chunks[65535]?.length) bad.push('R has waypoints in chunk 65,535 (the 0xFFFF marker)');
     const high = w.res.filter((x: any) => x.type === LOT).filter((x: any) => { try { const l = parseLot(w.body(x)); return Math.floor(l.z / CHUNK) * d.w + Math.floor(l.x / CHUNK) > 16383; } catch { return false; } }).length;
     if (!high) bad.push('no lot above chunk 16,383');
   } else if (thin ? top > 16383 : wps) bad.push(thin ? `R has waypoints in chunk ${top}, above 16,383` : `R has ${wps} waypoints, want 0`);
@@ -220,12 +244,36 @@ function selfCheck() {
     assert.throws(() => build(tpl, 1024, 75, [], false, false, false, true), /paint header/, 'a template without a version 12 paint header is refused'); }
   const stripped = wg.readWorld(build(withLot, 512, 75, [], true).out);
   assert.deepEqual(stripped.res.filter((r: any) => r.type === 0x77 || r.type === LOT).map((r: any) => r.instance), [6n], 'lot 5 and its resource gone, instance 6 kept');
+  { // engine rules (docs/037 §3): R of w x h chunks with one waypoint in chunk `at`, through check() and rt.parse
+    const rBody = (w: number, h: number, at: number) => {
+      const head = Buffer.alloc(12), offs = Buffer.alloc(w * h * 4); head.writeUInt32LE(2, 0); head.writeUInt32LE(w, 4); head.writeUInt32LE(h, 8);
+      for (let i = 1; i < w * h; i++) offs.writeUInt32LE(offs.readUInt32LE((i - 1) * 4) + (i - 1 === at ? chunk0.length : 2), i * 4);
+      return Buffer.concat([head, offs, ...Array.from({ length: w * h }, (_, i) => (i === at ? chunk0 : empty))]);
+    };
+    const withR = (body: Buffer) => dbpf.writePackage(res.map(x => (x.type === T.R ? { ...x, data: body } : x)));
+    const rules = (pkg: Buffer) => check(pkg, S, true).filter(l => /HS-/.test(l));
+    assert.deepEqual(rules(withR(rBody(16, 16, 0))), [], 'template R: no engine rule fails');
+    assert.match(rules(withR(rBody(256, 256, 65535))).join(), /chunk 65,535/, 'HS-2: a waypoint in chunk 65,535 is refused');
+    assert.deepEqual(rules(withR(rBody(256, 256, 65534))), [], 'HS-2: chunk 65,534 is fine');
+    assert.match(rules(withR(rBody(16, 8, 0))).join(), /16 x 8 chunks is not square/, 'HS-7: a non-square graph is refused');
+    const sq = { w: 16, h: 16, chunks: [] }, hmOf = (n: number, sample = 100, scale = 0.01) => {
+      const b = Buffer.alloc(20 + (n <= 1024 ? n * n * 2 : 0)); b.writeUInt32LE(n, 0); b.writeUInt32LE(n, 4); b.writeFloatLE(scale, 8);
+      for (let i = 20; i < b.length; i += 2) b.writeUInt16LE(sample, i); return b; // header only above 1024: the size rule reads the header
+    };
+    const wt12 = (maxH: number) => { const b = Buffer.alloc(64); b.writeUInt32LE(12, 0); b.writeUInt32LE(maxH, 18); return b; };
+    assert.match(engineRules(hmOf(8194), sq, wt).join(), /8194 x 8194 samples, over 8193/, 'HS-1: 8194 samples per side refused');
+    assert.match(engineRules(hmOf(16385), sq, wt).join(), /1,074 MB/, 'HS-1: 16,385 samples refused');
+    assert.deepEqual(engineRules(hmOf(8193), sq, wt), [], 'HS-1: 8193 samples (8192 m) pass');
+    assert.match(engineRules(hmOf(513, 60000), sq, wt).join(), /terrain top 600\.0 m reaches the scene quadtree Y extent 512/, 'HS-6: terrain over 512 m refused');
+    assert.deepEqual(engineRules(hmOf(513, 60000), sq, wt, 1024), [], 'HS-6: passes with the ini Y raised');
+    assert.match(engineRules(hmOf(513), sq, wt12(600)).join(), /paint header max height 600 m/, 'HS-6: paint header max height over 512 refused');
+    assert.deepEqual(engineRules(hmOf(513), sq, wt12(300)), [], 'HS-6: max height 300 m passes'); }
   console.log('world-empty self-check OK');
 }
 
 if (process.argv[1]?.endsWith('world-empty.ts')) {
-  const { values, positionals: [cmd, a, b] } = parseArgs({ allowPositionals: true, options: { size: { type: 'string' }, 'height-pct': { type: 'string', default: '75' }, keep: { type: 'string', default: '' }, 'strip-lots': { type: 'boolean' }, thin: { type: 'boolean' }, 'uniform-grid': { type: 'boolean' }, 'grow-paint': { type: 'boolean' }, strip: { type: 'boolean' }, 'self-check': { type: 'boolean' } } });
-  const strip = values.strip, thin = values.thin || strip, rules = { paint: values['grow-paint'], strip };
+  const { values, positionals: [cmd, a, b] } = parseArgs({ allowPositionals: true, options: { size: { type: 'string' }, 'height-pct': { type: 'string', default: '75' }, keep: { type: 'string', default: '' }, 'strip-lots': { type: 'boolean' }, thin: { type: 'boolean' }, 'uniform-grid': { type: 'boolean' }, 'grow-paint': { type: 'boolean' }, strip: { type: 'boolean' }, 'self-check': { type: 'boolean' }, 'scene-y': { type: 'string' } } });
+  const strip = values.strip, thin = values.thin || strip, rules = { paint: values['grow-paint'], strip, sceneY: values['scene-y'] ? Number(values['scene-y']) : undefined };
   if (values['self-check'] || !cmd) selfCheck();
   else if (cmd === 'build' && a && b && values.size) {
     const r = build(readFileSync(a), Number(values.size), Number(values['height-pct']), values.keep ? values.keep.split(',') : [], values['strip-lots'], thin, values['uniform-grid'] || strip, values['grow-paint'] || strip);
@@ -236,5 +284,5 @@ if (process.argv[1]?.endsWith('world-empty.ts')) {
   } else if (cmd === 'check' && a && values.size) {
     const bad = check(readFileSync(a), Number(values.size), thin, rules);
     console.log(bad.length ? `RULES FAIL: ${bad.join('; ')}` : 'rules OK'); if (bad.length) process.exit(1);
-  } else { console.error('usage: build <template.world> <out.world> --size N [--height-pct 75] [--strip-lots] [--thin] [--uniform-grid] [--grow-paint] [--strip] | check <file.world> --size N [--thin] [--grow-paint] [--strip] | --self-check'); process.exit(2); }
+  } else { console.error('usage: build <template.world> <out.world> --size N [--height-pct 75] [--strip-lots] [--thin] [--uniform-grid] [--grow-paint] [--strip] | check <file.world> --size N [--thin] [--grow-paint] [--strip] [--scene-y 512] | --self-check'); process.exit(2); }
 }
