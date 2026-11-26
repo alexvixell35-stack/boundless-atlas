@@ -37,6 +37,12 @@ textures, baked offline from the region file.
 Two corrections fall out (§7): the scene quadtree's Y range is not a limit (it grows per inserted object), and the
 Apex bridge runs EA's own shaders through stock DXVK, so EA fog reaches the screen on the test baseline.
 
+**FT-0 result (2026-11-26, §1.4): the primary path stands.** The distant-terrain marker is the OBJK visibility byte
+(value 2), which we write ourselves (G-470 closed); EA's create path gives a distant-terrain object outside the
+world bounds no physics, and we drop the Physics component anyway; France's anchor is inside its world (G-471
+closed). FT-1 and FT-2 are built (`tools/standin-bake.ts`, §2.5): our writer reproduces EA's distant-terrain model,
+proxy and key byte for byte. Whether the game draws our object is G1 (queued as a dry-run).
+
 ## 1. Render path for a stand-in
 
 ### 1.1 (a) EA's distant-terrain objects
@@ -72,9 +78,8 @@ What the engine does with them [verified, capstone, Steam 1.67]:
   `0x6FF960`, which allocates the fix-up under the tag `Renderer/DistantTerrainFixupLOD` (`0x6FF9C2`) and attaches
   it to the object's model. The only sender seen is the sim-side scene setup `0x949EA0` (callers `0x94A56E`,
   `0x94A59F`, `0x94A5DC`): when the object's word `+0x54` equals `0x40000000` it sends `0x04878BC4` and then
-  `0x0DCCD255` (`0x949F62`). Which catalog field sets that word is **[open]** (G-470); the managed metadata has a
-  visibility flag `VisibleAsDistantTerrain` (CAW catalog category `TerrainDistant`) [verified names], which is the
-  likely source [inferred].
+  `0x0DCCD255` (`0x949F62`). The word comes from the OBJK visibility byte (§1.4, G-470 closed): value 2
+  (`VisibleAsDistantTerrain` in the managed metadata, CAW catalog category `TerrainDistant`) gives `0x40000000`.
 - The same allocation tag is reused by the stilted-foundation manager (`0xC206E0`, a height-offset fix-up built
   from `0x718620`); unrelated to distant terrain [verified].
 
@@ -102,9 +107,10 @@ any position check on script or native create paths (not read) and keeps routing
 (`0x976FC0`, 50 m inset, docs/021 §8) untouched. The object needs no footprint, no slots, no interactions and must
 not be pickable; EA's own definition already has no footprint [verified].
 
-**Verdict (a): primary path.** It uses EA's draw, culling, fog and lighting with no hook. Risk: whether our object
-gets the `+0x54` value that triggers the fix-up (G-470). If it does not, the stand-ins draw with plain `Phong`
-(fallback 1): still lit and fogged by EA's object path [inferred], possibly with a different far look.
+**Verdict (a): primary path.** It uses EA's draw, culling, fog and lighting with no hook. The `+0x54` value that
+triggers the fix-up comes from a byte we write (§1.4). If G1 shows the fix-up missing anyway, the stand-ins draw
+with plain `Phong` (fallback 1): still lit and fogged by EA's object path [inferred], possibly with a different far
+look.
 
 ### 1.2 (b) EA terrain LOD or a world backdrop
 
@@ -133,6 +139,34 @@ gets the `+0x54` value that triggers the fix-up (G-470). If it does not, the sta
   feature into their renderer (their area, docs/019 §3 "Apex is asked only if ..."), saves nothing in memory over
   (a) on the bridge (the D3D copies already live in the 64-bit process [verified 021 §4 for package textures]),
   and needs the scene's camera and fog state that (a) gets for free.
+
+### 1.4 FT-0: what marks an object as distant terrain, and what create does with it
+
+Static, Steam 1.67 (`game-copy/bin/TS3W.exe`), capstone; EA's resources read from the install.
+
+- **The marker.** The component set-up `0x94C980` switches on byte `+0x3C` of the object's key record (built by
+  `0x93B9A0` from the OBJK): 0 leaves `+0x54` at 0, 1 sets `0x80000000`, 2 sets `0x40000000` [verified switch].
+  That record byte is the OBJK visibility byte, the byte before the OBJK's TGI list: 0 always visible, 1 visible in
+  tools only, 2 visible as distant terrain [inferred link, strong: the three values match the managed enum and
+  every EA distant-terrain OBJK carries 2, verified by census]. A second writer, `0x94A0A0`, derives `+0x54` from
+  bits of `+0x50` [verified; not on the create path we use]. So the flag is in the OBJK, not the OBJD: our own OBJK
+  with visibility 2 is all it takes. G-470 closed.
+- **Physics.** `0x94E120` builds the physics object. For a distant-terrain object it first asks whether the
+  position is inside the world bounds (`0x80F950` against the world manager's `+0xB4..+0xC0`): outside means no
+  physics at all; inside, a physics name containing "hill" or "terrain" means none, anything else gets a normal
+  physics body from the model bounds, which for a kilometre-wide model would be a huge collider [verified
+  branches]. EA therefore expects distant-terrain anchors outside the world. Our OBJK drops the Physics component
+  (EA's carries Transform, LotObject, Physics, Model; ours Transform, LotObject, Model), so neither branch builds a
+  body for us wherever the anchor is [inferred: no component, no physics build].
+- **Culling cell.** The quadtree clamps the bounds and puts a km-wide object in the root (§1.1) [verified].
+- **France's anchor** (`0x9898AC`, its world file) is (1000, 0, 1012), inside the 2048 m square [verified].
+  G-471 closed: EA uses both an inside anchor (France) and the outside branch above.
+- **Create path.** The script create path (`GlobalFunctions.CreateObjectOutOfWorld` by OBJD key, then
+  `SetPosition` and `AddToWorld`) was not read for a bounds check; the native component set-up above runs for any
+  object with an OBJK [inferred]. G1 logs the position the object ends at (G-472 stays a game check).
+- **Anchor choice.** G1 anchors outside the world (east of a 2048 m test world, centre at x 3072). FT-6 may anchor
+  inside (§1.1) or outside; with no Physics component both are fine. The anchor must not sit on a lot (LotObject)
+  [inferred].
 
 ## 2. Bake pipeline in our world tools
 
@@ -178,22 +212,21 @@ field layouts [verified layouts from the reads above; meanings community]:
 
 | Resource | Type | What we write |
 |---|---|---|
-| Object definition | OBJD `0x319E4F1D` | clone of the `TerrainDistant` layout with our instance id and key list (needs G-470 for the field that marks distant terrain) |
-| Object key | OBJK `0x02DC343F` | one model key (VPXY) |
-| Model proxy | VPXY `0x736884F1` | points at the MODL |
-| Model | MODL `0x01661233` v`0x102`, RCOL container | bounds, one LOD (0..`FLT_MAX`), no shadow LOD, fade 0 |
-| Mesh set | MLOD `0x01D10F34` + VRTF `0x01D0E723`, VBUF `0x01D0E6FB`, IBUF `0x01D0E70F`, MATD `0x01D0E75D` (internal RCOL chunks) | one mesh per material: position f32 x 3, packed normal, UV; 16-bit indices (a mesh above 65,535 vertices splits); MATD `Phong` with `DiffuseMap` (and `normalMap`) like EA's backdrop |
-| Images | `_IMG` `0x00B2D882` (DDS) | DXT1 albedo, DXT5 normal, full mip chain; our own BC1 / BC3 encoder |
+| Object definition | OBJD `0x319E4F1D` | EA's `0x4C9` cloned at bake time from the player's install with only its OBJK reference changed; never stored in our repo |
+| Object key | OBJK `0x02DC343F` v7 | components Transform, LotObject, Model (no Physics), `modelKey` = VPXY, **visibility 2** (the distant-terrain marker, §1.4) |
+| Model proxy | VPXY `0x736884F1` v4, RCOL | entries MODL and LOD 0 = MLOD, bounds |
+| Model | MODL `0x01661233` v`0x102`, RCOL container | bounds, one LOD (ref 2 = the MLOD, 0..`FLT_MAX`), no extra bounds, fade 0 |
+| Mesh set | MLOD `0x01D10F34` v`0x203` + VRTF, VBUF, IBUF, MATD (private RCOL chunks) | one mesh in EA's distant-terrain vertex layout (§2.5); differenced 16-bit indices; MATD `Phong` with `normalMap`, `DiffuseMap`, `UVScales` and our own values, plus a scale / offset MATD |
+| Images | `_IMG` `0x00B2D882` (DDS) | DXT1 albedo with full mips (our BC1 encoder); flat 4 x 4 A8R8G8B8 normal map until FT-4 |
 
-Self-check: parse every written resource back with the same reader that parsed EA's (`modl`, `mlod` counts,
-bounds, LOD table), compare field-by-field against EA's `TerrainDistant` model (same versions, same chunk order),
-and fail on any difference other than ids, counts and bounds.
+Self-check: §2.5.
 
 ### 2.4 Seams with the live region
 
 - **Heights match by construction:** region files share equal seam heights (docs/022 §4.3, low side owns the
-  seam, repair before load). The R1 stand-in's edge row takes the neighbour's own edge samples at 4 m, then
-  grades to 32 m inward over 256 m, so the shared line has no step [inferred].
+  seam, repair before load). The R1 stand-in's edge row takes the region's own edge samples every 4 m and fans
+  them into the first 32 m row (FT-2 as built; the graded 256 m band is not needed for the first look), so the
+  shared line has no step [inferred].
 - **Cracks:** EA's terrain draws its edge chunks at a lower LOD when the camera is far, so the live edge moves a
   little. A 30 m skirt hanging from every stand-in edge, and the stand-in edge set 0.2-0.5 m below the seam line,
   hides cracks without z-fighting [inferred; G-475 checks it].
@@ -206,6 +239,34 @@ and fail on any difference other than ids, counts and bounds.
 - **Window mode only:** the unused part of the 8192 m EA world (docs/022 §8.1) still has EA terrain under the
   stand-ins. Either bake that terrain 50 m below the stand-ins' lowest point (tool step), or skip its chunks in
   `0xC845C0` (one hook, [inferred]). Switch mode has no such terrain.
+
+### 2.5 FT-1 and FT-2 as built: `tools/standin-bake.ts`
+
+- `--self-check`: 43 synthetic checks (all four live-edge directions: winding, one cover of the tile, live edge
+  at 4 m with exact heights minus the drop, skirt depth, short4 quantisation, unit normals; every codec round
+  trip; BC1 error on a gradient; DDS sizes) plus 30 checks against EA's distant-terrain model `0x73E4AD`, its
+  VPXY, OBJK `0x4C9` and OBJD `0x4C9` when `extract-ref` has copied them to
+  `<s3m>/game-copy/atlas-data/standin-ref/` (git-ignored; SKIP when absent). On Steam 1.67 data: **73 checks,
+  0 failed**. The EA checks are byte-exact round trips of the RCOL container, MODL, MLOD (6 meshes), every MATD,
+  VRTF, VBUF and IBUF chunk, the VPXY and the OBJK; EA's positions decoded with our reader fall inside their mesh
+  bounds; EA's differenced indices decode in range; our vertex layout equals EA's; FNV-32 of the lower-cased
+  name gives EA's shader and field hashes [verified].
+- **Vertex layout** (EA's, copied): position short4 divided by its w, normal and tangent as colour bytes
+  (B = z, G = y, R = x), uv short2 times `UVScales[0]`, a second uv equal to the first [verified on EA's data:
+  decoded positions inside bounds, normal bytes correlate 0.99 with geometry normals per axis]. Our w is
+  `floor(32767 / largest coordinate)`: about 3 cm steps for a 2048 m tile.
+- **Winding:** EA's terrain triangles have `(b - a) x (c - a)` pointing up (mean unit y 0.74 over France's
+  21k triangles) [verified]; ours all do (self-check). Skirts face out of the tile.
+- **Mesh (FT-2):** 32 m grid, the live-facing edge every 4 m dropped 0.3 m, fan into the first grid row, a 30 m
+  skirt under all four edges, normals and tangents from the full 1 m height map, anchor at the tile centre with
+  y = 0. A 2048 m tile: 5,381 vertices, 10,048 triangles (8,640 terrain); package 235 KB with a 256 x 256
+  DXT1 placeholder albedo (grass, dirt on slopes, rock on steep or high ground; FT-3 replaces it).
+- **Ids:** FNV-64 of `atlas:standin:<name>:<part>`; group 0. The G1 bake prints its OBJD id
+  (`0xE2E90F1BBCB1BC40` for `g1`).
+- **Script half:** `mods/atlas/src/FarTerrain.cs` (`Atlas.FarTerrain.Place(objdHex, x, y, z)` and `Clear()`),
+  test-only, called by the harness through `reflect_call`; FT-6 replaces it with the runtime.
+- Not built yet: DXT5 normal maps (FT-4), multi-ring sets and mesh splitting past 65,535 vertices (FT-2 later
+  part), error-bounded decimation.
 
 ## 3. Capture option: in-game captures vs offline bake
 
@@ -284,9 +345,9 @@ our generated test worlds only, one at a time, on the Apex + bridge baseline.
 
 | Id | Work | Effort | Confidence | Depends on |
 |---|---|---|---|---|
-| FT-0 | Static closure: which OBJD / catalog field sets the scene word `+0x54 = 0x40000000` (G-470); meaning of message `0x04878BC4`; the France backdrop's anchor in the world file (G-471); whether the object create paths check positions (G-472) | 1-1.5 h | high that it closes | - |
-| FT-1 | Writer: RCOL (MODL, MLOD, VRTF, VBUF, IBUF, MATD), OBJD / OBJK / VPXY clones, DDS BC1 / BC3 encoder, package writer; round-trip self-check against EA's `TerrainDistant` layout | 3-4 h | medium-high | FT-0 for the OBJD field |
-| FT-2 | Mesh bake: ring grids, 4 m edge strip, skirts, normals, anchor-local coordinates; optional error-bounded decimation | 2-3 h | high | heights reader (built) |
+| FT-0 | Static closure: which field sets the scene word `+0x54 = 0x40000000` (G-470); the France backdrop's anchor (G-471); physics and culling on create | 1-1.5 h | **done 2026-11-26** (§1.4); message `0x04878BC4` not named, G-472 left to G1 | - |
+| FT-1 | Writer: RCOL (MODL, MLOD, VRTF, VBUF, IBUF, MATD), OBJK / VPXY, OBJD clone, DDS BC1 encoder, package writer; round-trip self-check against EA's model | 3-4 h | **built 2026-11-26** (§2.5); BC3 normal maps move to FT-4 | FT-0 |
+| FT-2 | Mesh bake: grid, 4 m edge strip, skirts, normals, anchor-local coordinates; ring sets and decimation later | 2-3 h | **one-tile bake built 2026-11-26** (§2.5); rings / decimation about 1 h more | heights reader (built) |
 | FT-3 | Albedo bake: paint composite, roads, water tint, lot footprints v1 (imposter mean colour); per-ring sizes | 4-6 h | medium | readers (built), terrain layer images from the player's packages |
 | FT-4 | Normal map bake (R1) | 0.5-1 h | high | FT-2 |
 | FT-5 | Lot blocks from lot footprints and imposter heights; v2 top-down imposter raster (later) | 1-2 h (v2 +2-3 h) | medium | FT-3 |
@@ -301,7 +362,7 @@ Game jobs (one at a time, about 8-15 min each):
 
 | Job | Checks | Kill line |
 |---|---|---|
-| G1 look smoke | one generated 2048 m region with 8 R1 + 16 R2 stand-ins; screenshots at max zoom toward each edge and at low pitch, day and night; atlas log `standin created n=24`; distant-terrain shader on or off (Apex frame capture names the shader if the developer tools are on) | nothing drawn past the edge, or a crash at create |
+| G1 look smoke | first form (queue `atlas-ft-g1-1126`, dry-run, s3 branch `feature/atlas-ft-g1-1126`): one stand-in east of the generated 2048 m test world, five poses with screenshots, place / clear lines. Full form later: 8 R1 + 16 R2 stand-ins; screenshots at max zoom toward each edge and at low pitch, day and night; atlas log `standin created n=24`; distant-terrain shader on or off (Apex frame capture names the shader if the developer tools are on) | nothing drawn past the edge, or a crash at create |
 | G2 seam | camera along all four edges and a corner at three distances; skirts; LOD movement of the edge chunks | visible gaps or z-fighting that the skirt and offset do not fix |
 | G3 memory | `[MemDiag]` largest free block with and without the set (two jobs, 10 min each) | > 50 MB in-process for the default set |
 | G4 save | save with stand-ins live; census of the `.nhd` shows no stand-in object; reload without Atlas | any stand-in in the save |
@@ -336,17 +397,25 @@ Game jobs (one at a time, about 8-15 min each):
 | V-041-8 | The Apex bridge draws through stock DXVK (`useVanillaDxvk`), not the Remix renderer | verified | Apex docs at `9056462` |
 | V-041-9 | Sunset Valley's 92 lot imposter models: median ~1.7k triangles, 9.7 MB of models | verified | world file |
 | I-041-1 | An anchor inside the world with geometry outside works for our objects as for EA's | inferred | G1 |
-| I-041-2 | The `+0x54` word comes from the catalog flag `VisibleAsDistantTerrain` | inferred | FT-0 |
+| I-041-2 | The `+0x54` word comes from the OBJK visibility byte (2 = `VisibleAsDistantTerrain`) | inferred link, strong (was: from a catalog flag) | §1.4: `0x94C980` switch on record byte `+0x3C`, value census |
 | I-041-3 | A stand-in in the root node is culled by its own bounds | inferred | G1 (a stand-in behind the camera is not drawn: frame capture) |
 | I-041-4 | EA fog applies to the `DistantTerrain` and `Phong` object shaders on the bridge | inferred | G1 |
 | I-041-5 | In-process memory per stand-in on the bridge is below the §4 table | inferred | G3 |
 | I-041-6 | 4 m edge strip + 30 m skirt + 0.2-0.5 m drop hides seam cracks against EA's edge chunk LOD | inferred | G2 |
+| V-041-10 | `0x94C980` sets `+0x54` from record byte `+0x3C`: 0 -> 0, 1 -> `0x80000000`, 2 -> `0x40000000`; every EA distant-terrain OBJK has visibility 2 | verified | capstone, OBJK census |
+| V-041-11 | `0x94E120`: a distant-terrain object outside the world bounds (`0x80F950`) gets no physics; inside, a physics name with "hill" or "terrain" gets none, otherwise a body from its bounds | verified | capstone |
+| V-041-12 | France's backdrop anchor is (1000, 0, 1012), inside its world | verified | world file |
+| V-041-13 | `tools/standin-bake.ts` reproduces EA's distant-terrain MODL RCOL (19 chunks), VPXY and OBJK byte for byte and decodes EA's vertex and index buffers in range | verified | self-check, 73 checks on Steam 1.67 data |
+| V-041-14 | EA's distant-terrain vertex layout: short4 position / w, colour normal (B = z, G = y, R = x), short2 uv x `UVScales[0]`, colour tangent, second uv | verified on data; usage names community | decode + normal correlation 0.99 |
+| I-041-7 | An object without a Physics component gets no physics body wherever its anchor is | inferred | G1 (no collider: camera and Sims unaffected) |
+| I-041-8 | The game draws an object from our writer (same layout as EA's, our values) | inferred | G1 |
 
 ## 9. Open
 
-1. G-470: the catalog field behind `+0x54 = 0x40000000` (FT-0).
-2. G-471: the anchor position of France's backdrop in its world file.
-3. Whether the script create path refuses an object with a model kilometres wide (not read; G1 shows it).
+1. Closed 2026-11-26: G-470 (OBJK visibility byte 2) and G-471 (France anchor inside), §1.4.
+2. Meaning of message `0x04878BC4` sent before the fix-up (not needed for the path).
+3. Whether the script create path refuses or moves an object placed outside the world (not read; G1 logs where it
+   ends, G-472).
 4. Whether CAW-saved region files carry lot imposters (if not, lot blocks take type colours).
 5. EA 1.69 sites of §1.1 (the EA app laptop is correctness only; not checked).
 
