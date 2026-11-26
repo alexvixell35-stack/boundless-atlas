@@ -205,6 +205,12 @@ block), atlas.asi with the docs/026 strip-world switches (job base `atlas-8192-l
 | T1b stress (A off) | as T1a after the s3 memory-stress tool has pushed the largest free block to ~300 MB, stop at the first failure | the faulting site (`0xC88330` expected for the copy, false return at `0xAA8700` for the height map) | confirms I-037-2 and the failure mode E must prevent |
 | T1c A on (after the build) | as T1a and T1b with `TerrainReserve=1` | `slotHits`, `slotFallbacks`, `slotLost`, largest free block after load (expected ~537 MB lower than T1a) | no crash in T1b's setup; `slotLost` 0; counters reset on quit |
 
+T1a and T1b are written as sims3-modernization queue `atlas-hs1-terrain-1126` (branch
+`feature/atlas-hs1-measure-1126`, dry-run only): repros `atlas-hs1-t1a-strip-8192` and `atlas-hs1-t1b-squeeze-8192`,
+the O2 probe line through repro.ts `reads` (pointer chains from the world manager `[0x11ECBC4]`, verified as the
+`ecx` of `0x787040`), the squeeze through a test-only ts3probe `squeeze?targetMB=` (MEM_RESERVE only), rungs 300 /
+270 / 240 MB.
+
 The strip world has no road and no Sim (docs/026 §9.4), so a plot for `et_lot_cycle` must exist; if it has no empty
 plot, the bulldoze step uses one of its two lots. Effort: 3 jobs of ~10-15 min plus the A build.
 
