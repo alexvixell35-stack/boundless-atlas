@@ -179,7 +179,7 @@ namespace Atlas
         }
 
         // P-d: items leave lists for one call and go back at their index (Unhide in reverse order). Pure, tested offline.
-        public class HideToken { public List<System.Collections.IList> Lists = new List<System.Collections.IList>(); public List<int> Index = new List<int>(); public List<object> Item = new List<object>(); }
+        public class HideToken { public List<System.Collections.IList> Lists = new List<System.Collections.IList>(); public List<int> Index = new List<int>(); public List<object> Item = new List<object>(); public bool Opened; }  // Opened: simdescindex writer window (Freeze.Hide)
 
         public static HideToken Hide(IEnumerable<System.Collections.IList> lists, IEnumerable<object> items)
         {

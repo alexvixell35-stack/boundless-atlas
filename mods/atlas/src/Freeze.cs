@@ -65,7 +65,7 @@ namespace Atlas
 
     public static class Freeze
     {
-        public const string kVersion = "0.1.1-fz1";
+        public const string kVersion = "0.1.2-fz1";
         const BindingFlags kInst = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         const BindingFlags kStat = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
 
@@ -115,6 +115,8 @@ namespace Atlas
             if (sOn)
             {
                 ApplyHooks();
+                SdiBind();  // ts3fixes may load after Atlas: tried again at every world load start until bound
+                World.OnWorldLoadStartedEventHandler += delegate { if (sSdiOpen == null) SdiBind(); };
                 sBracket = SaveBracket.Register("freeze", 20, delegate(string kind, bool travelling) { return Freeze.SaveBeginBoxed(kind); },
                     delegate(object t, string kind, uint r) { Freeze.SaveEndBoxed(t, kind, r); }) ?? "ok";
             }
@@ -186,6 +188,8 @@ namespace Atlas
         internal static bool IsHeldSim(Sim s) { return s != null && IsHeld(s.SimDescription); }
 
         // P-d: held members leave their household's description lists for one call (FreezeCore.Hide), back at their index after
+        // The hide and its put-back write the member list sims3-modernization's simdescindex walks (Household.AllSimDescriptions),
+        // so both run inside the index's writer window (lookups in it are the game's, its end marks the index dirty).
         internal static FreezeCore.HideToken Hide()
         {
             if (sHeldCount == 0) return null;
@@ -197,7 +201,11 @@ namespace Atlas
                 lists.Add(hh.CurrentMembers.AllSimDescriptionList); lists.Add(hh.CurrentMembers.SimDescriptionList); lists.Add(hh.CurrentMembers.PetSimDescriptionList);
                 items.Add(h.Desc);
             }
-            FreezeCore.HideToken t = FreezeCore.Hide(lists, items);
+            bool opened = SdiOpen();
+            FreezeCore.HideToken t;
+            try { t = FreezeCore.Hide(lists, items); }
+            catch (Exception) { SdiClose(opened, true); throw; }
+            t.Opened = opened;
             if (t.Lists.Count > 0) cDesc++;
             return t;
         }
@@ -213,10 +221,55 @@ namespace Atlas
 
         internal static void Unhide(FreezeCore.HideToken t)
         {
-            int skipped = FreezeCore.Unhide(t, sStillOwns);
+            int skipped;
+            try { skipped = FreezeCore.Unhide(t, sStillOwns); }
+            finally { if (t != null) SdiClose(t.Opened, t.Lists.Count > 0); }
             if (skipped == 0) return;
             cUnhideSkip += skipped;
             if (sLines.Allow("unhide-skip")) Say("atlas:freeze unhide-skip " + skipped + ": the call moved a held Sim out of its household, not put back");
+        }
+
+        // ---- simdescindex writer window (sims3-modernization docs/359 §5.1) ----
+        // Soft dependency: Ts3Fixes.Fixes.SdiWriterOpen / SdiWriterClose / SdiDeclareWriters found by reflection. Without
+        // ts3fixes (or an older one) nothing is bound and Hide runs as before; ts3fixes' mod scan then still sees Hide as a
+        // writer and keeps its index off, so the index is never wrong either way.
+        delegate bool SdiOpenFn();
+        delegate void SdiCloseFn(bool opened, bool wrote);
+        static SdiOpenFn sSdiOpen;
+        static SdiCloseFn sSdiClose;
+        static string sSdiBind = "not tried";
+        // the methods that write the member lists, bracketed by the window (Unhide's put-back runs in FreezeCore on the lists
+        // Hide collected, so the scan only sees Hide)
+        static readonly string[] kSdiWriters = { "Atlas.Freeze::Hide" };
+
+        static void SdiBind()
+        {
+            if (sSdiOpen != null) return;
+            try
+            {
+                Type f = null;
+                foreach (Assembly a in AppDomain.CurrentDomain.GetAssemblies()) { f = a.GetType("Ts3Fixes.Fixes", false); if (f != null) break; }
+                if (f == null) { sSdiBind = "ts3fixes absent"; return; }
+                MethodInfo o = f.GetMethod("SdiWriterOpen", BindingFlags.Public | BindingFlags.Static, null, Type.EmptyTypes, null);
+                MethodInfo c = f.GetMethod("SdiWriterClose", BindingFlags.Public | BindingFlags.Static, null, new Type[] { typeof(bool), typeof(bool) }, null);
+                MethodInfo d = f.GetMethod("SdiDeclareWriters", BindingFlags.Public | BindingFlags.Static, null, new Type[] { typeof(Assembly), typeof(string[]) }, null);
+                if (o == null || c == null || d == null) { sSdiBind = "ts3fixes without the writer window"; return; }
+                SdiOpenFn open = (SdiOpenFn)Delegate.CreateDelegate(typeof(SdiOpenFn), o);
+                sSdiClose = (SdiCloseFn)Delegate.CreateDelegate(typeof(SdiCloseFn), c);
+                sSdiOpen = open;  // set last: Hide brackets only once both are in
+                object n = d.Invoke(null, new object[] { typeof(Freeze).Assembly, kSdiWriters });
+                sSdiBind = "bound, " + n + "/" + kSdiWriters.Length + " writers declared";
+            }
+            catch (Exception e) { sSdiOpen = null; sSdiClose = null; sSdiBind = "bind failed: " + e.GetType().Name; }
+            Say("atlas:freeze simdescindex window " + sSdiBind);
+        }
+
+        static bool SdiOpen() { SdiOpenFn f = sSdiOpen; if (f == null) return false; try { return f(); } catch (Exception) { return false; } }
+        static void SdiClose(bool opened, bool wrote)
+        {
+            SdiCloseFn f = sSdiClose;
+            if (f == null || (!opened && !wrote)) return;
+            try { f(opened, wrote); } catch (Exception) { }
         }
 
         // Does this object belong to a held Sim? Owner only (FreezeCore.Owner): Sim and description by identity; world
@@ -1164,7 +1217,7 @@ namespace Atlas
                 + ", refused " + cRefused + ", errors " + cErrors + ", guard hits pump " + cPump + " actors " + cActors + " descriptions " + cDesc + " listeners " + cListener + " decay " + cDecay
                 + ", save release " + cSaveRelease + " re-hold " + cSaveRehold + ", load re-hold " + cLoadRehold + ", aging re-added " + cAgingReadd + ", alarms dropped " + cAlarmDropped + ", one-shot R2 " + cOneShotR2
                 + ", checks pass " + cChecksPass + " fail " + cChecksFail + ", unhide skipped " + cUnhideSkip + ", hook errors " + cHookErrors
-                + ", load re-hold cleared " + cLoadCleared + ", load re-hold list " + sReholdAfterLoad.Count + ", gone dropped " + cGoneDropped + ", died released " + cDiedReleased + ", link cache " + sLinkCache.Count + "/" + kLinkCacheMax + ", suppressed lines: " + sLines.Summary();
+                + ", load re-hold cleared " + cLoadCleared + ", load re-hold list " + sReholdAfterLoad.Count + ", gone dropped " + cGoneDropped + ", died released " + cDiedReleased + ", link cache " + sLinkCache.Count + "/" + kLinkCacheMax + ", simdescindex window " + sSdiBind + ", suppressed lines: " + sLines.Summary();
             Say(s);
             return s;
         }

@@ -1775,6 +1775,17 @@ keep the failed lookup): nothing is swapped, and the queue's required startup li
 **To-do for s3.** AutShadow (ts3fixes) needs an allow-list entry for `Autonomy.Update` (swapped here) before AutShadow
 ships ON.
 
+**simdescindex (s3 docs/359 §5.1, FZ 0.1.2-fz1).** The P-d hide removes a held Sim from `AllSimDescriptionList` (the list
+s3's `simdescindex` walks for `SimDescription.Find`) and the put-back inserts it again, so it is a real writer of the
+index's input [verified, `FreezeCore.Hide` / `Unhide`]. Without a declaration s3's mod scan found `Freeze::Hide` (and
+`Freeze::StillOwns`, only an identity compare) and turned the index off for the session. Now `Hide` opens the index's
+writer window before the removal and `Unhide` closes it after the put-back (wrote = anything was hidden): lookups in
+between are the game's walk, the close marks the index dirty. Soft dependency: `Ts3Fixes.Fixes.SdiWriterOpen` /
+`SdiWriterClose` / `SdiDeclareWriters` are bound by reflection at boot and at each load start until found; `Hide` is
+declared to the scan. Without ts3fixes, or with one older than the window, nothing is bound, `Hide` runs as before and the
+scan keeps the index off (never wrong either way). Startup line `atlas:freeze simdescindex window <state>`, also in the
+status line. s3 job: `atlas-freeze-sdi-sv` in `tools/harness/queues/simdesc-atlas-freeze-1126.json`.
+
 **Gaps.** The held Sim object is not hidden and its autonomy search and interaction queue still run (the park is not
 part of FZ-1; the test turns household autonomy off). A held Sim can still be the target of other Sims' socials. Timers
 whose only link to the Sim is a captured local of a closure or a second-party field stay live (owner rule; the check
