@@ -541,6 +541,14 @@ Severity: **GAME** = blocks a game run, **SHIP** = blocks a ship, **NICE** = nic
 | G-428 | s3 361 §7 Q3-Q5 | cross-household life (new `pg`), demotion of untouched promoted households, far-region role Sims | seedSims | NICE | after P3 / P4 | - |
 | G-429 | s3 361 §6.4 open | callees >1 level under `TraitManager.AddElement` and skill add (draws); career event timer draws on path (inferred); L3 native outfit cache, L4 stale id lists harmless (inferred); `Dispose` wish events (3971, 4040) handlers not read | seedSims | NICE | static | 1 h |
 | G-430 | s3 361 §5.1, §3.1 | description/Sim-object split by class name, not reference walk; looks pool ~10 MB (inferred) | seedSims | NICE | reference walk in save-sources; P2 bake size | 30 min |
+| G-431 | 038 §1.1 R-1, I-038-2 | save while the rebase window is displaced: which save paths reach `0xC6B12F` / `0xAAC110`, is the slide back exempt from the veto, does a travel save write the slid world | rebase | SHIP | T1 static path list; T6 slide-save-reload job | 30-60 min + 1 job |
+| G-432 | 038 §1.2 R-3, I-038-1 | do kept-column routing records refer across the old seam into count-0 wrapped chunks (flood `0x66CE10`, A* `0x67659B` unchecked) | rebase | GAME | T2 offline count over a stitched world's R; seam rewrite if non-zero | 30 min |
+| G-433 | 038 §1.5 R-2 | share of clean ticks for household task stacks (kill 9) | rebase | GAME | T3 count-only stack scan job | 1 job |
+| G-434 | 038 §1.4 R-4, I-038-5 | script positions outside `GameObject` instances (interactions, closures, statics, `Matrix44` rows) not walked by P2 Rd | rebase | SHIP | T4 heap-walk dry run | 2-3 h + 1 job |
+| G-435 | 038 §1.3 R-5 | integer-keyed holders (G shoreline / blocked / high-cost maps, cell key `0xC2EDF2`) invisible to the float vacated-range scan | rebase | SHIP | T5 round-trip byte compare; re-key list | 1 job |
+| G-436 | 038 §1.6 | FrameDatabase slot layout, Swarm particle frame, pond lookup internals, regional fog and light map keys, shader UVs | rebase | NICE | vacated-range scan of RB-2 job; screenshot pair | with T5 |
+| G-437 | 038 §2.2 B-1 | per-class harm when the 43 world-start scans miss paged-in objects; replay vs pin per class | born-paged, P1 | SHIP | T8 census + T9 page-in compare job | 30 min + 1 job |
+| G-438 | 038 §2.3 B-2/B-4, I-038-3 | does `World.GetLotWorth` sum objects (cached cost of a skipped lot saved at land value) | born-paged | SHIP | T7 static + probe | 30 min |
 
 ## 5. docs/022 kill criteria status (§10)
 
