@@ -1,4 +1,4 @@
-# 035. Born-paged region loads: skip far lots at load, page them in later (2026-11-26)
+# 036. Born-paged region loads: skip far lots at load, page them in later (2026-11-26)
 
 Question (Rodney, 2026-11-26): when a region world loads, can far lots start out paged (pages on disk from the
 tools or an earlier visit) instead of EA creating every lot and object and Atlas paging them out afterwards?
@@ -187,15 +187,15 @@ revisits only once §2 is solved.
 
 | ID | Claim | Tag |
 |---|---|---|
-| V-035-1 | `LoadLots 0xC678D0` has one caller (`0xC6D264`); `Lot_Load 0xACF520` is reached only through lot vtable `+0x18` `0xACF9D0` (slot `0x01065280`) | [verified] |
-| V-035-2 | `Lot_FinishLoad 0xACF170` (called only at `0xACF8D8`) loads the key tables from the stream context in `lot+0x3A8` and passes the `0xF0B54D` table to `Lot_LoadObjectLayer 0xACE0D0` (only call `0xACF293`) | [verified] |
-| V-035-3 | `0xACE0D0` stores the new object layer in `lot+0x2D0` before it calls lot vtable `+0x24` at `0xACE19F`; names, scene add and `0xAB5130` follow only on success | [verified] |
-| V-035-4 | The plain-lot vtable slot for `0xC70320` is `0x0106528C`; two other vtables (`0x10641B0`, `0x1079D68`) hold the same function at `+0x24` | [verified] |
-| V-035-5 | Script context slot `+4` `0x9501F0` sets `+0x42` = (stream != 0) and begins a world-level stream; slot `+8` `0x950240` begins per lot only when `+0x42` = 0 | [verified] |
-| V-035-6 | `0x7D7720` copies a 0x18-byte stream context (package, byte order, ok byte) without a call; `0x7D7840` releases the open resource | [verified] |
-| V-035-7 | `PersistReader.Load` reads every record (`ReadObjects`) in one call; `ExecutePostLoads` runs every record's `PersistPostLoad` and `RenamePostLoad`, exceptions swallowed | [verified] decompiled |
-| V-035-8 | P1 `In()` refuses a page of another game guid or world | [verified] source |
-| I-035-1 | The package behind `lot+0x3A8` stays alive while the world is loaded, so a deferred `+0x24` call from it equals EA's load of that lot | [inferred] |
-| I-035-2 | A deferred per-lot load without the world-load events gives the same objects and state as at world load | [inferred]; P1 has the same open question |
-| I-035-3 | A 2048 m class region has 0-10% D0 lots under default rings | [inferred] from the docs/019 ring table |
-| I-035-4 | Net gain per region round trip is about zero under the no-mod rule | [inferred] from docs/033 phases and docs/023 §4 |
+| V-036-1 | `LoadLots 0xC678D0` has one caller (`0xC6D264`); `Lot_Load 0xACF520` is reached only through lot vtable `+0x18` `0xACF9D0` (slot `0x01065280`) | [verified] |
+| V-036-2 | `Lot_FinishLoad 0xACF170` (called only at `0xACF8D8`) loads the key tables from the stream context in `lot+0x3A8` and passes the `0xF0B54D` table to `Lot_LoadObjectLayer 0xACE0D0` (only call `0xACF293`) | [verified] |
+| V-036-3 | `0xACE0D0` stores the new object layer in `lot+0x2D0` before it calls lot vtable `+0x24` at `0xACE19F`; names, scene add and `0xAB5130` follow only on success | [verified] |
+| V-036-4 | The plain-lot vtable slot for `0xC70320` is `0x0106528C`; two other vtables (`0x10641B0`, `0x1079D68`) hold the same function at `+0x24` | [verified] |
+| V-036-5 | Script context slot `+4` `0x9501F0` sets `+0x42` = (stream != 0) and begins a world-level stream; slot `+8` `0x950240` begins per lot only when `+0x42` = 0 | [verified] |
+| V-036-6 | `0x7D7720` copies a 0x18-byte stream context (package, byte order, ok byte) without a call; `0x7D7840` releases the open resource | [verified] |
+| V-036-7 | `PersistReader.Load` reads every record (`ReadObjects`) in one call; `ExecutePostLoads` runs every record's `PersistPostLoad` and `RenamePostLoad`, exceptions swallowed | [verified] decompiled |
+| V-036-8 | P1 `In()` refuses a page of another game guid or world | [verified] source |
+| I-036-1 | The package behind `lot+0x3A8` stays alive while the world is loaded, so a deferred `+0x24` call from it equals EA's load of that lot | [inferred] |
+| I-036-2 | A deferred per-lot load without the world-load events gives the same objects and state as at world load | [inferred]; P1 has the same open question |
+| I-036-3 | A 2048 m class region has 0-10% D0 lots under default rings | [inferred] from the docs/019 ring table |
+| I-036-4 | Net gain per region round trip is about zero under the no-mod rule | [inferred] from docs/033 phases and docs/023 §4 |
