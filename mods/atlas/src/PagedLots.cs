@@ -75,7 +75,7 @@ namespace Atlas
             World.OnWorldLoadStartedEventHandler += delegate { Oop.Report(true); };
             World.OnWorldLoadFinishedEventHandler += delegate { Oop.NoticeIfNeeded(); };
             World.OnWorldLoadFinishedEventHandler += delegate { PollTask.Start(); };
-            World.OnWorldQuitEventHandler += delegate { PollTask.Halt(); PagedLots.WorldQuit(); };
+            World.OnWorldQuitEventHandler += delegate { PollTask.Halt(); PagedLots.WorldQuit(); Oop.WorldQuit(); };
         }
     }
 

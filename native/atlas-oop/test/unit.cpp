@@ -120,15 +120,20 @@ int wmain(int argc, wchar_t** argv) {
 
   // before Hello: only Hello and Drain answer
   CHECK(!Prepare(Page(L1, 1, path1)));
-  AoHelloIn hi{kAtlasOopProto, kPageFormat, ATLAS_PAGECORE_HASH ^ 1, kStamp, 0, 0};
+  AoHelloIn hi{kAtlasOopProto, kPageFormat, ATLAS_PAGECORE_HASH ^ 1, kStamp, 0, 0, {}};
+  wcsncpy_s(hi.lwRoot, (work + L"ts3native\\lw\\").c_str(), _TRUNCATE);
   std::vector<BYTE> out;
   CHECK(Op(kAoHello, 0, &hi, sizeof hi, &out) && out.size() == sizeof(AoHelloOut));
   CHECK(((AoHelloOut*)out.data())->pageCoreHash == ATLAS_PAGECORE_HASH);
   CHECK(!Prepare(Page(L1, 1, path1)));                          // hash mismatch: still closed
   hi.pageCoreHash = ATLAS_PAGECORE_HASH;
+  AoHelloIn wrongRoot = hi;                                      // a root that is not ...\ts3native\lw\: every page refused
+  wcsncpy_s(wrongRoot.lwRoot, (work + L"elsewhere\\").c_str(), _TRUNCATE);
+  CHECK(Op(kAoHello, 0, &wrongRoot, sizeof wrongRoot, &out) && !Prepare(Page(L1, 1, path1)));
   CHECK(Op(kAoHello, 0, &hi, sizeof hi, &out));
   AoDrain d{};
   std::string lines = Drain(&d);
+  CHECK(lines.find("page root ") != std::string::npos && lines.find("is not usable") != std::string::npos);
   CHECK(lines.find("atlas-oop plugin 1 loaded") != std::string::npos && lines.find("MISMATCH") != std::string::npos && lines.find(": match") != std::string::npos);
 
   // Prepare, Status, Fetch: decoded buffers equal what was written
@@ -161,6 +166,14 @@ int wmain(int argc, wchar_t** argv) {
   CHECK(!Prepare(Page(L1, 1, TestPagePath(work + L"elsewhere\\", L1, 1))));  // outside ...\ts3native\lw\: refused
   CHECK(!Prepare(Page(L1, 2, path1)));                          // the name is of another generation: refused
   CHECK(!Prepare(Page(L1, 1, dir + L"..\\key\\" + path1.substr(dir.size()))));  // ".." refused
+  // a junction below the root that leads outside: the name passes, the final path does not
+  const std::wstring outside = work + L"elsewhere\\", jdir = work + L"ts3native\\lw\\jkey";
+  TestPage p5 = MakeTestPage(0xA0005, 1, kStamp, 4000, 3000);
+  WriteTestPage(outside, p5);
+  _wsystem((L"cmd /c rmdir \"" + jdir + L"\" 2>nul & mklink /J \"" + jdir + L"\" \"" + outside + L"\" >nul").c_str());
+  CHECK(GetFileAttributesW(jdir.c_str()) != INVALID_FILE_ATTRIBUTES && (GetFileAttributesW(jdir.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT));
+  CHECK(Prepare(Page(0xA0005, 1, TestPagePath(jdir + L"\\", 0xA0005, 1))));
+  CHECK(Status(0xA0005, 1, true).reason == kAoPathRefused);
 
   // Verify: the game's view against the host's re-read; ids kept for the id pre-check
   std::vector<BYTE> vin(sizeof(AoVerifyIn) + 3 * 8);
@@ -201,9 +214,15 @@ int wmain(int argc, wchar_t** argv) {
   size_t crcLines = 0;
   for (size_t at = 0; (at = lines.find("length or crc", at)) != std::string::npos; at++) crcLines++;
   CHECK(crcLines == 5);  // prepare and verify of L2 above, 3 of the 8 here; 5 counted
-  CHECK(d.suppressed == 5 && d.bad == 13 && d.errors == 4 && d.calls > 30 && d.worstCallUs < 100000);
-  printf("plugin counters: calls %u, errors %u, jobs %u, bad %u, verified %u, read %llu bytes, worst call %u us, worst job %u us, suppressed %u\n",
-         d.calls, d.errors, d.jobs, d.bad, d.verified, (unsigned long long)d.bytesRead, d.worstCallUs, d.worstJobUs, d.suppressed);
+  CHECK(d.suppressed == 5 && d.bad == 14 && d.errors == 4 && d.calls > 30 && d.worstCallUs < 100000);
+  // world quit: Forget with lot 0 erases every entry, counted
+  const uint32_t erasedBefore = d.erased;
+  k = {0, 0, 0};
+  CHECK(Op(kAoForget, 0, &k, sizeof k));
+  Drain(&d);
+  CHECK(d.cachePages == 0 && d.erased >= erasedBefore + 3);
+  printf("plugin counters: calls %u, errors %u, jobs %u, bad %u, verified %u, read %llu bytes, worst call %u us, worst job %u us, suppressed %u, erased %u\n",
+         d.calls, d.errors, d.jobs, d.bad, d.verified, (unsigned long long)d.bytesRead, d.worstCallUs, d.worstJobUs, d.suppressed, d.erased);
   printf(g_fail ? "atlas-oop unit: FAIL (%d of %d checks)\n" : "atlas-oop unit: PASS (%d checks)\n", g_fail ? g_fail : g_checks, g_checks);
   return g_fail ? 1 : 0;
 }

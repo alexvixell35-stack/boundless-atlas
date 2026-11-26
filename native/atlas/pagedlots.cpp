@@ -48,7 +48,7 @@ static void Log(const char* fmt, ...) {
 // region store client (oop.cpp, docs/025): all answer "no change" while [PagedLots] Oop=0
 void AtlasOopVerifySubmit(u64 lot, DWORD gen, const wchar_t* page, const PageHeader* h);
 int AtlasOopPageGate(u64 lot, DWORD gen);
-bool AtlasOopPagingStopped();
+bool AtlasOopPagingStopped(bool out);
 
 // Sidecar key (sims3-modernization SaveCleanupCore.PlayedKey / PlKeyOk): file name only, [A-Za-z0-9._-], 1-100 chars,
 // no leading dot; empty save id -> unsaved_<world>.
@@ -195,6 +195,8 @@ static bool Root() {
   wcscpy(g_root, p);
   return true;
 }
+// The page root for the region store's Hello (oop.cpp): the plugin reads only below it.
+const wchar_t* AtlasPageRoot() { return Root() ? g_root : NULL; }
 
 static BYTE* ReadAll(const wchar_t* path, DWORD* len) {
   *len = 0;
@@ -350,6 +352,7 @@ static void LogEntry(DWORD type, DWORD group, u64 inst, DWORD size) {
 
 static int OutBegin(u64 lotId, const char* saveId, const char* world, u64 guid, u64 ticks) {
   if (g.stage) return -1;
+  if (AtlasOopPagingStopped(true)) return -7; // [PagedLots] Oop=1 and the store is not armed (logged there)
   const char* busy = Busy(); if (busy) { Log("p1 out: REFUSED %s", busy); return -2; }
   DWORD lot = FindLot(lotId);
   if (!lot) { Log("p1 out: REFUSED lot 0x%016I64X is not a plain lot of this world", lotId); return -3; }
@@ -499,7 +502,7 @@ static int PageOk(u64 lotId) {
 static int In(u64 guid, const char* world) {
   if (g.stage) return -1;
   const char* busy = Busy(); if (busy) { Log("p1 in: REFUSED %s", busy); return -2; }
-  if (AtlasOopPagingStopped()) return -7; // [PagedLots] Oop=1 and the store is not armed (logged there)
+  if (AtlasOopPagingStopped(false)) return -7; // [PagedLots] Oop=1 and the store is not armed (logged there)
   PageHeader h; wchar_t page[MAX_PATH];
   double tFile = Now(), tOpen = 0, tTable = 0, tLoad = 0, tNames = 0, tScene = 0, tEa = -1;
   const char* why = LastPage(&h, page);

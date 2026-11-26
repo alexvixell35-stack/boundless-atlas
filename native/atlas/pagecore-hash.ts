@@ -1,5 +1,6 @@
 // Prints the page-core hash both builds compile in (ATLAS_PAGECORE_HASH, docs/025 §3.3): FNV-1a 32 over pagecore.h
-// with CRLF read as LF, so a checkout's line-end setting does not change it. Usage: node pagecore-hash.ts [file]
+// and then atlas_oop.h (page format and protocol layout), with CRLF read as LF, so a checkout's line-end setting does not
+// change it. Usage: node pagecore-hash.ts [file ...]
 // Self-check: node pagecore-hash.ts --self-test
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -18,6 +19,7 @@ if (process.argv[2] === '--self-test') {
   console.log(ok ? 'pagecore-hash self-test: PASS' : 'pagecore-hash self-test: FAIL');
   process.exit(ok ? 0 : 1);
 }
-const file = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), 'pagecore.h');
-const text = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+const here = dirname(fileURLToPath(import.meta.url));
+const files = process.argv.length > 2 ? process.argv.slice(2) : [join(here, 'pagecore.h'), join(here, 'atlas_oop.h')];
+const text = files.map(f => readFileSync(f, 'utf8').replace(/\r\n/g, '\n')).join('');
 console.log(hex(fnv1a(new TextEncoder().encode(text))));

@@ -543,6 +543,38 @@ held line and no patch lines. `atlas-oop-install.ts --self-check` PASS. AtlasMod
 5. `Native.Log` (the script half's lines) is registered only with `Probe=1`. With `Oop=1 Probe=0` the script half's
    own lines are dropped; the native gate lines stay.
 
+### 9.4 Status 2026-11-26 (third commit): rule-review fixes
+
+- **Physics root with `Oop=1`:** at apply, a non-null physics world `[0x011CF490]` means the tree is built: `physics
+  root: SKIP tree already built (physics world 0x...)`, not counted as installed. Lines `physics world [0x011CF490] =
+  0x... at DllMain` and `patches: release of N installs; physics world ... at apply`, so one game run settles when the
+  tree is built. Addresses verified with capstone on Steam 1.67: written at `0x687397` (made) and `0x686D94`
+  (cleared), getter `0x686A90`.
+- **Apply point:** the worker only reaches the verdict (`verdict: D1-D7 pass ...`). The sim thread arms in
+  `OopGate(code, 1)` at world load start, under the verdict lock, only when the routing world `[0x011D9128]` (set
+  `0x836222`, cleared `0x836268`, getter `0x836200`) and the world manager `[0x011ECBC4]` (set `0xC67883` / `0xC6D0CC`,
+  cleared `0xC6B507` / `0xC7E281`) are both 0; else `stood down: D8: a world is already in memory before the patches
+  (routing world 0x..., world manager 0x...)`. Both addresses verified with capstone. Whether the routing world or the
+  world manager already exist at the main menu is not known: if one does, every `Oop=1` run stands down at D8, and the
+  line says which.
+- **Script load** reports only a pass; codes 1/2 only at world load.
+- **`OutBegin`** refuses with -7 when the store is not armed (`page-out refused: <state>`).
+- **Worlds over 4096 m with Atlas stood down** (`World.GetTerrainExtents`): a notice that the world was made with Atlas
+  and cannot run without it, and every save refused through the save gate; never "plays as without Atlas".
+- **Patch registry** in `atlas.cpp`: `AtlasPatchRegister(name, fn)`, `AtlasPatchesApply()` (release, once),
+  `AtlasPatchesRefuse(why)` (at every stand-down). `Oop=0` releases it in `DllMain`, so each install runs where it ran
+  before; one line per install. On this branch it holds physics root and W8192; the other installers join at rebase.
+- **Plugin:** Hello carries the page root (protocol 2); a page must be under it by name, and its final path
+  (`GetFinalPathNameByHandleW`) must be the root's final path plus the same tail, so no junction below the root is
+  followed (reason "path refused"). The page-core hash covers `pagecore.h` and `atlas_oop.h` (0x84FF2779). `Forget`
+  with lot 0 erases every entry; the client sends it at world quit (`OopWorldQuit`, which also resets the verify
+  slots); `erased` counter in the drain and the summary. Client counters are interlocked.
+- **Install script:** `<toml>.atlas-install.json` records what the install changed; `--uninstall` reverts exactly
+  that (a replaced dll comes back from `atlas-oop.dll.atlas-prev`); `.atlas-bak` only when absent; refuses quoted keys
+  and table names, `[[ui]]` / `[[oop]]`, and multi-line arrays with `[` inside.
+- **Results:** unit PASS (67, with a junction case), round trip PASS in 9 modes (new `worldup`: D8 stand-down, no
+  patches; every stand-down refuses the registry once), install self-check PASS, `rundll32` self-check PASS.
+
 ## 10. Claims
 
 | # | Claim | Tag | Check |

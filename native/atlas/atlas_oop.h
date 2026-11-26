@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 static const uint32_t kAtlsTag = 0x534C5441;       // 'ATLS'
-static const uint32_t kAtlasOopProto = 1;          // bump on any change below
+static const uint32_t kAtlasOopProto = 2;          // bump on any change below (2: Hello carries the page root, Forget all, erased)
 static const uint32_t kAtlasOopPluginVersion = 1;
 
 enum AtlasOp : uint32_t {
@@ -15,7 +15,7 @@ enum AtlasOp : uint32_t {
   kAoFetch = 3,    // AoFetchIn -> up to one payload of the decoded buffer
   kAoRelease = 4,  // AoKey -> nothing (drops the decoded buffers of that page)
   kAoVerify = 5,   // AoVerifyIn + uint64 ids[idCount] -> uint32 accepted; the result comes back in AoStatus.verify
-  kAoForget = 6,   // AoKey with gen = 0: every generation of the lot; else that one
+  kAoForget = 6,   // AoKey with gen = 0: every generation of the lot; else that one; lotId 0: every entry (world quit)
   kAoLiveIds = 7,  // arg 0: replace, 1: append; uint64 ids[] (sorted or not) -> uint32 snapshot size
   kAoDrain = 8,    // nothing -> AoDrain + key log lines (NUL-terminated, back to back); also the client's liveness ping
 };
@@ -32,13 +32,16 @@ static inline const char* AoReasonText(uint32_t r) {
   return r < kAoReasons ? k[r] : "unknown";
 }
 
+static const uint32_t kAoPath = 260;
+
 enum AoPageState : uint32_t { kAoUnknown = 0, kAoQueued, kAoReady, kAoBad };
 enum AoVerifyState : uint32_t { kAoVerifyNone = 0, kAoVerifyPending, kAoVerifyGood, kAoVerifyBad };
 enum AoBuffer : uint32_t { kAoObjects = 0, kAoScript = 1, kAoTable = 2, kAoBuffers = 3 };
 
-static const uint32_t kAoPath = 260;
 
-struct AoHelloIn { uint32_t proto, pageFormat, pageCoreHash, linkStamp, verbose, reserved; };
+// lwRoot: the page root (...\ts3native\lw\ with a trailing backslash); the plugin only reads files whose final path
+// (GetFinalPathNameByHandleW) lies under the final path of this root: no reparse point below it is followed.
+struct AoHelloIn { uint32_t proto, pageFormat, pageCoreHash, linkStamp, verbose, reserved; wchar_t lwRoot[kAoPath]; };
 struct AoHelloOut { uint32_t proto, pageFormat, pageCoreHash, pluginVersion; };
 struct AoKey { uint64_t lotId; uint32_t gen, reserved; };
 // path: the full path of <lotid16>-<gen8>.page under ...\ts3native\lw\ (the header is path + ".hdr")
@@ -61,7 +64,8 @@ struct AoDrain {
   uint32_t calls, errors, jobs, bad, verified, suppressed, lines, dropped;
   uint64_t bytesIn, bytesOut, bytesRead;
   uint32_t worstCallUs, worstJobUs, cacheMb, cachePages;
+  uint32_t erased, reserved;       // cache entries erased by Forget / Release since Hello
 };
 
 static_assert(sizeof(AoKey) == 16 && sizeof(AoPage) == 16 + kAoPath * 2 && sizeof(AoFetchIn) == 24, "atlas oop: one layout for x86 and x64");
-static_assert(sizeof(AoVerifyIn) == sizeof(AoPage) + 24 && sizeof(AoStatus) == 40 && sizeof(AoDrain) == 72, "atlas oop: one layout for x86 and x64");
+static_assert(sizeof(AoVerifyIn) == sizeof(AoPage) + 24 && sizeof(AoStatus) == 40 && sizeof(AoDrain) == 80 && sizeof(AoHelloIn) == 24 + kAoPath * 2, "atlas oop: one layout for x86 and x64");

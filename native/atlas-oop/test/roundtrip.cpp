@@ -7,7 +7,9 @@
 //   noapex D1, noplugin D3 (a listed plugin that is not there), badhash D4, nots3native D5, noscript D6
 //   late         the world load waits for a verdict that does not come (no script report): forced stand-down at D6,
 //                the worker's own later verdict is dropped, no patches
-// Patches (atlas.cpp's AtlasPatchesApply) must run exactly once in full, never in any other mode.
+//   worldup      the gate passes but a world is already in memory at world load start: stand-down at D8, no patches
+// Patches (atlas.cpp's AtlasPatchesApply) must run exactly once in full, only from the world-load call, never in any
+// other mode; every stand-down refuses them (AtlasPatchesRefuse).
 // Usage: roundtrip.exe <mode> <oop_host.exe> <work dir>
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
@@ -27,14 +29,20 @@ void AtlasOopScriptGate(int code);
 int AtlasOopState();
 void AtlasOopVerifySubmit(u64 lot, DWORD gen, const wchar_t* page, const PageHeader* h);
 int AtlasOopPageGate(u64 lot, DWORD gen);
-bool AtlasOopPagingStopped();
+bool AtlasOopPagingStopped(bool out);
+void AtlasOopWorldQuit();
+void AtlasOopTestGuards(const volatile DWORD* routingWorld, const volatile DWORD* worldManager);
 int AtlasOopSaveOk(int needsPageCopies);
 int AtlasOopStatus();
 const char* AtlasOopNotice();
 int AtlasOopWaitVerdict(DWORD ms);
 
-static volatile LONG g_patches;
+static volatile LONG g_patches, g_refused;
 void AtlasPatchesApply() { InterlockedIncrement(&g_patches); }  // atlas.cpp's in the game: counted here
+void AtlasPatchesRefuse(const char*) { InterlockedIncrement(&g_refused); }
+static std::wstring g_root;
+const wchar_t* AtlasPageRoot() { return g_root.c_str(); }  // pagedlots.cpp's in the game
+static volatile DWORD g_routingWorld, g_worldManager;      // the D8 guards in the game: 0x011D9128, 0x011ECBC4
 
 static int g_fail, g_checks;
 #define CHECK(c) do { g_checks++; if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
@@ -83,6 +91,14 @@ int wmain(int argc, wchar_t** argv) {
   WritePrivateProfileStringW(L"PagedLots", L"Oop", mode == L"off" ? L"0" : L"1", ini.c_str());
   WritePrivateProfileStringW(L"PagedLots", L"OopVerbose", mode == L"full" ? L"1" : L"0", ini.c_str());
 
+  // the page root exists before Hello (pagedlots.cpp creates it in the game)
+  std::wstring dir = work + L"ts3native\\";
+  CreateDirectoryW(dir.c_str(), nullptr), CreateDirectoryW((dir += L"lw\\").c_str(), nullptr);
+  g_root = dir;
+  CreateDirectoryW((dir += L"key\\").c_str(), nullptr);
+  if (mode == L"worldup") g_worldManager = 0x12345678;
+  AtlasOopTestGuards(&g_routingWorld, &g_worldManager);
+
   if (mode != L"nots3native") CHECK(LoadLibraryW((std::wstring(exeDir) + L"ts3native.asi").c_str()) != nullptr);
   HMODULE apex = nullptr;
   if (mode != L"noapex") {
@@ -102,11 +118,18 @@ int wmain(int argc, wchar_t** argv) {
     Sleep(4000);  // the worker's D6 wait ends now: its stand-down is dropped, the first verdict stays
     const std::string log = ReadLog(logPath);
     CHECK(Has(log, "[Atlas] stood down: D6: the dependency gate did not decide before the first world load (at D6"));
-    CHECK(log.find("stood down") == log.rfind("stood down") && g_patches == 0 && AtlasOopState() == (3 | 6 << 8));
+    CHECK(log.find("stood down") == log.rfind("stood down") && g_patches == 0 && g_refused == 1 && AtlasOopState() == (3 | 6 << 8));
+  } else if (mode == L"worldup") {
+    const int st = AtlasOopWaitVerdict(30000);
+    CHECK((st & 0xFF) == 3 && st >> 8 == 8 && g_patches == 0 && g_refused == 1);
+    Sleep(200);
+    const std::string log = ReadLog(logPath);
+    CHECK(Has(log, "verdict: D1-D7 pass, service 16") && Has(log, "[Atlas] stood down: D8: a world is already in memory before the patches (routing world 0x00000000, world manager 0x12345678)"));
+    CHECK(AtlasOopPageGate(1, 1) == 5 && AtlasOopPagingStopped(true) && AtlasOopPagingStopped(false));
   } else
 
   if (mode == L"off") {
-    CHECK(AtlasOopState() == 0 && g_patches == 0 && AtlasOopWaitVerdict(100) == 0 && AtlasOopPageGate(1, 1) == 0 && !AtlasOopPagingStopped() && AtlasOopSaveOk(1) == 0);
+    CHECK(AtlasOopState() == 0 && g_patches == 0 && AtlasOopWaitVerdict(100) == 0 && AtlasOopPageGate(1, 1) == 0 && !AtlasOopPagingStopped(true) && !AtlasOopPagingStopped(false) && AtlasOopSaveOk(1) == 0);
     CHECK(Has(ReadLog(logPath), "atlas:oop start: client 1, Oop=0 OopVerbose=0"));
   } else if (mode != L"full") {
     const int want = mode == L"noapex" ? 1 : mode == L"noplugin" ? 3 : mode == L"badhash" ? 4 : mode == L"nots3native" ? 5 : 6;
@@ -115,16 +138,17 @@ int wmain(int argc, wchar_t** argv) {
     char line[48]; sprintf_s(line, "[Atlas] stood down: D%d: ", want);
     const std::string log = ReadLog(logPath);
     CHECK(Has(log, line) && Has(log, "Oop=1 OopVerbose=0"));
-    CHECK(AtlasOopPageGate(1, 1) == 5 && AtlasOopPagingStopped() && AtlasOopSaveOk(1) == 0);
-    CHECK(strstr(AtlasOopNotice(), "Boundless Atlas is off: ") == AtlasOopNotice() && g_patches == 0);
+    CHECK(AtlasOopPageGate(1, 1) == 5 && AtlasOopPagingStopped(false) && AtlasOopSaveOk(1) == 0);
+    CHECK(strstr(AtlasOopNotice(), "Boundless Atlas is off: ") == AtlasOopNotice() && g_patches == 0 && g_refused == 1);
     printf("  %S: %s\n", mode.c_str(), AtlasOopNotice());
   } else {
-    const int st = WaitState(1, 30000);
-    CHECK(st == 2 && g_patches == 1);
+    Sleep(300);
+    CHECK((AtlasOopState() & 0xFF) == 1 && g_patches == 0);    // the worker alone never arms
+    CHECK(AtlasOopPagingStopped(true));                         // nor may a page-out start before the world-load call
+    const int st = AtlasOopWaitVerdict(30000);                  // the sim thread at world load start
+    CHECK(st == 2 && g_patches == 1 && g_refused == 0);
     CHECK(AtlasOopWaitVerdict(100) == 2 && g_patches == 1);  // the world load after arming: no wait, nothing again
-    // pages in the shape of the page folder
-    std::wstring dir = work + L"ts3native\\";
-    CreateDirectoryW(dir.c_str(), nullptr), CreateDirectoryW((dir += L"lw\\").c_str(), nullptr), CreateDirectoryW((dir += L"key\\").c_str(), nullptr);
+    CHECK(!AtlasOopPagingStopped(true) && !AtlasOopPagingStopped(false));
     TestPage good = MakeTestPage(0xB0001, 1, kStamp, 116 << 10, 30000), bad = MakeTestPage(0xB0002, 1, kStamp, 4000, 3000);
     TestPage large = MakeTestPage(0xB0003, 1, kStamp, 1 << 20, 100000);
     const std::wstring pGood = WriteTestPage(dir, good), pBad = WriteTestPage(dir, bad), pLarge = WriteTestPage(dir, large);
@@ -136,7 +160,7 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(WaitGate(good.h.lotId, 1) == 0);
     CHECK(WaitGate(bad.h.lotId, 1) == 4);
     CHECK(AtlasOopPageGate(0xB0009, 1) == 3);
-    CHECK(!AtlasOopPagingStopped() && AtlasOopSaveOk(1) == 0);
+    CHECK(!AtlasOopPagingStopped(false) && AtlasOopSaveOk(1) == 0);
 
     // the raw service through Apex's exports: Prepare, Status, Fetch, bytes compared on the game side
     auto service = (ServiceFn)GetProcAddress(apex, "ApexOop_Service");
@@ -181,7 +205,8 @@ int wmain(int argc, wchar_t** argv) {
              (t1.QuadPart - t0.QuadPart) * 1e6 / fq.QuadPart);
       CHECK(call(svc, kAoRelease, 0, &k, sizeof k, nullptr, 0, &got, 500) == kOopOk);
     }
-    Sleep(1200);  // one drain: the plugin's key lines reach atlas.log
+    AtlasOopWorldQuit();
+    Sleep(1200);  // the worker sends the Forget, then one drain: the plugin's key lines and counters reach atlas.log
     AtlasOopStatus();
 
     // host loss: the next liveness ping (once a second) latches it
@@ -190,13 +215,15 @@ int wmain(int argc, wchar_t** argv) {
     if (kill) kill();
     const int lost = WaitState(2, 5000);
     CHECK(lost == 4);
-    CHECK(AtlasOopPageGate(good.h.lotId, 1) == 5 && AtlasOopPagingStopped());
+    CHECK(AtlasOopPageGate(good.h.lotId, 1) == 5 && AtlasOopPagingStopped(false) && AtlasOopPagingStopped(true));
     CHECK(AtlasOopSaveOk(1) == 2 && AtlasOopSaveOk(0) == 0);
     CHECK(strstr(AtlasOopNotice(), "Region streaming stopped") == AtlasOopNotice());
     Sleep(200);  // the host-loss lines follow the state change
     const std::string log = ReadLog(logPath);
     CHECK(Has(log, "atlas:oop start: client 1, Oop=1 OopVerbose=1") && Has(log, "D1 pass") && Has(log, "D2 pass") && Has(log, "D3 pass: plugin ATLS service 16"));
-    CHECK(Has(log, "armed: service 16, D1-D7 pass; world-size patches now") && Has(log, "D7 pass") && Has(log, "D4 pass: Hello match") && Has(log, "D5 pass") && Has(log, "D6 pass") && Has(log, "atlas:oop armed"));
+    CHECK(Has(log, "verdict: D1-D7 pass, service 16") && Has(log, "armed: service 16, D1-D8 pass on the sim thread (routing world 0, world manager 0); patches now"));
+    CHECK(Has(log, "world quit: 2 verify slots reset") && Has(log, "world quit: the store's cache was cleared") && Has(log, "page-out refused: gate"));
+    CHECK(Has(log, "D1 pass") && Has(log, "D7 pass") && Has(log, "D4 pass: Hello match") && Has(log, "D5 pass") && Has(log, "D6 pass") && Has(log, "atlas:oop armed"));
     CHECK(Has(log, "atlas:oop-host atlas-oop plugin 1 loaded") && Has(log, "atlas:oop-host hello: ") && Has(log, ": match, link stamp 0x52DEC247, verbose 1"));
     CHECK(Has(log, "atlas:oop verify bad: lot 0x00000000000B0002 gen 1: length or crc") && Has(log, "atlas:oop-host verify bad: lot 0x00000000000B0002"));
     CHECK(Has(log, "atlas:oop verify good: lot 0x00000000000B0001") && Has(log, "gen 1: verify pending")); // the B0009 line may be rate-limited (first 5 refusals per key, poll count varies)

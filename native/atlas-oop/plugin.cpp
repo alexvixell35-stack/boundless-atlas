@@ -60,6 +60,7 @@ uint64_t g_tick;
 size_t g_cacheBytes;
 bool g_hello;
 AoHelloIn g_cfg;
+std::wstring g_root, g_rootFinal;  // the page root from Hello, and its final path (empty: not resolved, every page refused)
 AoDrain g_ctr;
 std::deque<std::string> g_lines;
 std::map<std::string, uint32_t> g_seen;  // rate limit: count per line key
@@ -77,20 +78,56 @@ void Line(const char* key, const char* fmt, ...) {
 
 double Us() { LARGE_INTEGER c, f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f); return c.QuadPart * 1e6 / f.QuadPart; }
 
-// A page path we accept: absolute, under ...\ts3native\lw\, no "..", file name <lotid16>-<gen8>.page of this key.
+// The final path of an open handle (GetFinalPathNameByHandleW, without the "\\?\" prefix). Empty: unknown.
+std::wstring FinalPath(HANDLE f) {
+  wchar_t b[1024];
+  const DWORD n = GetFinalPathNameByHandleW(f, b, 1024, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  if (!n || n >= 1024) return std::wstring();
+  std::wstring s(b, n);
+  if (s.compare(0, 8, L"\\\\?\\UNC\\") == 0) s = L"\\" + s.substr(7);
+  else if (s.compare(0, 4, L"\\\\?\\") == 0) s = s.substr(4);
+  return s;
+}
+
+// Hello: the page root the game sends, and where it really is. A root that is not ...\ts3native\lw\ or does not open
+// leaves g_rootFinal empty: every page is then refused.
+void SetRoot(const wchar_t* r) {
+  wchar_t root[kAoPath];
+  memcpy(root, r, sizeof root);
+  root[kAoPath - 1] = 0;  // a copy, terminated: the request is shared memory
+  g_root = root, g_rootFinal.clear();
+  const size_t n = g_root.size();
+  if (n < 16 || root[1] != L':' || wcsstr(root, L"..") || _wcsicmp(root + n - 14, L"\\ts3native\\lw\\")) return;
+  HANDLE d = CreateFileW(root, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (d == INVALID_HANDLE_VALUE) return;
+  g_rootFinal = FinalPath(d);
+  CloseHandle(d);
+  if (!g_rootFinal.empty() && g_rootFinal.back() != L'\\') g_rootFinal += L'\\';
+}
+
+// A page path we accept: absolute, under the Hello root (prefix), no "..", file name <lotid16>-<gen8>.page of this key.
 bool PathOk(const wchar_t* p, uint64_t lotId, uint32_t gen) {
   size_t n = wcsnlen(p, kAoPath);
-  if (n < 30 || n >= kAoPath || p[1] != L':' || wcsstr(p, L"..") || !wcsstr(p, L"\\ts3native\\lw\\")) return false;
+  if (n < 30 || n >= kAoPath || p[1] != L':' || wcsstr(p, L"..") || g_rootFinal.empty() || n <= g_root.size() || _wcsnicmp(p, g_root.c_str(), g_root.size())) return false;
   wchar_t want[48];
   swprintf_s(want, L"\\%016llx-%08lx.page", (unsigned long long)lotId, (unsigned long)gen);
   size_t w = wcslen(want);
   return n > w && !_wcsicmp(p + n - w, want);
 }
 
-// Whole file, read-only with full sharing so the game's rename or delete is never blocked.
-bool ReadFileAll(const std::wstring& path, std::vector<BYTE>& out) {
+// Whole file, read-only with full sharing so the game's rename or delete is never blocked. The opened file must be where
+// its name says: its final path is the root's final path plus the same tail, so no junction or link below the root is
+// followed. *moved: it was not (reported as a refused path).
+bool ReadFileAll(const std::wstring& path, std::vector<BYTE>& out, bool* moved) {
   HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
   if (f == INVALID_HANDLE_VALUE) return false;
+  const std::wstring fin = FinalPath(f);
+  if (fin.size() <= g_rootFinal.size() || _wcsnicmp(fin.c_str(), g_rootFinal.c_str(), g_rootFinal.size()) ||
+      _wcsicmp(fin.c_str() + g_rootFinal.size(), path.c_str() + g_root.size())) {
+    CloseHandle(f);
+    *moved = true;
+    return false;
+  }
   LARGE_INTEGER sz{};
   bool ok = GetFileSizeEx(f, &sz) && sz.QuadPart > 0 && sz.QuadPart < (256ll << 20);
   DWORD got = 0;
@@ -120,11 +157,12 @@ bool Decode(const std::vector<BYTE>& pkg, const DbpfEntry& e, std::vector<BYTE>&
 uint32_t LoadPage(const Job& j, Entry& e, PageHeader& h, const char** hdrWhy, size_t* read) {
   *hdrWhy = nullptr;
   std::vector<BYTE> hb, pkg;
-  if (!ReadFileAll(j.path + L".hdr", hb)) return kAoOpen;
+  bool moved = false;
+  if (!ReadFileAll(j.path + L".hdr", hb, &moved)) return moved ? kAoPathRefused : kAoOpen;
   if ((*hdrWhy = HeaderCheck(reinterpret_cast<const PageHeader*>(hb.data()), hb.size(), g_cfg.linkStamp)) != nullptr) return kAoHeader;
   memcpy(&h, hb.data(), sizeof h);
   if (h.lotId != j.lotId || h.generation != j.gen) return kAoName;
-  if (!ReadFileAll(j.path, pkg)) return kAoRead;
+  if (!ReadFileAll(j.path, pkg, &moved)) return moved ? kAoPathRefused : kAoRead;
   *read = pkg.size() + hb.size();
   if (pkg.size() != h.pkgLength || Crc32(pkg.data(), pkg.size()) != h.pkgCrc) return kAoLengthCrc;
   Want w[kAoBuffers] = { { kTypeObjects, 0, h.lotId, true }, { kTypeScript, 0, 1, true }, { kTypeTable, kTableGroup, h.lotId, false } };
@@ -229,12 +267,14 @@ bool Handle(uint32_t op, uint32_t arg, uint8_t* io, uint32_t inLen, uint32_t* ou
   if (op == kAoHello) {
     if (inLen < sizeof(AoHelloIn)) return false;
     memcpy(&g_cfg, io, sizeof g_cfg);
+    SetRoot(g_cfg.lwRoot);
     const AoHelloOut out{kAtlasOopProto, kPageFormat, ATLAS_PAGECORE_HASH, kAtlasOopPluginVersion};
     const bool same = g_cfg.proto == kAtlasOopProto && g_cfg.pageFormat == kPageFormat && g_cfg.pageCoreHash == ATLAS_PAGECORE_HASH;
     g_hello = same;
     Line("hello", "hello: client protocol %u page format %u page core 0x%08X, plugin %u / %u / 0x%08X: %s, link stamp 0x%08X, verbose %u",
          g_cfg.proto, g_cfg.pageFormat, g_cfg.pageCoreHash, kAtlasOopProto, kPageFormat, ATLAS_PAGECORE_HASH, same ? "match" : "MISMATCH",
          g_cfg.linkStamp, g_cfg.verbose);
+    if (g_rootFinal.empty()) Line("root", "hello: page root %S is not usable (not ...\\ts3native\\lw\\ or does not open): every page is refused", g_root.c_str());
     memcpy(io, &out, sizeof out);
     *outLen = sizeof out;
     return true;
@@ -321,15 +361,16 @@ bool Handle(uint32_t op, uint32_t arg, uint8_t* io, uint32_t inLen, uint32_t* ou
   }
   if (op == kAoRelease || op == kAoForget) {
     for (auto it = g_cache.begin(); it != g_cache.end();) {
-      const bool hit = it->first.first == k.lotId && (it->first.second == k.gen || (op == kAoForget && !k.gen));
+      const bool hit = (op == kAoForget && !k.lotId) || (it->first.first == k.lotId && (it->first.second == k.gen || (op == kAoForget && !k.gen)));
       if (!hit || it->second.state == kAoQueued) { ++it; continue; }  // a queued job still owns its entry
       g_cacheBytes -= it->second.Bytes();
       if (op == kAoRelease && it->second.verify != kAoVerifyNone) {  // keep the verify answer and ids, drop the bytes
         for (auto& b : it->second.buf) std::vector<BYTE>().swap(b);
         it->second.state = kAoUnknown;
         ++it;
-      } else it = g_cache.erase(it);
+      } else it = g_cache.erase(it), g_ctr.erased++;
     }
+    g_ctr.cacheMb = (uint32_t)(g_cacheBytes >> 20), g_ctr.cachePages = (uint32_t)g_cache.size();
     return true;
   }
   return false;
