@@ -78,6 +78,18 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int LoadAHurry(string why);
         // the save bracket handler (SaveBracket, order 10): -1 is loader A on (0) / off (-1); 1 latch + release all, 2 count, 3 block the save (timeout), 0 unlatch + unblock
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int LoadASaveDrain(int phase);
+        // born paged (born.inl, docs/036): -1 off; the lots empty by born paged; their ids and vanilla count (0) / class census (1)
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int BornCount();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern ulong BornId(int index);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern uint BornExpect(ulong lotId, int what);
+        // page-in from the world file through loader A's dispatch: 1 = in flight (LoadAStep each tick), else the final code
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int BornBegin(ulong lotId, ulong gameGuid, string world, int tickBaseUs, int maxPerTick);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int BornDone(ulong lotId, int rc);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int BornGate();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int BornSave(string saveId, string world, ulong gameGuid, long clockTicks);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int BornOpen(string saveId, string world, ulong gameGuid, long clockTicks);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int BornMark(int op, ulong lotId, uint objects, uint census);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int BornQuit();
     }
 
     public class Instantiator
@@ -108,6 +120,7 @@ namespace Atlas
             sInstance = new PollTask();
             Simulator.AddObject(sInstance);
             PagedLots.HookSave();
+            Born.WorldLoaded();
             PagedLots.Say("p1: script half ready (" + PagedLots.kScriptBuild + "), native probe version " + Native.Version());
         }
 
@@ -124,6 +137,7 @@ namespace Atlas
                 try
                 {
                     PagedLots.RunQueued();
+                    if (n % 100 == 0) Born.Tick();
                     if (++n % 3 == 0)
                     {
                         int cmd = Native.Poll();
@@ -241,6 +255,7 @@ namespace Atlas
             // docs/031 §7: the statics map holds strong refs to the world's objects; rebuilt on the next page-out (BuildStatics)
             if (sStatics != null) Say("p1: world quit, statics map dropped (" + sStatics.Count + " entries)");
             sStatics = null; sBefore = null; sQueued = null; sBusy = false;
+            Born.WorldQuit();
         }
 
         // ---- entry points ----
@@ -286,6 +301,7 @@ namespace Atlas
         static string Parse(string text)
         {
             string[] w = (text ?? "").Trim().Split(' ');
+            if (w[0] == "born") { string b = Born.Command(w); Say(b); return b; }
             int cmd = Array.IndexOf(kWords, w[0]);
             ulong arg = 0;
             int pick = w.Length > 1 ? Array.IndexOf(kPicks, w[1]) : -1; // same, small, median, dense
@@ -341,7 +357,7 @@ namespace Atlas
             return r;
         }
 
-        static void Damage(string why)
+        internal static void Damage(string why)
         {
             sDamaged = true;
             Say("p1: DAMAGED (" + why + "): every later command is refused. Do not save this session; restart the game.");
@@ -433,7 +449,7 @@ namespace Atlas
         // ---- which lot ----
 
         // What one command knows about Sims, built once per command.
-        class Scope
+        internal class Scope
         {
             public Sim Active; public Household Hh; public float Far;
             public Dictionary<object, bool> HouseLots = new Dictionary<object, bool>(new ByReference());   // lots holding anything the household refers to
@@ -442,7 +458,7 @@ namespace Atlas
             public List<Sim> Sims = new List<Sim>(), Routing = new List<Sim>();
         }
 
-        static Scope BuildScope()
+        internal static Scope BuildScope()
         {
             Scope s = new Scope();
             s.Active = Sim.ActiveActor; s.Hh = Household.ActiveHousehold; s.Far = Native.FarM();
@@ -469,7 +485,7 @@ namespace Atlas
         }
 
         // null = the lot may be paged; else the reason it is refused. Any doubt or exception refuses.
-        static string Refusal(Lot lot, Scope s)
+        internal static string Refusal(Lot lot, Scope s)
         {
             try
             {
@@ -535,7 +551,7 @@ namespace Atlas
         }
 
         // distance from a point to the lot centre; FarM is at least 150 m, well past a lot's half diagonal
-        static float Dist(Vector3 p, Lot lot)
+        internal static float Dist(Vector3 p, Lot lot)
         {
             Vector3 c = lot.Position;
             float dx = p.x - c.x, dz = p.z - c.z;
@@ -566,7 +582,7 @@ namespace Atlas
             return null;
         }
 
-        static Lot Find(ulong id)
+        internal static Lot Find(ulong id)
         {
             foreach (Lot l in LotManager.AllLots) if (l.LotId == id) return l;
             return null;
@@ -618,7 +634,7 @@ namespace Atlas
 
         // ---- census ----
 
-        static List<string> Census(ulong lotId, List<ulong> ids)
+        internal static List<string> Census(ulong lotId, List<ulong> ids)
         {
             List<string> lines = new List<string>();
             int n = Native.LotCount(lotId);
@@ -634,7 +650,7 @@ namespace Atlas
             return lines;
         }
 
-        static uint Hash(List<string> lines)
+        internal static uint Hash(List<string> lines)
         {
             uint h = 2166136261; // FNV-1a over the sorted lines, '\n' between
             foreach (string s in lines)
@@ -819,7 +835,7 @@ namespace Atlas
         // ---- page-in ----
 
         // one script tick, in ms: the task yields and comes back on the next tick
-        static double Tick()
+        internal static double Tick()
         {
             ulong t = Native.Micros();
             Simulator.Sleep(0);
@@ -864,7 +880,7 @@ namespace Atlas
 
         // Household rule of loader A: the probe never pages a household lot, so one never gets here; checked again,
         // and an unknown active household refuses.
-        static string HouseholdRefusal(Lot lot)
+        internal static string HouseholdRefusal(Lot lot)
         {
             if (lot == null) return "lot not found";
             Sim active = Sim.ActiveActor; Household hh = Household.ActiveHousehold;
@@ -945,7 +961,7 @@ namespace Atlas
         // Checked before every loader A step: a reason to release every parked proxy now, or null. Household,
         // selected and unknown-scope Sims (no description or no household) within FarM of the lot or referring to it,
         // and the lot becoming the active or pending active lot.
-        static string HurryReason(Lot lot, float far)
+        internal static string HurryReason(Lot lot, float far)
         {
             if (lot == null) return "lot not found";
             if (lot == LotManager.ActiveLot || lot == LotManager.ActiveLotPending) return "active or pending active lot";
