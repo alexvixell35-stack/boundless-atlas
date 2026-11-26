@@ -19,7 +19,7 @@ section. Features: **P0** load a world above 2048 m at all; **P1** paged-lot pro
 own staged loader build A (docs/023 §9); **regions** region files, switch mode, manifest (docs/022); **freeze** frozen
 home copy, FZ (docs/022 §11, s3 docs/361); **rebase** live rebase, window mode (docs/022 §8); **seedSims** s3 docs/361
 seed-only far Sims; **W8192** 8192 m patches (docs/008, 010, 026); **OOP** out-of-process store (docs/025); **rings**
-fog, imposter pager, save guard (docs/019, 021, 028, 029); **CAW** CAW tool jobs (docs/005, 009, 028b7).
+fog, imposter pager, save guard (docs/019, 021, 028, 029); **CAW** CAW tool jobs (docs/005, 009, 028b7); **farTerrain** far-region stand-ins (docs/041; rows G-470..G-479, numbered past the G-449..G-458 block of `research/hard-stops-engine-1126` and a possible docs/040 block).
 
 How the rows were made: five read passes, one per doc group, each listing every open item of its docs, then merged
 here. Rows keep their source, so a gap that several docs name appears once per source group (for example the
@@ -550,6 +550,16 @@ Severity: **GAME** = blocks a game run, **SHIP** = blocks a ship, **NICE** = nic
 | G-444 | 039 §2.3 | largest-free-block loss per world switch over many legs (one round trip measured: 0 MB) | regions | NICE | T6: s3 `travel-3x-session`, five legs | 1 job |
 | G-445 | 039 §3.2, I-039-3 | native limit on world entries per save; away-to-away travel leg (region A to B, neither home); Traveler's handling of it not read | regions | SHIP | read Traveler's departure flow (cite only); T7 trip to three installed worlds + reload | 30 min static + 1-2 jobs |
 | G-446 | 039 §3.2 item 3 | compat with NRaas Traveler when both replace the departure flow | regions, compat | SHIP | stand-down rule per s3 compat track | design 30 min |
+| G-470 | 041 §1.1, I-041-2 | which OBJD / catalog field makes the sim-side setup `0x949EA0` see `+0x54 = 0x40000000` and send the distant-terrain fix-up message `0x0DCCD255`; without it our stand-ins draw with plain `Phong` | farTerrain | SHIP | static: writer of `+0x54` from the object definition load (FT-0) | 1 h |
+| G-471 | 041 §1.1 | anchor position of France's distant-terrain object `0x9898AC` in its world file (inside or outside the 2048 m bounds) | farTerrain | NICE | decode the placement record of object `0xB128002A072F3A10` (FT-0) | 30 min |
+| G-472 | 041 §9 item 3 | whether the script or native create path refuses or clamps an object whose model is kilometres wide, or an anchor near the edge | farTerrain | GAME | G1 (create log line, screenshots) | 1 job |
+| G-473 | 041 §1.1, I-041-1, I-041-3 | our stand-in objects draw past the world edge and are culled by their own bounds in the quadtree root | farTerrain | GAME | G1 look smoke on a generated test world | 1 job |
+| G-474 | 041 §2.4, I-041-4; 029 C-029-6 | EA fog on the `DistantTerrain` / `Phong` object shaders through the Apex bridge (stock DXVK) | farTerrain, rings | GAME | G1 screenshots with `[Rings] Fog` on | in G1 |
+| G-475 | 041 §2.4, I-041-6 | seam: 4 m edge strip + 30 m skirt + 0.2-0.5 m drop against EA's edge chunk LOD; no cracks or z-fighting | farTerrain | SHIP | G2 seam job | 1 job |
+| G-476 | 041 §4 | stand-ins never reach the `.nhd`: destroy before every allowed and travel save, rebuild after; no-mod reload clean | farTerrain | SHIP | G4 save job + `.nhd` census | 1-2 jobs |
+| G-477 | 041 §4, I-041-5 | in-process bytes per stand-in on the bridge (resource cache, client CPU copies); table is an upper bound | farTerrain | NICE | G3 `[MemDiag]` A/B | 2 jobs |
+| G-478 | 041 §2.2, §9 item 4 | whether CAW-saved or generated region files carry lot imposters for the lot layer of the albedo | farTerrain | NICE | package index of one CAW-saved region file | 15 min |
+| G-479 | 041 §9 item 5 | EA 1.69 sites of the distant-terrain fix-up and the scene quadtree insert | farTerrain | NICE | byte check on the 1.69 copy | 15 min |
 
 ## 5. docs/022 kill criteria status (§10)
 
