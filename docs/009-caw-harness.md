@@ -335,3 +335,9 @@ run.
 | V-009-12 | GDI captures (`PrintWindow`, `BitBlt`) do not contain the 3D panel when CAW is covered; the render target does | comparison job with our own cover window | verified |
 | I-009-3 | A hand-started CAW beside a running game hangs on exit for the same reason | V-009-10; not tried by hand | inferred |
 | I-009-4 | CAW's stray wake-up connect is harmless to the game | decompile of the listener loop | inferred |
+
+## 11. Player patcher `tools/caw-patch.ts` (2026-11-27)
+
+One-command form of docs/005 §6 route B for hand use: copies the CAW install, writes 4096 over the 1792 entry (stock-block check first, other builds refused), verifies LAA (`CAW.exe` is 32-bit and already LAA in the known build, so the flip is a no-op there; it is the only process host), writes `caw-4096.manifest.json` with source and patched sha256. `CAW.exe` is the only edited file; no other 32-bit exe hosts the process. Guide: docs/caw-4096-howto.md.
+- Copy runs [verified, run]: the copied folder started with `-l:en-US` and showed the main window (370 MB working set), closed by PID. CAW finds the game through the registry (§6), not through its own folder, so a copy behaves like the install on a registered machine [verified for the repaired registration; an unrepaired one fails the same three ways as the install, §6]. No launcher fix or proxy `winmm.dll` was needed.
+- Not tested: creating a 4096 world in the UI (docs/005 §8 item 1).
