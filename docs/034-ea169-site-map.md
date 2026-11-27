@@ -114,7 +114,7 @@ with two or more agreeing sources, or the sole-reference rule).
 **Today** [verified, source]: fixed Steam 1.67 addresses as `static const` constants and site tables in each feature
 file; each file compares the link stamp and SizeOfImage itself and SKIPs the whole feature on any other build; most patch
 and hook sites check a Steam byte shape first (`Site` / `kShape` tables, `EntryHook(..., len, ...)`). No signatures, no
-lookup table, nothing reads `sites-ea169.*` yet.
+lookup table, nothing reads `sites-ea169.*` yet. **Wired 2026-11-27: docs/059** (one asi for both editions, gates, 8 operand rows added beside this map).
 
 **Change** (design of the 11-26 version, unchanged in shape, now with a complete table):
 
