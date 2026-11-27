@@ -29,6 +29,17 @@ Claims are marked [verified] (read in the named doc), [inferred] (my reading, no
 - **Outside work:** docs/366 is a build plan for an outside contributor's agent. It takes world-level loops, crash
   guards, save-path cost and leaks that grow with world size, all in s3. Nothing in it needs the Atlas repo.
 
+### 0.1 Updates, later on 2026-11-27
+
+- **Who builds the far machines:** the outside contributor (Dalexlol). He has write access to this repository
+  (pull requests only; `main` is protected). Ownership by repo in this doc is unchanged; only the builder changes.
+  His plan here is docs/062 (FM-2 .. FM-19); the s3 half is s3 docs/366 §7 (FX-1 first, its interface reviewed by
+  the maintainers before any FM package starts, then the FS and FO models).
+- **Build work this week:** all s3 build work goes to him and the maintainers focus on Atlas. His order: far-Sim
+  first, then s3 AP-1 .. AP-9, last GC options 1-4 (s3 docs/366 §8). In §5 step 2 the GC options are therefore no
+  longer built by the maintainers; they run the timing A/B when the builds arrive.
+- The sentence in §0 that s3 docs/366 needs nothing from this repository holds for its AP packages only.
+
 ## 1. Ownership rule
 
 | Area | Owner | Examples |
