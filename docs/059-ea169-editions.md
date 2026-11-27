@@ -1,0 +1,233 @@
+# 059. One atlas.asi for Steam 1.67 and EA app 1.69 (2026-11-27)
+
+Built on the EA laptop, branch `feature/atlas-ea169-port-1127`, offline self-checks only. **No game run.** This doc wires
+the docs/034 site map into every Atlas native feature.
+
+Tags: **[verified]** means read in the images or counted by a self-check named here. **[inferred]** means not proven yet.
+
+## 1. Model
+
+There is one `atlas.asi`. It reads the edition at run time from the exe's PE header (`sites.cpp`, `atlas_sites.h`):
+
+| Edition | Link stamp | SizeOfImage | `AtlasAddr(steam)` | Shapes | Gates |
+|---|---|---|---|---|---|
+| Steam 1.67 | `0x52DEC247` | `0xE5A000` | the address unchanged | `memcmp` at the address | not run |
+| EA app 1.69.47 | `0x6707155C` | `0xEB5000` or `0xEB7000` | `kAtlasEa169` row, 0 if none | relocating compare (§2) | before each install |
+| anything else | - | - | the address unchanged | `memcmp` | not run; every feature stands down at its own stamp check, as before |
+
+- **Sources keep Steam addresses.** Named constants are `#define kX ATLAS_A(0x...)`. Inline sites are wrapped in
+  `ATLAS_A(...)`. Shape tables keep their Steam bytes, and every table consumer maps `.a` at use.
+- **No game pointers at static init.** Call targets and other derived pointers are set at install, not by static
+  initialisers. Examples: rings stub globals, w8192 call pointers, `g_planLocked`, the height pager's site and target
+  arrays, oop's pointers, and the window-restore and sea callees.
+- **Restores use live bytes on EA.** Code that writes expected bytes back (rollback, restore) writes the live bytes
+  that matched (`AtlasShapeLive`), never the Steam bytes: scene box, rings SaveGuard, w8192 tables, rebase window
+  restore and the G-610 quiet site.
+- **Exe name.** Rings also registers on EA, where the exe is `TS3.exe`, not `TS3W.exe`.
+
+## 2. EA shape compare
+
+On EA, `AtlasShapeCmp(steamSite, off, steamBytes, n)` compares at `AtlasAddr(steamSite) + off`. A byte position
+matches when one of these holds:
+
+- the bytes are equal;
+- a 4-byte window whose Steam value is a table address holds that address's EA value;
+- the dword is a rel32 after `E8`, `E9` or `0F 8x`, and its Steam target maps to the live target;
+- it is a trailing partial rel32 after `E8` / `E9`: the shape ends inside the operand, so only the opcode is compared.
+
+A Steam table address left unchanged in EA code counts as different, even when the bytes are equal. No EA bytes are
+in the sources: only Steam shapes plus the table.
+
+## 3. Operand rows
+
+`sites-ea169-operands.json` holds 8 rows that `tools/ea169-sites.ts` adds to the header. Each one is an operand inside
+a shape that is not a site of its own. Each EA value is the operand at the same offset in the verified EA shape, read
+from the decrypted image (how 2):
+
+| Steam | EA | Where |
+|---|---|---|
+| `0x10795A8` | `0x10C3F48` | scene box movss at `0xEC9D23` |
+| `0xD78130` | `0xD783A0` | loader A bind shapes `0xD7EE2B` / `0xD7F82C` (rel32) |
+| `0xFD7C84` | `0x1021EBC` | GameClock pause set / clear push; the data under both addresses has the same layout |
+| `0x92E0C0` | `0x92E690` | UH shape `0x91BC0A` (rel32) |
+| `0xF95158` | `0xFDF158` | gap sweep `0x686EDA` (import slot) |
+| `0x44C470` | `0x44C5D0` | gap sweep `0x8CEABC` (rel32) |
+| `0x6E4920` | `0x6E56E0` | R-9 strip `0x6E84C0` (rel32 jmp) |
+| `0x11CB864` | `0x12258E4` | window restore `0xC6B032` |
+
+The table has 437 map rows plus these 8, so 445 rows.
+
+## 4. Gates and the EA offline result
+
+On EA, each install, boot step or sub-switch runs `AtlasGate<X>()` right after its edition check. A gate passes only
+when:
+
+- every site of its tag resolves;
+- every shape it checks matches;
+- every inferred (how 4) site it names sits inside a passing shape.
+
+A gate that passes logs `atlas: <feature> on EA 1.69: sites a/b, shapes c/d matched`. A gate that fails logs
+`atlas: <feature> stands down on EA 1.69: <site|shape> 0x... <reason>`, and the feature stands down.
+
+`rundll32 atlas.asi,AtlasSelfCheckEa169 [path]` runs every gate against the decrypted image
+`game-copy/ea/TS3-1.69.47.exe` [verified]. Result: **23/23 gates pass, inferred sites covered 9/9**.
+
+| Gate | Feature line | Sites | Shapes |
+|---|---|---|---|
+| PhysicsRoot | physics root | 2 | 1 |
+| SceneBox | scene box | 1 | 3 |
+| ConfigProbe | config probe | 1 | 1 |
+| Icalls | internal calls (every group; a stand-down refuses all) | 2 | 0 |
+| PagedLots | paged lots | 38 | 0 |
+| LoaderA | loader A | 12 | 11 |
+| Born | born (runs only with `BornPaged=1`) | 6 | 1 |
+| W8192 | w8192 | 31 | 13 |
+| Rings | rings | 24 | 13 |
+| Rebase | rebase | 282 | 92 |
+| RebaseP3 | rebase P3 (load hook, R-7) | 0 | 1 + R-7 |
+| RebaseUh | rebase UH | 0 | 34 |
+| RebaseGaps | rebase gap sweep | 0 | 25 |
+| RebaseStrip | rebase R-9 strip | 0 | 12 |
+| RebaseWr | rebase window restore | 0 | 23 |
+| RebaseSea | rebase sea | 14 | 7 |
+| Oop | oop | 2 | 0 |
+| PhysRebuild | physics rebuild | 25 | 21 |
+| Terrain | terrain pager | 9 | 5 |
+| Paint | paint pager | 9 | 9 |
+| Height | height pager | 33 | 19 |
+| LongRoute | long route | 7 | 1 |
+| Houseboat | houseboat | 3 | 1 |
+
+Freeze, seed Sims, far descriptions and the reader have no sites of their own. They check the edition only and depend
+on the Icalls gate.
+
+## 5. Log lines and regex cases
+
+`tools/ea169-port-check.ts --self-check` holds every regex with cases that must and must not match:
+
+- `^atlas: edition (Steam 1\.67|EA 1\.69), sites (\d+)/(\d+) matched$`: a new start line, right after the version
+  line. Steam prints `sites 445/445`.
+- `^atlas: edition unknown \(link stamp 0x[0-9A-F]{8}, image size 0x[0-9A-F]{8}\), every feature stands down$`
+- `^atlas: (.+) on EA 1\.69: sites (\d+)/(\d+), shapes (\d+)/(\d+) matched$`
+- `^atlas: (.+?) stands down on EA 1\.69: (shape|site) 0x[0-9A-F]{8} .+$` (forbid this in EA smokes)
+- `^atlas:icalls (\S+) SKIP internal calls stood down on EA 1\.69: (\d+) internal calls not registered$` (forbid)
+- `^scene box: SKIP movss shape differs on EA 1\.69$` (forbid)
+- offline: `^ea169 offline check: (\d+)/(\d+) gates pass, inferred sites covered (\d+)/(\d+)$`,
+  `^ea169 offline check: (PASS|FAIL) \(...\)$`, `^ea169 offline check: SKIP no EA 1\.69 image`, and
+  `^sites self-check: (PASS|FAIL) \(...\)$`
+
+## 6. Checks (2026-11-27, this laptop)
+
+Build: `/W4 /WX` clean, page core `0x8185382E`. Asi sha256
+`4e6daf8191ce7b0971b2b0fca872b66681d7347c08cdd76d843de0e4cf37ac9a`. The build stamps `__DATE__` / `__TIME__`, so a
+rebuild gives another hash.
+
+**rundll32**, every Steam count unchanged:
+
+| Check | Result |
+|---|---|
+| P1 | 30 |
+| physics | 14 |
+| loader A | 20 |
+| born | 30 |
+| reader | 13 |
+| rings | 41 |
+| rebase | 704 |
+| W8192 | 218 |
+| ready | 12 |
+| scene box | 13 |
+| config probe | 15 |
+| oop D2 | 11 |
+| houseboat | 15 |
+| sites (new) | 30 |
+| EA offline (new) | 26 |
+
+The EA offline check prints a SKIP line, not a failure, when the image is missing.
+
+**node**:
+
+| Check | Result |
+|---|---|
+| fardesc | 142 |
+| freeze | 206 (same count on the base tree) |
+| houseboat | 95 |
+| lotseam | 26 |
+| park | 65 |
+| predict | 57 |
+| ready | 81 |
+| rebasewalk | 27 |
+| savebracket | 24 |
+| seedsims | 54572 |
+| `ea169-sites --self-check` | 445 |
+| `ea169-port-check --self-check` | 33 |
+
+The lanes also ran:
+
+| Check | Result |
+|---|---|
+| test-tiles | 24 |
+| test-paint | 24 |
+| test-heights | 96 |
+| test-longroute | 102 |
+| test-predict | 26 |
+| houseboat mutations | 36/36 |
+| fardesc `store.cmd` | 35 |
+
+**Steam proof** [verified]:
+
+- `node tools/ea169-port-check.ts` against `e9282c0`: every game-address literal of the pre-port code is still there,
+  at least as often, and no new address literal appears outside the table. So every Steam constant kept its value.
+- `AtlasSelfCheckSites` checks that `AtlasAddr` returns every row's address unchanged on Steam and on unknown hosts,
+  and that `AtlasShapeCmp` is `memcmp` there.
+
+## 7. Found on the way (Steam, not changed)
+
+The first two rows of rebase `kShapeGrid` are wrong in the source, not in the map:
+
+| Row | Label | Bytes it names are at |
+|---|---|---|
+| `0x66F8E4` | shoreline anchor | `0x66F8E2` |
+| `0x66F8F0` | shoreline key | `0x66F8ED` |
+
+The rows sit 2 and 3 bytes past the bytes they name [verified in the Steam image]. So on Steam the G-map shape is 3/5
+and `[Rebase] GridKeys` turns off with `off: shape` today. EA behaves the same, so the grid shapes are not in the P3
+gate. **Fix for Rodney to decide:** correct the two addresses. That is a Steam behaviour change: GridKeys could then
+turn on.
+
+## 8. EA smokes (main session; Bin state `apex`, EA laptop, no big CC)
+
+Every smoke reads back these lines:
+
+- the version line, then `atlas: edition EA 1.69, sites 445/445 matched`;
+- no `stands down on EA 1.69` line;
+- no `SKIP not-steam-1.67` line from any feature;
+- `atlas:icalls ... registered` for every group that is on.
+
+| Family | Gate lines | What to read | Atlas jobs (s3, Steam-pinned today) |
+|---|---|---|---|
+| core (physics root, scene box, config probe, log) | physics root, scene box, config probe, internal calls | `physics root: ... read back`, `scene box: default 2048 m depth 6 -> ...`, `scene quadtree: root ...`, `config probe:` with `[Diag] ConfigProbe=1`, `atlas:log native on` | `atlas-p0-load-1126` (thin 2048 / 4096 / 8192 m), `atlas-main-smoke-1126`, `atlas-main-smoke-on-sv` |
+| P1 / loader A / reader / born | paged lots, loader A, born | `paged lots: probe on ... 25 internal calls registered`, loader A binds, born start line (it still prints the Steam slot addresses as text) | `atlas-p1-probe-1126` (SV), `atlas-loader-a`, `atlas-stream-reader-1126` (SV), `atlas-ctor-rules-1126`, `atlas-born-paged-1126` |
+| w8192 | w8192 | 6 + 7 sites installed with read-back, R-7 stand-down for ts3native PortalFlagRefs, counters, no `fallback` | `atlas-8192-patches-1126` (`atlas-8192-install-2048` first, then thinu-8192, -r7, strip-8192) |
+| rings | rings | fog, imposter and save guard lines; save + reload (SaveGuard rollback is untested on EA) | `atlas-rings-fog-1126` |
+| rebase (+ P3, UH, gaps, R-9, window restore, sea) | the 7 rebase lines | `rebase boot on (Enable=1, ...), version 13, shape 92/92, 11 internal calls registered`, each sub-switch's on line | `atlas-rebase-p1-1126`, `atlas-rebase-p3-1126`, `atlas-rebase-r7-1126`, `atlas-rebase-r8-check-sv`, `atlas-rebase-strip-build-1127` / `-compare-1127`, `atlas-rebase-terrain-slide-1127`, `atlas-window-restore-1127`, `atlas-lotseam-r9-cells-sv` / `-oneway-sv` |
+| freeze / park / seed | none (edition only) | `atlas:freeze`, `atlas:seed` on lines, script groups ready | `atlas-frozen-sim-1126`, `atlas-frozen-park-1126`, `atlas-seed2-p3p4-1127`, `atlas-seed2-bake-1127` |
+| oop / D2 | oop | `atlas:oop start ...`, D2 pass line | `atlas-oop-1126` |
+| physics rebuild | physics rebuild | `[WorldSize] PhysicsRebuild=1` at the store gate | inside `atlas-oop-1126` (Oop=1) |
+| stream pagers | terrain pager, paint pager, height pager | `atlas:tiles` / `atlas:paint` / `atlas:heights` on lines, no rollback or sentinel fault | `atlas-tile-pager-1126`, `atlas-tp-strip-8192`, `atlas-predict-1127` |
+| long route | long route | `[LongRoute] Pack` / `Guard` on lines | none written (docs/046 §4.8) |
+| far desc | none (edition only) | `atlas:fd` on, group 11 ready | `atlas-far-desc-1126` |
+| houseboat | houseboat | `atlas:houseboat native 2 (...), 7 internal calls registered` | Isla Paradiso spec docs/057 §6.3 (queue not named) |
+
+The EA laptop has no Steam worlds of these sizes or the 5 GB CC. Start with the core family on an EA base world, then
+take each family's first job.
+
+## 9. Claims, open points
+
+- V-059-1 [verified]: every Atlas gate passes on the decrypted EA 1.69.47 image (23/23), and all 9 inferred rows sit
+  inside passing shapes.
+- V-059-2 [verified]: Steam constants are unchanged (port-check), and all 13 earlier rundll32 self-checks keep their
+  counts.
+- I-059-1 [inferred]: Atlas installs after the EA DRM stub has decrypted `.text` (docs/034 §3.5). If `.text` is still
+  encrypted at that point, every gate stands down, which is safe. The first smoke shows which.
+- I-059-2 [inferred]: the operand rows of §3 are right. Each one only lets an already-verified shape match.
+- Not exercised on EA: hook bodies, stubs, the SaveGuard rollback and the w8192 rollback. These need the smokes.
