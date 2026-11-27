@@ -103,6 +103,7 @@ static void SeeObjects(DWORD type, DWORD, u64 inst, DWORD size) { if (type == kT
 // Format self-check: no game needed (run at start with Probe=1, and by: rundll32 atlas.asi,AtlasSelfCheck).
 static bool LotTreeCheck(); // the world tree walk, below
 static bool SelfCheck() {
+  AtlasSyntheticScope synth_;  // fakes are Steam-shaped: Steam rules on this thread for the check (atlas_sites.h)
   g_checks = g_fails = 0; g_firstFail = NULL;
   Chk(Crc32((const BYTE*)"123456789", 9) == 0xCBF43926, "crc-32 vector");
   Chk(Fnv("a") == 0xE40C292C, "fnv-1a vector");

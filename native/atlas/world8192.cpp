@@ -538,6 +538,7 @@ static BYTE s_written[8]; static int s_writtenN; static void* s_writtenTo;
 static DWORD __cdecl FakeWrite(void* stream, DWORD value) { s_writtenTo = stream; s_written[s_writtenN++ & 7] = (BYTE)value; return 1; }
 
 static bool SelfCheck() {
+  AtlasSyntheticScope synth_;  // fakes are Steam-shaped: Steam rules on this thread for the check (atlas_sites.h)
   g_checks = g_fails = 0; g_firstFail = NULL;
   int how = 0;
   // 1. formula, docs/010 J1: every chunk of a 256 x 256 graph, portal in the same chunk and in each of its 8 neighbours

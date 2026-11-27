@@ -534,6 +534,7 @@ static DWORD __cdecl FakeSave(DWORD, DWORD, DWORD) { g_fakeSaveCalls++; g_seenBA
 
 static void __cdecl IcWorldStart(); static int __cdecl IcRefused();
 static bool SelfCheck() {
+  AtlasSyntheticScope synth_;  // fakes are Steam-shaped: Steam rules on this thread for the check (atlas_sites.h)
   g_checks = g_fails = 0; g_firstFail = NULL; g_selfTest = true;
   int sq = g_squareM, d1 = g_d1Rings; g_squareM = 512; g_d1Rings = 4;
   // fog vectors and the FogParams decode

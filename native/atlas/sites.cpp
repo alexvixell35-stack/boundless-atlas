@@ -39,7 +39,12 @@ static void HostHeader(DWORD* stamp, DWORD* size) {
   const BYTE* nt = img + *(const LONG*)(img + 0x3C);
   *stamp = *(const DWORD*)(nt + 8); *size = *(const DWORD*)(nt + 0x50);
 }
+static volatile LONG g_synth;              // open AtlasSyntheticScope count, any thread
+static __declspec(thread) int t_synth;     // open scopes on this thread
+void AtlasSyntheticEnter() { t_synth++; InterlockedIncrement(&g_synth); }
+void AtlasSyntheticLeave() { InterlockedDecrement(&g_synth); t_synth--; }
 int AtlasEdition() {
+  if (g_synth && t_synth) return kAtlasEdSteam167;
   if (g_force >= 0) return g_force;
   LONG e = g_ed;
   if (e < 0) { DWORD st, sz; HostHeader(&st, &sz); e = EditionOf(st, sz); InterlockedExchange(&g_ed, e); }
@@ -313,6 +318,57 @@ static BYTE* LoadImage(const char* path, DWORD* stamp, DWORD* size) {
   return img;
 }
 
+// The self-checks a feature runs at install time, run again with the edition forced to EA 1.69: a case that feeds its own
+// buffers through AtlasAddr / AtlasShapeCmp (not edition-mapped there) fails here as it does in an EA game (loader A
+// "byte shape compare", 2026-11-27). Each must log no FAIL line.
+const char* AtlasLogPath();  // atlas.cpp
+extern "C" void CALLBACK AtlasSelfCheck(HWND, HINSTANCE, LPSTR, int);
+extern "C" void CALLBACK AtlasLoaderASelfCheck(HWND, HINSTANCE, LPSTR, int);
+extern "C" void CALLBACK AtlasBornSelfCheck(HWND, HINSTANCE, LPSTR, int);
+extern "C" void CALLBACK AtlasReaderSelfCheck(HWND, HINSTANCE, LPSTR, int);
+extern "C" void CALLBACK AtlasRebaseSelfCheck(HWND, HINSTANCE, LPSTR, int);
+extern "C" void CALLBACK AtlasSelfCheck8192(HWND, HINSTANCE, LPSTR, int);
+extern "C" void CALLBACK AtlasSelfCheckRings(HWND, HINSTANCE, LPSTR, int);
+extern "C" void CALLBACK AtlasSelfCheckSceneBox(HWND, HINSTANCE, LPSTR, int);
+static LONGLONG LogSize() {
+  WIN32_FILE_ATTRIBUTE_DATA d;
+  return AtlasLogPath()[0] && GetFileAttributesExA(AtlasLogPath(), GetFileExInfoStandard, &d) ? ((LONGLONG)d.nFileSizeHigh << 32) | d.nFileSizeLow : -1;
+}
+static int FailLinesSince(LONGLONG from, char* first, int cap) {  // lines after byte from holding "FAIL"; -1 log unreadable
+  first[0] = 0;
+  HANDLE f = CreateFileA(AtlasLogPath(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+  if (f == INVALID_HANDLE_VALUE) return -1;
+  LARGE_INTEGER at; at.QuadPart = from; SetFilePointerEx(f, at, NULL, FILE_BEGIN);
+  static char buf[1 << 20]; DWORD got = 0; ReadFile(f, buf, sizeof buf - 1, &got, NULL); CloseHandle(f); buf[got] = 0;
+  int k = 0;
+  for (char* p = buf; *p; ) {
+    char* e = strchr(p, 0x0A); if (e) *e = 0;
+    if (strstr(p, "FAIL") && !k++) { strncpy(first, p, cap - 1); first[cap - 1] = 0; }
+    if (!e) break; p = e + 1;
+  }
+  return k;
+}
+static void RuntimeSelfChecksOnEa() {
+  static const struct { const char* name; void (CALLBACK* fn)(HWND, HINSTANCE, LPSTR, int); } kRun[] = {
+    { "p1", AtlasSelfCheck }, { "loader A", AtlasLoaderASelfCheck }, { "born", AtlasBornSelfCheck }, { "reader", AtlasReaderSelfCheck },
+    { "rings", AtlasSelfCheckRings }, { "w8192", AtlasSelfCheck8192 }, { "scene box", AtlasSelfCheckSceneBox },
+    { "rebase", AtlasRebaseSelfCheck } };  // last, as at install (rings before rebase): its fakes leave a rings save block set
+  if (LogSize() < 0) { Log("ea169 offline check: runtime self-checks SKIP no atlas.log to read back"); return; }
+  int ok = 0;
+  for (const auto& r : kRun) {
+    const LONGLONG at = LogSize();
+    const int ga = g_checks, gf = g_fails; const char* gh = g_head;  // the self-checks of this file share Chk
+    r.fn(NULL, NULL, (LPSTR)"", 0);
+    g_checks = ga; g_fails = gf; g_head = gh;
+    char first[200]; const int fails = FailLinesSince(at, first, sizeof first);
+    char what[96]; _snprintf(what, sizeof what - 1, "runtime self-check %s passes with the edition EA 1.69", r.name); what[sizeof what - 1] = 0;
+    Chk(fails == 0, what);
+    if (fails) Log("ea169 offline check: %s on EA: %d FAIL lines, first: %s", r.name, fails, first);
+    ok += fails == 0;
+  }
+  Log("ea169 offline check: runtime self-checks on EA %d/%d pass", ok, (int)(sizeof kRun / sizeof kRun[0]));
+}
+
 #pragma comment(linker, "/EXPORT:AtlasSelfCheckEa169=_AtlasSelfCheckEa169@16")
 extern "C" void CALLBACK AtlasSelfCheckEa169(HWND, HINSTANCE, LPSTR cmd, int) {
   g_checks = g_fails = 0; g_nCov = 0; g_head = "ea169 offline check";
@@ -352,7 +408,9 @@ extern "C" void CALLBACK AtlasSelfCheckEa169(HWND, HINSTANCE, LPSTR cmd, int) {
   for (int i = 0; i < kAtlasEa169Count; i++) if (kAtlasEa169[i].how == 4) { inf++; if (Covered(g_covLo, g_covHi, g_nCov, kAtlasEa169[i].steam)) cov++; else Log("ea169 offline check: inferred 0x%08lX not inside a passing shape", kAtlasEa169[i].steam); }
   Chk(cov == inf, "every inferred site sits inside a passing shape");
   Log("ea169 offline check: %d/%d gates pass, inferred sites covered %d/%d", pass, (int)(sizeof kGates / sizeof kGates[0]), cov, inf);
-  g_offImg = NULL; g_offSize = 0; g_force = -1;
+  g_offImg = NULL; g_offSize = 0;
+  RuntimeSelfChecksOnEa();  // g_force still EA
+  g_force = -1;
   VirtualFree(img, 0, MEM_RELEASE);
   Log("ea169 offline check: %s (%d checks, %d failed)", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
 }

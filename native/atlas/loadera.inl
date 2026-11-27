@@ -464,6 +464,7 @@ static void FakeTick(DWORD H) {                // as 0xD80BC0 + 0xD7FE80: 0 -> i
 }
 
 static int LaSelfCheck() {
+  AtlasSyntheticScope synth_;  // fakes are Steam-shaped: Steam rules on this thread for the check (atlas_sites.h)
   int c0 = g_checks, f0 = g_fails; g_firstFail = NULL;
   BYTE* mem = (BYTE*)calloc(1, 0x1800); DWORD H = (DWORD)(DWORD_PTR)mem, s = H + kListNext;
   RD(s) = s; RD(s + 4) = s;

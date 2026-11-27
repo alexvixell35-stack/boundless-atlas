@@ -82,6 +82,7 @@ void AtlasLogV(const char* fmt, va_list a) {
   CloseHandle(f);
 }
 static void Log(const char* fmt, ...) { va_list a; va_start(a, fmt); AtlasLogV(fmt, a); va_end(a); }
+const char* AtlasLogPath() { return g_logPath; }  // sites.cpp: the EA offline check reads back the runtime self-checks' lines
 
 static bool Readable(DWORD addr, SIZE_T n) { return AtlasReadable((DWORD_PTR)addr, n); }  // atlas_mem.h: every region the range spans
 
@@ -185,6 +186,7 @@ static int SceneBoxPatch(BYTE* movss, BYTE* depthAt, float* cell, int m, int dep
 }
 static const char* g_boxFirstFail;  // named on the stand-down line
 static bool SceneBoxSelfCheck() {
+  AtlasSyntheticScope synth_;  // fakes are Steam-shaped: Steam rules on this thread for the check (atlas_sites.h)
   int checks = 0, fails = 0; g_boxFirstFail = NULL;
   auto ck = [&](bool ok, const char* what) { checks++; if (!ok) { fails++; if (!g_boxFirstFail) g_boxFirstFail = what; Log("scene box self-check: FAIL %s", what); } };
   BYTE mv[8], dp[5]; float cell = 0; const char* why = NULL;

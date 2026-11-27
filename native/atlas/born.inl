@@ -533,6 +533,7 @@ static int __cdecl IcBornQuit() { GUARDED("BornQuit", BornQuitImpl()) }
 // ---- self-check and start ----
 
 static int BornSelfCheck() {
+  AtlasSyntheticScope synth_;  // fakes are Steam-shaped: Steam rules on this thread for the check (atlas_sites.h)
   int c0 = g_checks, f0 = g_fails; g_firstFail = NULL;
   BornLot l[4];
   const char* txt = "# x\n00000000004f3a21 214 0a0b0c0d 5120\r\nzz\n0000000000000007 3\n\n";

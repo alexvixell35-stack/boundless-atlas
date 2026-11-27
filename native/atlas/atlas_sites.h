@@ -10,6 +10,11 @@
 #include <windows.h>
 
 enum { kAtlasEdNone = 0, kAtlasEdSteam167 = 1, kAtlasEdEa169 = 2 };
+// Self-checks on fake memory: AtlasEdition() reads Steam 1.67 on this thread while a scope is open, so their buffers are
+// not looked up in the EA table (loader A "byte shape compare" failed in an EA game, 2026-11-27). Other threads keep the
+// real edition.
+void AtlasSyntheticEnter(); void AtlasSyntheticLeave();
+struct AtlasSyntheticScope { AtlasSyntheticScope() { AtlasSyntheticEnter(); } ~AtlasSyntheticScope() { AtlasSyntheticLeave(); } };
 int AtlasEdition();             // from the exe's link stamp (+ SizeOfImage): Steam 0x52DEC247, EA 0x6707155C
 const char* AtlasEditionName(); // "Steam 1.67", "EA 1.69", "unknown"
 DWORD AtlasImageSize();         // the game image size the code checks ranges against (Steam 0xE5A000 as before)
