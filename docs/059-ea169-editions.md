@@ -118,11 +118,11 @@ on the Icalls gate.
 
 ## 6. Checks (2026-11-27, this laptop)
 
-Rebased onto main `1314264` (0.3.21 plus the GridKeys shape fix `f431eb2` and the R-9 self-check fix `333668a`). Main
-brought no other new or changed game address (port-check against `1314264`: 0 lost, 0 new); its D6 wait, log write and script-call lines need no site. Every count below equals main's own build.
+Rebased onto main `f04f484` plus `bugfix/selfcheck-fail-standdown-1127` (G-684). Main brought no other new or changed
+game address (port-check against `f04f484`: 0 lost, 0 new); its D6 wait, log write and script-call lines need no site. Every count below equals main's own build.
 
 Build: `/W4 /WX` clean, page core `0x8185382E`. Asi sha256
-`0d518ce5bfc10cd60e5baf64a060b00f764ae8b107212c303eef846f3f9017fd`; `atlas.package` (build-mod.ts, sources as main)
+`326a09071ea0d7e97cde5e235963f077412cc5e2fa0eedcc87076d70954a4737`; `atlas.package` (build-mod.ts, sources as main)
 pkg=6ca205e2, sha256 `886052ac42edd9abee3bf01bbb1fca2185eea252ceb958ce2cab97ad56167a6c`. The build stamps `__DATE__` / `__TIME__`, so a
 rebuild gives another hash.
 
@@ -130,7 +130,7 @@ rebuild gives another hash.
 
 | Check | Result |
 |---|---|
-| P1 | 30 |
+| P1 | 31 (main 728198b) |
 | physics | 14 |
 | loader A | 20 |
 | born | 30 |
@@ -140,12 +140,12 @@ rebuild gives another hash.
 | W8192 | 218 |
 | ready | 12 |
 | scene box | 13 |
-| config probe | 15 |
+| config probe | 17 (main c72ae70) |
 | oop D2 | 11 |
 | oop D6 (main 0.3.21) | 7 |
 | houseboat | 15 |
 | sites (new) | 30 |
-| EA offline (new) | 27 (24 gates, with the offline-only `RebaseGrid` gate: G map shapes 5/5) |
+| EA offline (new) | 35 (24 gates, with the offline-only `RebaseGrid` gate: G map shapes 5/5; 8/8 runtime self-checks on EA, §10) |
 
 The EA offline check prints a SKIP line, not a failure, when the image is missing.
 
@@ -238,3 +238,35 @@ take each family's first job.
   encrypted at that point, every gate stands down, which is safe. The first smoke shows which.
 - I-059-2 [inferred]: the operand rows of §3 are right. Each one only lets an already-verified shape match.
 - Not exercised on EA: hook bodies, stubs, the SaveGuard rollback and the w8192 rollback. These need the smokes.
+
+## 10. Runtime self-checks on EA (2026-11-27, EA game on 7b6823c)
+
+Found in an EA game: loader A stood down (`p1 self-check: FAIL loadA: byte shape compare`). With `[Rebase] Enable=1`
+the rebase self-check failed 12 cases (`load hook: entry jmp written`, `load hook: pre ran once ...`, 10 x `r8 gate: ...`)
+and then crashed the game: `C0000005 at atlas.asi+0x49556`, a read at 0.
+
+Root cause [verified]: the runtime self-checks feed their own buffers, laid out as Steam, through code that maps
+addresses per edition. Loader A passes a string literal to `Bytes()` (`AtlasShapeCmp`); on EA that address has no
+table row, so the compare fails. The rebase load-hook case runs `EntryHook` on a fake entry, which on EA asks
+`AtlasShapeLive` for the fake address. The r8 gate (`TtGate`) compares the Steam vtables of its fakes with
+`ATLAS_A(...)`, the EA values, so it refuses, `g_tt` stays empty, and the R-8 round trip in `rebase-tt-check.inl` calls
+`TtTables` on it. `atlas.asi+0x49556` is `TtTables` +0xC6 (map of the same tip; its .text is byte-identical to the
+shipped asi). The eight "stack code refs" (`0x00C8035E` ... `0x00C82E6B`) are not EA frames: they are the Steam R-7 /
+R-8 key-site addresses of `kR7` held on the stack of the self-check. Rebase did not stand down because it crashed
+inside `SelfCheck()`, before its `SKIP self-check failed` branch; every runtime self-check does stand down on a FAIL
+(G-684, `tools/selfcheck-standdown-check.ts`). The crash reproduces offline: the rebase self-check run with the edition
+forced to EA killed rundll32 right after `r8 gate: no G`.
+
+Fix: `AtlasSyntheticScope` (`atlas_sites.h`). While a runtime self-check runs, `AtlasEdition()` reads Steam 1.67 on
+that thread only, so its fakes go through the Steam rules; other threads keep the real edition. The live EA paths stay
+covered by the gates (24/24 offline). Scene box, P1, loader A, born, reader, rebase, rings and w8192 open the scope.
+Steam is unchanged: the scope forces the edition it already has.
+
+Offline guard: `AtlasSelfCheckEa169` runs those eight self-checks again with the edition forced to EA and fails on any
+FAIL line (`runtime self-checks on EA 8/8 pass`). Without the scope it fails loader A and rebase and then crashes in
+rebase, as the game did. Rebase runs last: its fakes leave a rings save block set (rebase `SetDamaged` sets block 5,
+which rings clears at world load in a game), so rings after it would fail. In a game, rings installs before rebase.
+
+Audit of the other runtime self-checks under forced EA: P1, born, reader, w8192, rings and scene box passed without the
+scope too (no mapped address on their fake paths). Physics, houseboat, config probe, oop D2 / D6 and the pagers do not
+run at install (rundll32 only).
