@@ -39,15 +39,15 @@ How it was made [inferred where marked]: rows were grouped by hand where one gap
 | | deduplicated gaps | G-rows covered |
 |---|---:|---:|
 | closed | 13 | 41 |
-| built, awaiting game | 18 | 99 |
-| open | 187 | 449 |
+| built, awaiting game | 19 | 105 |
+| open | 186 | 443 |
 | total | 218 | 589 |
 
-Open by severity (highest severity of the rows merged into it): GAME 15, SHIP 60, NICE 112. Built-awaiting-game by severity: GAME 12, SHIP 6, NICE 0.
+Open by severity (highest severity of the rows merged into it): GAME 14, SHIP 60, NICE 112. Built-awaiting-game by severity: GAME 13, SHIP 6, NICE 0.
 
 | blocks | open | built, awaiting game | closed |
 |---|---:|---:|---:|
-| P0/P1 load >2048 | 94 | 6 | 4 |
+| P0/P1 load >2048 | 93 | 7 | 4 |
 | far-sim state machine | 12 | 2 | 1 |
 | unbounded water | 3 | 4 | 1 |
 | EA 1.69 port | 1 | 0 | 0 |
@@ -59,34 +59,35 @@ Rank 1 is first because every Atlas feature past 2048 m waits on it. Effort is w
 
 | rank | gap | rows | blocks | sev | close how | effort |
 |---:|---|---|---|---|---|---|
-| 1 | **D-001** No world above 2048 m has loaded; no size verdict (11-27 jobs thing-4096, strip-8192 FAIL) | G-002, G-014, G-018, G-019, G-064, G-068 | P0/P1 load >2048 | GAME | results 2026-11-27-queue-atlas-p0-load-p0fix-1127, -8192-patches-p0fix-1127; docs/052; queue atlas-p0-load-p0fix-1127, atlas-8192-patches-p0fix-1127 (rerun on 0.3.20) | triage 1 h + 3 jobs ~30 min |
-| 2 | **D-003** 14 null-cell callers of 0xC2A470 and uniform-grid null cells (P0 crash 0xC2C1B5 class) | G-004, G-009, G-255, G-257, G-259, G-261 | P0/P1 load >2048 | GAME | static read, then P0 rerun | 1 h static + 1 job |
-| 3 | **D-015** EA 1.69: no address mapped for any Atlas hook (P0, P1, W8192, rings, rebase, OOP, loader A, freeze) | G-070, G-092, G-149, G-174, G-254, G-448 | EA 1.69 port | SHIP | docs/034 site map written; Lenovo port branch feature/atlas-ea169-port-1127 | port 8-16 h static + game runs on Lenovo |
-| 4 | **D-007** 8192 m memory floor and scene/physics MB unmeasured (+233-607 MB terrain, 268 MB optimizer copy, grids) | G-006, G-061..063, G-083..086, G-277, G-443, G-560 | P0/P1 load >2048 | GAME | blocked by the first filled load; docs/049 HS-MW-1; queue atlas-p0-load-p0fix-1127 (MemDiag lines) | 2-3 jobs after P0 loads, 1 h read |
-| 5 | **D-030** RG-3: parking household across travel save and load; fetch form; FZ-2 | G-046..048, G-195, G-208 | far-sim state machine | GAME | docs/042 §14 (fetch branch G-048 not built) | build 2-4 h + 4 game jobs |
-| 6 | **D-054** Far descriptions: by-id holder census, class (b) picks, walkers of sHouseholdList, NRaas population, Boehm growth, cost | G-520..526, G-653 | far-sim state machine | GAME | docs/045 §1-3; queue atlas-far-desc-1126 | static 4-8 h + 2 jobs |
-| 7 | **D-051** Seed sims P3 gaps: looks pool hash, career level, aging in visit, inbound refs, Virtual caller, outside box, save rows | G-542..548 | far-sim state machine | SHIP | docs/048 §2-4; queue atlas-seed2-p3p4-1127 (partial) | build 2-4 h + jobs |
-| 8 | **D-052** Far residents as SimDescription only: bytes per description, far-town population, summary need | G-115, G-116, G-120, G-121 | far-sim state machine | SHIP | docs/011, 012, s3 350, 361 | 1 measure job + static 1 h |
-| 9 | **D-010** CAW jobs never run in CAW (routing rebuild, stitched lots, road, B7, mr2, proxy winmm) | G-001, G-005, G-008, G-025..029, G-082, G-103, G-306, G-307 | P0/P1 load >2048 | GAME | jobs in tools/caw/jobs (stitched-4096-lots, strip-road-4096, world-8192-b7, mr2-regions) dry-run only; docs/047 CW-0 | 4 CAW jobs 30-60 min each + triage |
-| 10 | **D-011** Packed CAW world loads as new game, lacks layer map 0, imposter keys, uniform type map | G-065, G-066, G-069, G-080, G-614 | P0/P1 load >2048 | SHIP | docs/047 H-7 | 2-4 h build + 1 job |
-| 11 | **D-018** P1 save matrix, travel, damaged-session save block, refused-save dialog | G-112, G-114, G-141, G-146, G-147, G-154, G-155, G-240 | shipping | SHIP | docs/007 §6.4, 029; SaveBracket on main; queue atlas-main-smoke-p0fix-1127 (partial) | 21-row matrix, 3-5 jobs, 1-2 h |
-| 12 | **D-020** Probe drop leaves routing node and lot edge/grid data behind | G-118, G-122, G-123 | P0/P1 load >2048 | SHIP | docs/012 C-012-2, 015 §3 | 1-2 h static + 1 job |
-| 13 | **D-031** Freeze static reads: H2 callees, struct records, time fields, listener list, NRaas managers, elder death hour, pregnancy | G-196..201, G-204..206, G-211..214, G-366..374 | far-sim state machine | SHIP | docs/022 §11, s3 361 §6.5 | static 4-8 h |
-| 14 | **D-050** Seed sims statics (story progression, ids, MakeUniqueId, SdiSimThread merge, helpers) | G-173, G-194, G-246, G-247, G-251..253, G-426..430 | far-sim state machine | SHIP | s3 361 §6-7, 362 | static 3-5 h |
-| 15 | **D-056** Long-route open: closest-waypoint band, store snapshots, NPC hand-off at exits, tile graph limits, guard scope, host store, household corridor | G-493, G-494, G-497, G-499..501, G-503, G-505, G-532..536, G-654, G-655, G-677 | far-sim state machine | SHIP | docs/046 §4.8-4.9, 057 §5.1 | build 4-8 h + game jobs |
+| 1 | **D-015** EA 1.69: no address mapped for any Atlas hook (P0, P1, W8192, rings, rebase, OOP, loader A, freeze) | G-070, G-092, G-149, G-174, G-254, G-448 | EA 1.69 port | SHIP | docs/034 site map written; Lenovo port branch feature/atlas-ea169-port-1127 | port 8-16 h static + game runs on Lenovo |
+| 2 | **D-030** RG-3: parking household across travel save and load; fetch form; FZ-2 | G-046..048, G-195, G-208 | far-sim state machine | GAME | docs/042 §14 (fetch branch G-048 not built) | build 2-4 h + 4 game jobs |
+| 3 | **D-054** Far descriptions: by-id holder census, class (b) picks, walkers of sHouseholdList, NRaas population, Boehm growth, cost | G-520..526, G-653 | far-sim state machine | GAME | docs/045 §1-3; queue atlas-far-desc-1126 | static 4-8 h + 2 jobs |
+| 4 | **D-007** 8192 m memory floor of a filled world and scene/physics MB (+233-607 MB terrain, 268 MB optimizer copy, grids) not measured; empty-world loads measured | G-006, G-061..063, G-083..086, G-277, G-443, G-560 | P0/P1 load >2048 | GAME | 11-27 loads give commit/private/largest-free MB after load: thing-4096 1806/1648/1737, thing-8192 2062-2162/1994-2006/1231-1237, strip-8192 1703-1800/1629-1646/1507; not a filled world yet; docs/049 HS-MW-1; queue atlas-p0-load-p0fix-1127 (MemDiag lines) | 1 job with a filled 8192 world + 1 h read |
+| 5 | **D-051** Seed sims P3 gaps: looks pool hash, career level, aging in visit, inbound refs, Virtual caller, outside box, save rows | G-542..548 | far-sim state machine | SHIP | docs/048 §2-4; queue atlas-seed2-p3p4-1127 (partial) | build 2-4 h + jobs |
+| 6 | **D-052** Far residents as SimDescription only: bytes per description, far-town population, summary need | G-115, G-116, G-120, G-121 | far-sim state machine | SHIP | docs/011, 012, s3 350, 361 | 1 measure job + static 1 h |
+| 7 | **D-010** CAW jobs never run in CAW (routing rebuild, stitched lots, road, B7, mr2, proxy winmm) | G-001, G-005, G-008, G-025..029, G-082, G-103, G-306, G-307 | P0/P1 load >2048 | GAME | jobs in tools/caw/jobs (stitched-4096-lots, strip-road-4096, world-8192-b7, mr2-regions) dry-run only; docs/047 CW-0 | 4 CAW jobs 30-60 min each + triage |
+| 8 | **D-011** Packed CAW world loads as new game, lacks layer map 0, imposter keys, uniform type map | G-065, G-066, G-069, G-080, G-614 | P0/P1 load >2048 | SHIP | docs/047 H-7 | 2-4 h build + 1 job |
+| 9 | **D-018** P1 save matrix, travel, damaged-session save block, refused-save dialog | G-112, G-114, G-141, G-146, G-147, G-154, G-155, G-240 | shipping | SHIP | docs/007 §6.4, 029; SaveBracket on main; queue atlas-main-smoke-p0fix-1127 (partial) | 21-row matrix, 3-5 jobs, 1-2 h |
+| 10 | **D-020** Probe drop leaves routing node and lot edge/grid data behind | G-118, G-122, G-123 | P0/P1 load >2048 | SHIP | docs/012 C-012-2, 015 §3 | 1-2 h static + 1 job |
+| 11 | **D-031** Freeze static reads: H2 callees, struct records, time fields, listener list, NRaas managers, elder death hour, pregnancy | G-196..201, G-204..206, G-211..214, G-366..374 | far-sim state machine | SHIP | docs/022 §11, s3 361 §6.5 | static 4-8 h |
+| 12 | **D-050** Seed sims statics (story progression, ids, MakeUniqueId, SdiSimThread merge, helpers) | G-173, G-194, G-246, G-247, G-251..253, G-426..430 | far-sim state machine | SHIP | s3 361 §6-7, 362 | static 3-5 h |
+| 13 | **D-056** Long-route open: closest-waypoint band, store snapshots, NPC hand-off at exits, tile graph limits, guard scope, host store, household corridor | G-493, G-494, G-497, G-499..501, G-503, G-505, G-532..536, G-654, G-655, G-677 | far-sim state machine | SHIP | docs/046 §4.8-4.9, 057 §5.1 | build 4-8 h + game jobs |
+| 14 | **D-042** Water grid build 2-3 s / 10 s, 4/8 km footprint and grid MB, water in window math | G-271, G-291, G-389 | unbounded water | NICE | docs/006 row 11, 022 §8.1-8.2; queue s3 watergrid-* queues give vanilla timing | static + 1 measure job 1 h |
+| 15 | **D-003** 14 null-cell callers of 0xC2A470 and uniform-grid null cells (P0 crash 0xC2C1B5 class) | G-004, G-009, G-255, G-257, G-259, G-261 | P0/P1 load >2048 | GAME | static read; the 0xC2C1B5 crash was not seen in the 11-27 runs (worlds loaded), cause of the earlier thin-world crash still unread | 1 h static |
 
 Top open gap per blocker lane:
 
-- P0/P1 load >2048: D-001 (#1) No world above 2048 m has loaded; no size verdict (11-27 jobs thing-4096, strip-; D-003 (#2) 14 null-cell callers of 0xC2A470 and uniform-grid null cells (P0 crash 0xC2C1B5 ; D-007 (#4) 8192 m memory floor and scene/physics MB unmeasured (+233-607 MB terrain, 268 MB
-- far-sim state machine: D-030 (#5) RG-3: parking household across travel save and load; fetch form; FZ-2; D-054 (#6) Far descriptions: by-id holder census, class (b) picks, walkers of sHouseholdLis; D-051 (#7) Seed sims P3 gaps: looks pool hash, career level, aging in visit, inbound refs, 
-- unbounded water: D-042 (#16) Water grid build 2-3 s / 10 s, 4/8 km footprint and grid MB, water in window mat; D-037 (#17) UH hard-stop leftovers (tree origin move, lot-count-0 footprints, finished paths; D-061 (#34) Houseboat open: strip near edge, hull body, lot creation rebuild, gangway page-o
-- EA 1.69 port: D-015 (#3) EA 1.69: no address mapped for any Atlas hook (P0, P1, W8192, rings, rebase, OOP
-- shipping: D-018 (#11) P1 save matrix, travel, damaged-session save block, refused-save dialog; D-026 (#20) World switch cost and EA load facts (switch <90 s filled, load fixup, name swap,; D-059 (#22) Predictive staged streaming unknowns (hit rate, AsyncLoader off-thread, queued t
+- P0/P1 load >2048: D-007 (#4) 8192 m memory floor of a filled world and scene/physics MB (+233-607 MB terrain,; D-010 (#7) CAW jobs never run in CAW (routing rebuild, stitched lots, road, B7, mr2, proxy ; D-011 (#8) Packed CAW world loads as new game, lacks layer map 0, imposter keys, uniform ty
+- far-sim state machine: D-030 (#2) RG-3: parking household across travel save and load; fetch form; FZ-2; D-054 (#3) Far descriptions: by-id holder census, class (b) picks, walkers of sHouseholdLis; D-051 (#5) Seed sims P3 gaps: looks pool hash, career level, aging in visit, inbound refs, 
+- unbounded water: D-042 (#14) Water grid build 2-3 s / 10 s, 4/8 km footprint and grid MB, water in window mat; D-037 (#16) UH hard-stop leftovers (tree origin move, lot-count-0 footprints, finished paths; D-061 (#33) Houseboat open: strip near edge, hull body, lot creation rebuild, gangway page-o
+- EA 1.69 port: D-015 (#1) EA 1.69: no address mapped for any Atlas hook (P0, P1, W8192, rings, rebase, OOP
+- shipping: D-018 (#9) P1 save matrix, travel, damaged-session save block, refused-save dialog; D-026 (#19) World switch cost and EA load facts (switch <90 s filled, load fixup, name swap,; D-059 (#21) Predictive staged streaming unknowns (hit rate, AsyncLoader off-thread, queued t
 
-### 0.3 Built, awaiting a game run (18)
+### 0.3 Built, awaiting a game run (19)
 
 | id | gap | rows | sev | queue in s3 `tools/harness/queues/` |
 |---|---|---|---|---|
+| D-001 | Worlds above 2048 m load: thing-4096, thing-8192, strip-8192 reached in_world on build bed77cfb2 (11-27 morning, 0 script errors, far-corner poses alive); the FAILs were atlas.log rules (config probe SKIP / extraAsi line), fixed in 0.3.19 / 0.3.20; strip-8192 run 2 also had one unexplained step fail (exit 1); size verdict (memory, load time) still to read from a passing rerun | G-002, G-014, G-018, G-019, G-064, G-068 | GAME | atlas-p0-load-p0fix-1127, atlas-8192-patches-p0fix-1127 (repin to 0.3.20; no main20 queue file seen in s3 master) |
 | D-002 | SceneQuadTree ini line not taken (default 2048 tree built) | G-003, G-067, G-093, G-615 | GAME | atlas-p0-load-p0fix-1127 with [Diag] ConfigProbe=1 |
 | D-016 | P1 probe never run in game: lone page-in/out, second save cycle, round trip, vanilla load of a paged save | G-030..032, G-104, G-106, G-131, G-134 | GAME | atlas-p1-probe-1126, atlas-main-smoke-p0fix-1127 |
 | D-039 | Pond, sea and water grid follow the window (pond surface, grid on re-entry, range gate, SeaWindow, SeaRange, SeaLocal) | G-625, G-626, G-656, G-680..682 | GAME | **none yet** ((no sea/pond queue yet)) |
