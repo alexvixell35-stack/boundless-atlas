@@ -1757,10 +1757,16 @@ extern "C" bool AtlasGateRebase() {
 // P3 pieces: G map keys, the load hook, R-7 / R-8 key sites
 extern "C" bool AtlasGateRebaseP3() {
   AtlasGate g; AtlasGateBegin(&g, "rebase P3", 0);
-  // kShapeGrid is not in the gate: it keeps its own per-piece count (GridKeys off on a mismatch), as on Steam, where
-  // its first two rows sit 2 / 3 bytes past the bytes they name (0x66F8E2 / 0x66F8ED) and the piece is off today
+  // kShapeGrid is not in the gate: it keeps its own per-piece count (GridKeys off on a mismatch), as on Steam
   AtlasGateShape(&g, aLoadWorld, 0, kLoadEntry, 8, "WorldManager_LoadWorld entry");
   for (const auto& s : kR7) AtlasGateShape(&g, s.a, 0, s.b, s.n, s.what);
+  return AtlasGateEnd(&g);
+}
+
+// G map rows (GridKeys), offline only: the EA check counts them like "G map sites n/5"; at run time the per-piece count decides
+extern "C" bool AtlasGateRebaseGrid() {
+  AtlasGate g; AtlasGateBegin(&g, "rebase G map", 0);
+  for (const auto& s : kShapeGrid) AtlasGateShape(&g, s.a, 0, s.b, s.n, s.what);
   return AtlasGateEnd(&g);
 }
 

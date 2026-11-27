@@ -758,14 +758,14 @@
    "old": "inferred-bracketed 0x0066E2A0"
   },
   {
-   "steam": "0x0066F8E4",
-   "ea169": "0x00670DE4",
+   "steam": "0x0066F8E2",
+   "ea169": "0x00670DE2",
    "status": "verified",
    "how": 1,
    "feature": "rebase",
    "label": "shoreline find: anchor G+0x30",
    "section": ".text",
-   "evidence": "exact unique, win 24; function 0x0066F8D0 callers 4 agree",
+   "evidence": "exact unique, win 24; function 0x0066F8D0 callers 4 agree; row moved from 0x66F8E4 / 0x670DE4 with main f431eb2 (24 bytes from 0x66F8E0 / 0x670DE0 equal)",
    "shapeStart": null,
    "shapeSteam": null,
    "where": "rebase.cpp:1654",

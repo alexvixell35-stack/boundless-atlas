@@ -58,7 +58,7 @@ static const AtlasSitePair kAtlasEa169[] = {
     {0x0066465E, 0x006656EE, 1, 0x0002},  // rebase: UH-1 tree vtable 0xFED994
     {0x0066CE10, 0x0066E270, 1, 0x0002},  // rebase: kSomPP
     {0x0066CE40, 0x0066E2A0, 1, 0x0002},  // rebase: colour index, u32 per chunk
-    {0x0066F8E4, 0x00670DE4, 1, 0x0002},  // rebase: shoreline find: anchor G+0x30
+    {0x0066F8E2, 0x00670DE2, 1, 0x0002},  // rebase: shoreline find: anchor G+0x30
     {0x0066F8F0, 0x00670DF0, 1, 0x0002},  // rebase: shoreline find: key +0x10, left +4
     {0x0066FC44, 0x00671144, 1, 0x0002},  // rebase: G cell index z * width (+4) + x
     {0x006735BB, 0x00674B9B, 1, 0x0002},  // rebase: G-519 closed-list init body ret 8

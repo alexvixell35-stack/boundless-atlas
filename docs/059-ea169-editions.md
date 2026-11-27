@@ -70,7 +70,7 @@ A gate that passes logs `atlas: <feature> on EA 1.69: sites a/b, shapes c/d matc
 `atlas: <feature> stands down on EA 1.69: <site|shape> 0x... <reason>`, and the feature stands down.
 
 `rundll32 atlas.asi,AtlasSelfCheckEa169 [path]` runs every gate against the decrypted image
-`game-copy/ea/TS3-1.69.47.exe` [verified]. Result: **23/23 gates pass, inferred sites covered 9/9**.
+`game-copy/ea/TS3-1.69.47.exe` [verified]. Result: **24/24 gates pass, inferred sites covered 9/9**.
 
 | Gate | Feature line | Sites | Shapes |
 |---|---|---|---|
@@ -118,11 +118,11 @@ on the Icalls gate.
 
 ## 6. Checks (2026-11-27, this laptop)
 
-Rebased onto main `58e0535` (0.3.21). Main brought no new or changed game address (port-check against `58e0535`:
-0 lost, 0 new); its D6 wait, log write and script-call lines need no site. Every count below equals main's own build.
+Rebased onto main `16919a6` (0.3.21 plus the GridKeys shape fix `f431eb2`). Main brought no other new or changed game
+address (port-check against `16919a6`: 0 lost, 0 new); its D6 wait, log write and script-call lines need no site. Every count below equals main's own build.
 
 Build: `/W4 /WX` clean, page core `0x8185382E`. Asi sha256
-`7da0e04ef8357a22d6cb7abb9445df6d7df0a740102abbf16a530a39432ea3d1`; `atlas.package` (build-mod.ts, sources as main)
+`8eaf0ce55c897982197a20f7e75b9a8d8b4a0bc892a5c00393f8a58adbfc5926`; `atlas.package` (build-mod.ts, sources as main)
 pkg=6ca205e2, sha256 `886052ac42edd9abee3bf01bbb1fca2185eea252ceb958ce2cab97ad56167a6c`. The build stamps `__DATE__` / `__TIME__`, so a
 rebuild gives another hash.
 
@@ -145,7 +145,7 @@ rebuild gives another hash.
 | oop D6 (main 0.3.21) | 7 |
 | houseboat | 15 |
 | sites (new) | 30 |
-| EA offline (new) | 26 |
+| EA offline (new) | 27 (24 gates, with the offline-only `RebaseGrid` gate: G map shapes 5/5) |
 
 The EA offline check prints a SKIP line, not a failure, when the image is missing.
 
@@ -185,19 +185,21 @@ The lanes also ran:
 - `AtlasSelfCheckSites` checks that `AtlasAddr` returns every row's address unchanged on Steam and on unknown hosts,
   and that `AtlasShapeCmp` is `memcmp` there.
 
-## 7. Found on the way (Steam, not changed)
+## 7. Found on the way: kShapeGrid rows (fixed on main `f431eb2`)
 
-The first two rows of rebase `kShapeGrid` are wrong in the source, not in the map:
+The first two rows of rebase `kShapeGrid` were wrong in the source, not in the map:
 
 | Row | Label | Bytes it names are at |
 |---|---|---|
 | `0x66F8E4` | shoreline anchor | `0x66F8E2` |
 | `0x66F8F0` | shoreline key | `0x66F8ED` |
 
-The rows sit 2 and 3 bytes past the bytes they name [verified in the Steam image]. So on Steam the G-map shape is 3/5
-and `[Rebase] GridKeys` turns off with `off: shape` today. EA behaves the same, so the grid shapes are not in the P3
-gate. **Fix for Rodney to decide:** correct the two addresses. That is a Steam behaviour change: GridKeys could then
-turn on.
+The rows sat 2 and 3 bytes past the bytes they name [verified in the Steam image], so the G-map shape was 3/5 and
+`[Rebase] GridKeys` turned off with `off: shape`. Main `f431eb2` moved the anchor row to `0x66F8E2` and kept `0x66F8F0`
+with the 10 bytes of the loop head (`39 48 10 72 07 8B E8 8B 40 04`). The edition table follows: row `0x66F8E2` ->
+EA `0x670DE2` (was `0x66F8E4` / `0x670DE4`), row `0x66F8F0` -> EA `0x670DF0` unchanged. The 24 bytes from Steam
+`0x66F8E0` and EA `0x670DE0` are equal [verified, both images]. The grid shapes stay out of the P3 gate (GridKeys keeps
+its own count); the offline check runs them as gate `RebaseGrid`: shapes 5/5 on the EA image.
 
 ## 8. EA smokes (main session; Bin state `apex`, EA laptop, no big CC)
 
@@ -228,7 +230,7 @@ take each family's first job.
 
 ## 9. Claims, open points
 
-- V-059-1 [verified]: every Atlas gate passes on the decrypted EA 1.69.47 image (23/23), and all 9 inferred rows sit
+- V-059-1 [verified]: every Atlas gate passes on the decrypted EA 1.69.47 image (24/24), and all 9 inferred rows sit
   inside passing shapes.
 - V-059-2 [verified]: Steam constants are unchanged (port-check), and all 14 earlier rundll32 self-checks keep their
   counts.
