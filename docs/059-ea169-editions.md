@@ -118,8 +118,12 @@ on the Icalls gate.
 
 ## 6. Checks (2026-11-27, this laptop)
 
+Rebased onto main `58e0535` (0.3.21). Main brought no new or changed game address (port-check against `58e0535`:
+0 lost, 0 new); its D6 wait, log write and script-call lines need no site. Every count below equals main's own build.
+
 Build: `/W4 /WX` clean, page core `0x8185382E`. Asi sha256
-`4e6daf8191ce7b0971b2b0fca872b66681d7347c08cdd76d843de0e4cf37ac9a`. The build stamps `__DATE__` / `__TIME__`, so a
+`7da0e04ef8357a22d6cb7abb9445df6d7df0a740102abbf16a530a39432ea3d1`; `atlas.package` (build-mod.ts, sources as main)
+pkg=6ca205e2, sha256 `886052ac42edd9abee3bf01bbb1fca2185eea252ceb958ce2cab97ad56167a6c`. The build stamps `__DATE__` / `__TIME__`, so a
 rebuild gives another hash.
 
 **rundll32**, every Steam count unchanged:
@@ -138,6 +142,7 @@ rebuild gives another hash.
 | scene box | 13 |
 | config probe | 15 |
 | oop D2 | 11 |
+| oop D6 (main 0.3.21) | 7 |
 | houseboat | 15 |
 | sites (new) | 30 |
 | EA offline (new) | 26 |
@@ -154,11 +159,11 @@ The EA offline check prints a SKIP line, not a failure, when the image is missin
 | lotseam | 26 |
 | park | 65 |
 | predict | 57 |
-| ready | 81 |
+| ready | 115 (main 0.3.21) |
 | rebasewalk | 27 |
 | savebracket | 24 |
 | seedsims | 54572 |
-| `ea169-sites --self-check` | 445 |
+| `ea169-sites --self-check` | 452 (445 rows + 7) |
 | `ea169-port-check --self-check` | 33 |
 
 The lanes also ran:
@@ -225,7 +230,7 @@ take each family's first job.
 
 - V-059-1 [verified]: every Atlas gate passes on the decrypted EA 1.69.47 image (23/23), and all 9 inferred rows sit
   inside passing shapes.
-- V-059-2 [verified]: Steam constants are unchanged (port-check), and all 13 earlier rundll32 self-checks keep their
+- V-059-2 [verified]: Steam constants are unchanged (port-check), and all 14 earlier rundll32 self-checks keep their
   counts.
 - I-059-1 [inferred]: Atlas installs after the EA DRM stub has decrypted `.text` (docs/034 §3.5). If `.text` is still
   encrypted at that point, every gate stands down, which is safe. The first smoke shows which.
