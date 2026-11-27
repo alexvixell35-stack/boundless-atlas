@@ -1,4 +1,4 @@
-# 059. Far machine: one state machine for far Sims, households, lots, objects and vehicles (package 1, 2026-11-27)
+# 060. Far machine: one state machine for far Sims, households, lots, objects and vehicles (package 1, 2026-11-27)
 
 Design and static census only. Nothing built, nothing run, no game job. Branch `design/far-state-machine-1127` (from
 main 7ed0c75, Atlas 0.3.20). Rodney's goal of 2026-11-26: far Sims and objects are deterministic state machines, their
@@ -94,7 +94,7 @@ Rules:
 - Each world of a save has its own tick line. A travel leaves the home world's records at the departure tick; they
   are evaluated again from that tick on return [inferred: EA restores the home world clock on return; FM-17 checks].
 - EA's own catch-up for a late repeating alarm is one fire, with the phase kept and the missed periods lost
-  [verified, V-059-1: `AlarmManager.cs:575-581`]. A closed-form model therefore never relies on the alarm firing
+  [verified, V-060-1: `AlarmManager.cs:575-581`]. A closed-form model therefore never relies on the alarm firing
   once per period: it gets `n = whole periods between due and now` and applies all of them (§4.3 step 3).
 
 ## 2. Census
@@ -185,7 +185,7 @@ read-only clone (file names only; the kind of hook was read only where docs/347 
 | S-63 | Roommate upkeep, daily | H (active) | RoommateManager.cs:503 -> `RoommateValidation` :642-773 | builds Sims | must stay live (household-facing, pays rent to the active household) | [verified] reg + callee names | MasterController/AddRoommate |
 | S-64 | Pet pools, strays, wild horses, unicorns, adoption refresh | G | PetPoolManager.cs:250 (`AlarmCallBack` :170-187); PetAdoption.cs:431, 806, 814; StrayPets.cs:71 (`StrayPetHelper` :126-176); WildHorsePool.cs:67; UnicornPool.cs:282, 286 | builds Sims | must stay live (pool spawners; pool pets are not residents) | [verified] reg + callee names | StoryProgression/PetAdoptionScenario; Overwatch/CleanupPetAdoption, StopPetAdoptionSetting; Traveler/WildHorsePoolEx, UnicornPoolEx |
 | S-65 | Household scheduler entries (household, shared family inventory, shared fridge) | H | `Simulator.AddObject`: Household.cs:1897; SharedFamilyInventory.cs:112; SharedFridgeInventory.cs:68 | H | drop | [verified] docs/341 §9.8 (entries); no `Simulate` in Household.cs by grep, so "inert" is [inferred] | - |
-| S-66 | Bills, weekly | G (active H) | static weekly, never persisted: Mailbox.cs:2380 -> `CreateRegularBillForHousehold` :2570-2647; `Household.UnpaidBills`, Household.cs:469, 712 | H | drop for NPC households | [verified] reg; active household only read here, `Mailbox.cs:2570-2581` (V-059-5) | StoryProgressionMoney/UnifiedBillingScenario (bills NPC households); Ani/ApartmentController |
+| S-66 | Bills, weekly | G (active H) | static weekly, never persisted: Mailbox.cs:2380 -> `CreateRegularBillForHousehold` :2570-2647; `Household.UnpaidBills`, Household.cs:469, 712 | H | drop for NPC households | [verified] reg; active household only read here, `Mailbox.cs:2570-2581` (V-060-5) | StoryProgressionMoney/UnifiedBillingScenario (bills NPC households); Ani/ApartmentController |
 | S-67 | NPC household funds (pay, pension, floor) | H | `Occupation.PayOwnerSim`, Occupation.cs:3429; `Household.ModifyFamilyFunds`, Household.cs:1210-1260; S-20, S-54 | H | computed (pay per modelled shift in T4; EA's own in T3) | [verified] docs/347 §1.1; docs/324 §3.10 says no model income today, so the class is a proposal [inferred] | StoryProgression/ManagerMoney (`AdjustFunds`); StoryProgressionMoney (module) |
 | S-68 | Other weekly mail (book club, blog donation / buyout), evil gnome | G | Mailbox.cs:2381-2385; EvilMagicGnomeUtil.cs:63 | H | drop | [verified] reg; active-only [inferred] | - |
 | S-69 | NPC home chores (check mail, empty trash, garden outside) | H lot | lot-owned, never persisted: Lot.cs:8797-8916 | Sim (pushes an interaction) | drop | [verified] reg; effect [inferred] | - |
@@ -481,13 +481,13 @@ trigger.
 
 Three facts the lot steps rest on:
 
-- A timer keeps an absolute due time (`Timer.AlarmDateAndTime`) [verified, V-059-2: `AlarmManager.cs:18-30`], so a
+- A timer keeps an absolute due time (`Timer.AlarmDateAndTime`) [verified, V-060-2: `AlarmManager.cs:18-30`], so a
   held or travelled timer needs no re-basing, only a decision at release.
 - `AlarmManager.Simulate` drops, without firing, any due timer whose callback target is a script object with no
-  proxy [verified, V-059-3: `AlarmManager.cs:565`]. A lot whose objects were paged while its manager kept running
+  proxy [verified, V-060-3: `AlarmManager.cs:565`]. A lot whose objects were paged while its manager kept running
   would lose their timers silently. Hence: a lot is `Parked` (manager skipped) before it is `Stored`, and the paged
   objects' timers travel with the page. Skipping the `Parked` step is not allowed.
-- The lot's alarm manager is in `Lot.mSavedData` (`Lot.cs:69`, created at `Lot.cs:3786`) [verified, V-059-4] and
+- The lot's alarm manager is in `Lot.mSavedData` (`Lot.cs:69`, created at `Lot.cs:3786`) [verified, V-060-4] and
   stays with the lot shell.
 
 ### 4.3 Far to live (lazy instantiation)
@@ -749,45 +749,49 @@ Kill criteria for the whole design: K1 not fixable for a tier (that tier is drop
 
 ## 9. Open questions
 
+Answered 2026-11-27 by the coordinator from Rodney's standing decisions (not a new answer of his):
+
+1. `Stored` and `Generated` records are save data, like the page files (relaxed-save rule of 2026-11-26). They are
+   kept in sidecars and never in the `.sims3`. If one is lost, unobserved far history is drawn again (§3.5); they
+   need not be recoverable from the `.sims3` alone.
+2. Far NPCs are always computed, never frozen (compute-everything rule of 2026-11-23). `Held` stays for the
+   left-behind household Sim only; FZ-1 keeps its own open items (docs/042 §15).
+
 For Rodney:
 
-1. `Stored` and `Generated` records are save data like the page files: if they are lost, unobserved far history is
-   drawn again (§3.5). Accept, or must they be recoverable from the `.sims3` alone?
-2. FZ-1 is stood down and has no target (docs/042 §15). The machine keeps `Held` for the left-behind household Sim
-   only and never freezes an NPC. Confirm that far NPCs are always computed, never frozen.
 3. The eight scaling rows of §2.4 stay live in the first build with a proposal each. Order of attack after FM-11?
 
 For the orchestrator:
 
 4. FM-6 needs a small s3 package (call surface for the models). It touches ts3fixes, so it merges in an s3 window.
 5. Gap ids: this doc lists its gaps in §10 without G numbers; they get numbers in docs/030 at merge.
-6. s3 docs/51 has no entry for V-059-1 .. V-059-5 yet (this package wrote in Atlas only).
+6. s3 docs/51 has no entry for V-060-1 .. V-060-5 yet (this package wrote in Atlas only).
 
 ## 10. Claims and gaps
 
 Verified in this package (Steam 1.67 decompile):
 
-- V-059-1: a late repeating alarm fires once and is re-armed at the first period boundary after now, keeping its
+- V-060-1: a late repeating alarm fires once and is re-armed at the first period boundary after now, keeping its
   phase (`AlarmManager.cs:575-581`). Also s3 docs/346 §1.
-- V-059-2: a timer stores an absolute due time, callback, repeat length, handle and owner
+- V-060-2: a timer stores an absolute due time, callback, repeat length, handle and owner
   (`AlarmManager.cs:18-30`); persisted when its type is below `NeverPersisted` (`AlarmManager.cs:106`,
   `AlarmType.cs:3-8`).
-- V-059-3: `AlarmManager.Simulate` removes a due timer without firing it when the callback target is a script object
+- V-060-3: `AlarmManager.Simulate` removes a due timer without firing it when the callback target is a script object
   with no proxy (`AlarmManager.cs:565`).
-- V-059-4: the lot's alarm manager is a field of `Lot.mSavedData` (`Lot.cs:69`), created in `Lot.cs:3786`, disposed
+- V-060-4: the lot's alarm manager is a field of `Lot.mSavedData` (`Lot.cs:69`), created in `Lot.cs:3786`, disposed
   in `Lot.cs:4096`.
-- V-059-5: weekly bills are created for the active household only (`Mailbox.cs:2570-2581`; alarm at
+- V-060-5: weekly bills are created for the active household only (`Mailbox.cs:2570-2581`; alarm at
   `Mailbox.cs:2380`). Row S-66 was [inferred] in the first pass.
 
 Inferred:
 
-- I-059-1: EA restores the home world's clock on return from a trip, so per-world tick lines are enough (§1.4).
-- I-059-2: record sizes and totals of §3.4.
-- I-059-3: a household whose home lot is `Stored` can move to the far description store without a new reader
+- I-060-1: EA restores the home world's clock on return from a trip, so per-world tick lines are enough (§1.4).
+- I-060-2: record sizes and totals of §3.4.
+- I-060-3: a household whose home lot is `Stored` can move to the far description store without a new reader
   problem (§6); the 91 `sHouseholdList` sites of docs/045 were counted, not re-read for lot access.
-- I-059-4: the object fast-forward before the lot's manager runs again (§4.3 step 3) leaves no timer that EA fires a
+- I-060-4: the object fast-forward before the lot's manager runs again (§4.3 step 3) leaves no timer that EA fires a
   second time; depends on G-137 as built.
-- I-059-5: the pinned share is small enough for the lower tiers to matter (K7); no measurement exists.
+- I-060-5: the pinned share is small enough for the lower tiers to matter (K7); no measurement exists.
 
 Gaps (numbers at merge):
 
