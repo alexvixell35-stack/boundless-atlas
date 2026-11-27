@@ -213,7 +213,7 @@ how}` sorted by Steam address, 0 = unmatched). "ts3native agrees" = same pair in
 | rebase | UH-1 tree vtable 0xFED994 | `0x66465E` | `0x6656EE` | verified (1) | exact unique, win 24; function 0x00664650 callers 1 agree |
 | rebase | kSomPP | `0x66CE10` | `0x66E270` | verified (1) | exact unique, win 24; calls in window 2/3 agree; callers 2/2 agree |
 | rebase | colour index, u32 per chunk | `0x66CE40` | `0x66E2A0` | verified (1) | exact unique, win 24; calls in window 0/1 agree; function 0x0066CE10 callers 2 agree |
-| rebase | shoreline find: anchor G+0x30 | `0x66F8E4` | `0x670DE4` | verified (1) | exact unique, win 24; function 0x0066F8D0 callers 4 agree |
+| rebase | shoreline find: anchor G+0x30 | `0x66F8E2` | `0x670DE2` | verified (1) | exact unique, win 24; function 0x0066F8D0 callers 4 agree |
 | rebase | shoreline find: key +0x10, left +4 | `0x66F8F0` | `0x670DF0` | verified (1) | exact unique, win 24; function 0x0066F8D0 callers 4 agree |
 | rebase | G cell index z * width (+4) + x | `0x66FC44` | `0x671144` | verified (1) | exact unique, win 24; function 0x0066FB40 callers 1 agree |
 | rebase | G-519 closed-list init body ret 8 | `0x6735BB` | `0x674B9B` | verified (1) | exact unique, win 24; calls in window 1/2 agree |

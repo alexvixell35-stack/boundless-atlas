@@ -178,7 +178,7 @@ void AtlasEditionLine() {
 // ---- feature gates, for the offline check (each file defines its own; a missing one links to GateMissing) ----
 extern "C" bool AtlasGateMissing() { return false; }
 #define ATLAS_GATES(X) X(PhysicsRoot) X(SceneBox) X(ConfigProbe) X(Icalls) X(PagedLots) X(LoaderA) X(Born) X(W8192) X(Rings) \
-  X(Rebase) X(RebaseP3) X(RebaseUh) X(RebaseGaps) X(RebaseStrip) X(RebaseWr) X(RebaseSea) X(Oop) X(PhysRebuild) X(Terrain) X(Paint) \
+  X(Rebase) X(RebaseP3) X(RebaseGrid) X(RebaseUh) X(RebaseGaps) X(RebaseStrip) X(RebaseWr) X(RebaseSea) X(Oop) X(PhysRebuild) X(Terrain) X(Paint) \
   X(Height) X(LongRoute) X(Houseboat)
 #define ATLAS_GATE_DECL(n) extern "C" bool AtlasGate##n(); __pragma(comment(linker, "/alternatename:_AtlasGate" #n "=_AtlasGateMissing"))
 ATLAS_GATES(ATLAS_GATE_DECL)
