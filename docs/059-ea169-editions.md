@@ -118,11 +118,11 @@ on the Icalls gate.
 
 ## 6. Checks (2026-11-27, this laptop)
 
-Rebased onto main `16919a6` (0.3.21 plus the GridKeys shape fix `f431eb2`). Main brought no other new or changed game
-address (port-check against `16919a6`: 0 lost, 0 new); its D6 wait, log write and script-call lines need no site. Every count below equals main's own build.
+Rebased onto main `1314264` (0.3.21 plus the GridKeys shape fix `f431eb2` and the R-9 self-check fix `333668a`). Main
+brought no other new or changed game address (port-check against `1314264`: 0 lost, 0 new); its D6 wait, log write and script-call lines need no site. Every count below equals main's own build.
 
 Build: `/W4 /WX` clean, page core `0x8185382E`. Asi sha256
-`8eaf0ce55c897982197a20f7e75b9a8d8b4a0bc892a5c00393f8a58adbfc5926`; `atlas.package` (build-mod.ts, sources as main)
+`0d518ce5bfc10cd60e5baf64a060b00f764ae8b107212c303eef846f3f9017fd`; `atlas.package` (build-mod.ts, sources as main)
 pkg=6ca205e2, sha256 `886052ac42edd9abee3bf01bbb1fca2185eea252ceb958ce2cab97ad56167a6c`. The build stamps `__DATE__` / `__TIME__`, so a
 rebuild gives another hash.
 
