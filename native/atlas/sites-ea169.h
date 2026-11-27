@@ -415,6 +415,7 @@ static const AtlasSitePair kAtlasEa169[] = {
     {0x01042528, 0x0108D550, 1, 0x0002},  // rebase: kFxParticles
     {0x01043F8C, 0x0108EF9C, 1, 0x0001},  // p1: kLotVtable
     {0x01045CF8, 0x01090D00, 1, 0x0002},  // rebase: kVtLot
+    {0x010641B0, 0x010AEAA8, 1, 0x0003},  // p1+rebase: kAtlasLayerVtable (world tree layer node)
     {0x01065268, 0x010AFB50, 1, 0x0203},  // p1+rebase+rings: kLotVtable
     {0x01065269, 0x010AFB51, 2, 0x0020},  // born: born: other lot class not skipped
     {0x0106528C, 0x010AFB74, 2, 0x0020},  // born: kBornSlot
@@ -455,4 +456,4 @@ static const AtlasSitePair kAtlasEa169[] = {
     {0x011ECBC4, 0x01246C54, 1, 0x4707},  // houseboat+longroute+oop+p1+rebase+rings+w8192: kHbWmPtr
     {0x011EE514, 0x012485A4, 1, 0x0081},  // core+p1: kLogHostStamp
 };
-static const int kAtlasEa169Count = 445;
+static const int kAtlasEa169Count = 446;

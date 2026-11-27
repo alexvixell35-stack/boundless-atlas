@@ -4,17 +4,17 @@
  "to": "EA app 1.69.47 TS3.exe decrypted image (PE 0x6707155C, SizeOfImage 0xEB5000), game-copy/ea/TS3-1.69.47.exe",
  "method": "docs/034 §7: exe-addr-map.ts masked windows + caller / call-target / vtable-slot cross checks",
  "counts": {
-  "verified": 428,
+  "verified": 429,
   "inferred": 9
  },
  "features": {
   "p1": {
-   "verified": 38,
+   "verified": 39,
    "inferred": 0,
    "unmatched": 0
   },
   "rebase": {
-   "verified": 267,
+   "verified": 268,
    "inferred": 9,
    "unmatched": 0
   },
@@ -5684,6 +5684,20 @@
    "shapeSteam": null,
    "where": "rebase.cpp:1176 rebase.cpp:1545",
    "old": "not-found"
+  },
+  {
+   "steam": "0x010641B0",
+   "ea169": "0x010AEAA8",
+   "status": "verified",
+   "how": 1,
+   "feature": "p1+rebase",
+   "label": "kAtlasLayerVtable (world tree layer node)",
+   "section": ".rdata",
+   "evidence": "data ref from 2 matched code windows; vtable slots 0-29 +0 (28/30 slots map, 23 votes); lot walk 0xC66700 -> 0xC65B70 exact",
+   "shapeStart": null,
+   "shapeSteam": null,
+   "where": "worldlots.h:16",
+   "old": "new (main 8101c3c)"
   },
   {
    "steam": "0x01065268",

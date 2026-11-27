@@ -565,6 +565,7 @@ how}` sorted by Steam address, 0 = unmatched). "ts3native agrees" = same pair in
 | rebase | kFxParticles | `0x1042528` | `0x108D550` | verified (1) | data ref from 1 matched code window(s); vtable slots agree (votes 38, no slot shift) |
 | p1 | kLotVtable | `0x1043F8C` | `0x108EF9C` | verified (1) | data ref from 2 matched code window(s) |
 | rebase | kVtLot | `0x1045CF8` | `0x1090D00` | verified (1) | data ref from 2 matched code window(s) |
+| p1+rebase | kAtlasLayerVtable (world tree layer node, main 8101c3c) | `0x10641B0` | `0x10AEAA8` | verified (1) | data ref from 2 matched code windows; vtable slots 0-29 +0 (28/30 map, 23 votes); lot walk 0xC66700 -> 0xC65B70 exact |
 | p1+rebase+rings | kLotVtable | `0x1065268` | `0x10AFB50` | verified (1) | data ref from 2 matched code window(s) |
 | born | born: other lot class not skipped | `0x1065269` | `0x10AFB51` | verified (2) | self-test value only (lot vtable + 1), derived from 0x1065268 -> 0x10AFB50; not a hook site |
 | born | kBornSlot | `0x106528C` | `0x10AFB74` | verified (2) | lot vtable 0x1065268 -> 0x10AFB50 slot 9: 7 of 7 slots map (slot 0 = 0x5044C0 -> 0x732B00) |

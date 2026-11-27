@@ -55,7 +55,7 @@ from the decrypted image (how 2):
 | `0x6E4920` | `0x6E56E0` | R-9 strip `0x6E84C0` (rel32 jmp) |
 | `0x11CB864` | `0x12258E4` | window restore `0xC6B032` |
 
-The table has 437 map rows plus these 8, so 445 rows.
+The table has 437 map rows plus these 8, so 445 rows; main 8101c3c added the world-tree layer vtable (`0x10641B0` -> `0x10AEAA8`, `worldlots.h`), so 446.
 
 ## 4. Gates and the EA offline result
 
@@ -106,7 +106,7 @@ on the Icalls gate.
 `tools/ea169-port-check.ts --self-check` holds every regex with cases that must and must not match:
 
 - `^atlas: edition (Steam 1\.67|EA 1\.69), sites (\d+)/(\d+) matched$`: a new start line, right after the version
-  line. Steam prints `sites 445/445`.
+  line. Steam prints `sites 446/446`.
 - `^atlas: edition unknown \(link stamp 0x[0-9A-F]{8}, image size 0x[0-9A-F]{8}\), every feature stands down$`
 - `^atlas: (.+) on EA 1\.69: sites (\d+)/(\d+), shapes (\d+)/(\d+) matched$`
 - `^atlas: (.+?) stands down on EA 1\.69: (shape|site) 0x[0-9A-F]{8} .+$` (forbid this in EA smokes)
@@ -118,11 +118,11 @@ on the Icalls gate.
 
 ## 6. Checks (2026-11-27, this laptop)
 
-Rebased onto main `f04f484` plus `bugfix/selfcheck-fail-standdown-1127` (G-684). Main brought no other new or changed
-game address (port-check against `f04f484`: 0 lost, 0 new); its D6 wait, log write and script-call lines need no site. Every count below equals main's own build.
+Rebased onto main `184c776` (with G-684 and the world-tree lot walk `8101c3c`). Main brought one new game address,
+the layer vtable of `worldlots.h`, now `ATLAS_A(0x010641B0)` with its EA row (port-check against `184c776`: 0 lost, 0 new); its D6 wait, log write and script-call lines need no site. Every count below equals main's own build.
 
 Build: `/W4 /WX` clean, page core `0x8185382E`. Asi sha256
-`326a09071ea0d7e97cde5e235963f077412cc5e2fa0eedcc87076d70954a4737`; `atlas.package` (build-mod.ts, sources as main)
+`e860c0f1b1503be97214f05698ef1abf95d50b56c43af4df50c500f3390e2405`; `atlas.package` (build-mod.ts, sources as main)
 pkg=6ca205e2, sha256 `886052ac42edd9abee3bf01bbb1fca2185eea252ceb958ce2cab97ad56167a6c`. The build stamps `__DATE__` / `__TIME__`, so a
 rebuild gives another hash.
 
@@ -130,13 +130,13 @@ rebuild gives another hash.
 
 | Check | Result |
 |---|---|
-| P1 | 31 (main 728198b) |
+| P1 | 32 (main 728198b, 8101c3c) |
 | physics | 14 |
 | loader A | 20 |
 | born | 30 |
 | reader | 13 |
 | rings | 41 |
-| rebase | 704 |
+| rebase | 707 (main 8101c3c, 2b4786b) |
 | W8192 | 218 |
 | ready | 12 |
 | scene box | 13 |
@@ -163,7 +163,7 @@ The EA offline check prints a SKIP line, not a failure, when the image is missin
 | rebasewalk | 27 |
 | savebracket | 24 |
 | seedsims | 54572 |
-| `ea169-sites --self-check` | 452 (445 rows + 7) |
+| `ea169-sites --self-check` | 453 (446 rows + 7) |
 | `ea169-port-check --self-check` | 33 |
 
 The lanes also ran:
@@ -205,7 +205,7 @@ its own count); the offline check runs them as gate `RebaseGrid`: shapes 5/5 on 
 
 Every smoke reads back these lines:
 
-- the version line, then `atlas: edition EA 1.69, sites 445/445 matched`;
+- the version line, then `atlas: edition EA 1.69, sites 446/446 matched`;
 - no `stands down on EA 1.69` line;
 - no `SKIP not-steam-1.67` line from any feature;
 - `atlas:icalls ... registered` for every group that is on.
