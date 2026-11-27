@@ -289,7 +289,7 @@ exemptions and leak counters (memory rule "no leaks in new builds").
 | MH-5 | `SimDescription.Find`, `Household.Find` and `MiniSimDescription.Find` swapped; a miss loads the group, inline also while paused, in CAS, build or a save | gate self-test; never run |
 | MH-6 | Pick engine (superset filter + rejection draw, exact odds self-tested, C-045-6); all 64 sites covered (35 proven, 29 swapped, §8.2) | offline self-test 138 checks; never run |
 | MH-7 | Aging day adds, daily pair decay, career catch-up (no pay, no bills, `DemotionChecker` once) at materialise | offline closed-form tests |
-| MH-8 | Store commit before EA writes the `.sims3` (gate, order 40; failure refuses the save); with the host the commit flushes `host\` and the game side promotes it to `save\` (a commit past `HostWaitMs` refuses the save); Save As moves the store; resident wins at load | native self-test; never run |
+| MH-8 | Store commit before EA writes the `.sims3` (gate, order 47, the last gate; failure refuses the save); with the host the commit flushes `host\` and the game side promotes it to `save\` (a commit past `HostWaitMs` refuses the save); Save As moves the store; resident wins at load | native self-test; never run |
 | MH-9 | NRaas StoryProgression at boot, load or later = stand down, every group loads back | never run |
 
 While any class (b) site is open (a swap refused at boot reopens it), `Enable=1` stands down (no gaps). With all 64

@@ -158,7 +158,7 @@ namespace Atlas
             }
             if (sStandDown == null && sEnable == 1 && Unhooked() > 0) StandDown("class-b-unhooked " + Unhooked() + " of " + kPickSites.Length + " (no gaps, MH-6)");
             if (sStandDown == null && sEnable == 1 && FarDescCore.Enable1Refusal() != null) StandDown(FarDescCore.Enable1Refusal());
-            sBracket = SaveBracket.RegisterGate("fd", 40, delegate(string kind, LoadSaveFileInfo info, bool travelling) { return SaveGate(kind, travelling); }) ?? "ok";
+            sBracket = SaveBracket.RegisterGate("fd", 47, delegate(string kind, LoadSaveFileInfo info, bool travelling) { return SaveGate(kind, travelling); }) ?? "ok";
             string post = SaveBracket.Register("fd", 50, delegate(string kind, bool travelling) { sSaving = true; return null; },
                 delegate(object t, string kind, uint result) { SavePost(kind, result); });
             if (post != null) sBracket = post;
@@ -1302,7 +1302,8 @@ namespace Atlas
                 + (sSimGroup.Count > 0 && (sStandDown != null || sEnable == 2) ? " (loading every group back: " + (sStandDown ?? "Enable=2") + ")" : ""));
         }
 
-        // Store commit before EA writes the .sims3 (gate, order 40): save\ then holds every group the new .sims3 lacks.
+        // Store commit before EA writes the .sims3 (gate, order 47, the last gate: it sets sSaving, which only the Post
+        // clears, and a save refused by a later gate runs no Post): save\ then holds every group the new .sims3 lacks.
         // A failed commit refuses a normal save (kRefuseCode; nothing written) and loads every group back; a travel
         // save cannot be refused (logged). Materialised groups stay in work\ (resident wins at load), so a save that
         // fails after the commit loses nothing either.

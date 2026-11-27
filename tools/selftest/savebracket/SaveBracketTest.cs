@@ -90,7 +90,14 @@ namespace Atlas
             string st = SaveBracket.Status();
             Chk(st.StartsWith("SaveGame ok, SaveTravel ok, travel start ok; gates a(10) b(20); handlers loadA(10) park(15) freeze(20); refused 3, trips refused 2, travel-unrefusable 1, gate errors 3"), "status: " + st);
 
-            Console.WriteLine("savebracket selftest: " + (sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)");
+            // two gates with one order run in registration order: logged, since no feature should rely on boot order
+            Chk(!Logged("bracket-error duplicate"), "distinct orders: no duplicate-order line");
+            SaveBracket.RegisterGate("c", 20, null);
+            Chk(Logged("bracket-error duplicate gate order 20 (b, c)"), "a second gate with a used order is logged");
+            SaveBracket.Register("d", 20, null, null);
+            Chk(Logged("bracket-error duplicate handler order 20 (freeze, d)"), "a second handler with a used order is logged");
+
+            Console.WriteLine("savebracket selftest: " +(sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)");
             return sFails == 0 ? 0 : 1;
         }
     }
