@@ -1353,9 +1353,10 @@ Claims:
   target from the gate value; the rollback rewrites models through the writer.
   Since 2026-12-04 the gate also holds EA's consume switch (UH-4 +0xF8) with `FrameBlock=0` whenever every UH site
   matched, released at the run end: P1 identity on SV failed with a scene model moved 0.03-0.04 m after pass V.
-  The gate lists are read twice (count, then fill) on the sim thread while the main thread runs on; a list that
-  changes between the two reads (P1 smoke on SV 12-04 after a loader A page-in: `models 11168/11169`) is read again
-  after the main thread's next frame, at most 2 more times, before `list-changed` refuses (nothing is written before).
+  The gate lists were read twice (count, then fill) on the sim thread while the main thread runs on; a list that
+  changed between the two reads (P1 smoke on SV 12-04 after a loader A page-in: `models 11168/11169`) refused
+  `list-changed`. Since §8.8.25 every list is read in one walk into a buffer that grows, so that refusal and its retry
+  are gone; `[Rebase] HoldMain=1` also holds the main thread for the whole gate.
   [verified in code: the reads are on the sim thread; which model changed is inferred, the log does not name it]
 - V-022-60 road partitions key elements by their box cell from the window origin and rebuild only when their dirty
   byte is set; no lock (sim stopped in the gate).
@@ -2577,6 +2578,79 @@ the builder of the 0x80-byte matrix blocks, neither found yet, and touches every
   the shader output, as for every other vertex shader draw].
 
 Self-check: 689 checks, 0 failed. Mutations: listed in docs/030 G-682.
+
+#### 8.8.25 Gate cost: one walk, main-thread hold, offload, inverse-shift study (branch `feature/rebase-gate-cost-1204`, 2026-12-04; built, default off, no game run)
+
+**Measured cost before the change** (atlas.log of the 12-03 night, no new timing run). One gate ran to its end:
+
+| Run | Mode | Lists (objects / shapes / models / lots / road elements) | Lists + snapshot | Passes (work) | Wall | Frames | Slices | Result |
+|---|---|---|---|---|---|---|---|---|
+| atlas-rebase-p1-sv 22:51 | identity | 11237 / 36319 / 11236 / 92 / 234 (120638 snapshot slots) | 13.72 ms | O 1.23, P 8.56, V 2.87, T 3.73, Rt 1.06, M 0.08, L 0.42 = 17.95 ms | 101.64 ms | 5 | 4 (main 4, sim 0) | FAIL: 2 mismatches, one walking scene model moved by interpolation after V (fixed by PR #10) |
+| atlas-main-smoke-on-sv 23:16 | identity | objects 11168, models 11168/11169 | - | - | - | - | - | REFUSED list-changed (count then fill) |
+| pond window re-entry 23:23 (3 runs) | slide-check | 37-49 objects, 102-114 shapes | 0.90-10.47 ms | - | - | - | - | REFUSED before any write |
+
+So on SV the work is ~32 ms (lists + snapshot ~14 ms, passes ~18 ms), the wall ~102 ms: the rest is one slice per main
+frame (4 slices over 5 frames) [verified in the log]. Verify and rollback were not timed. Every run now writes one line
+(Verbose=0): `cost: result R, wall W ms, frames F, slices S (main, sim), hold H (wait), enumerate E ms (N walks),
+snapshot ms (slots), proofs ms, write ms (passes ms), verify ms, rollback ms, offload K (...); objects .. shapes ..
+models .. lots+camera .. T .. bodies ..`, plus one startup line `gate: HoldMain=h Offload=k`.
+
+**1. One walk per list (always on).** `Walk()` runs each enumerator once into a malloc'd buffer; a walk that overflows
+(-3) is dropped and run again with twice the room (at most 4 M items, lots at `kAtlasMaxLots`), and the next run starts
+from the last count + 1/8 (shapes from the shape vector's length, an upper bound). A list is never counted by one walk
+and filled by another, so `list-changed` and the PR #11 retry are removed (no source left). Lists of one run can still
+come from different moments while the main thread runs; item 2 closes that.
+
+**2. `[Rebase] HoldMain=1` (default 0).** Right after `gate in` the sim thread posts one hold job through EA's remote
+call (selector 0, async); the main thread, inside it, signals and then runs only the slices the sim thread kicks
+(passes, R-9 strip step, rollback) until the run ends (`HoldRelease` in `RunImpl`). No frame runs during the lists,
+the snapshot, the writes and the verify. Hold point [verified, capstone, Steam 1.67]: `MainLoop 0xECA960` -> `0x588E00`
+-> `ServiceList_Update 0x59ED20` -> `JobManagerService_Update 0x599A10` -> `0x599E60` -> `ExecuteJob 0x599720` ->
+`RemoteCall_JobFn 0x7D9840` -> run slot `[vt+0x10]` at `0x7D98A8`, frame step 4 (services), before `Renderer_BeginFrame`.
+The JobManager lock `0xFD9744` and the RenderingJobs lock `0xFF7700` are released around the job body [verified].
+Deadlock check: the sim thread waits on the main thread only for the hold to start (refused after a still frame of
+FirstSliceMs, nothing written, the job taken back) and for kicked slices; the held main thread waits on nothing but the
+kick. With no script thread EA runs the call inline on the poster (`0x7D98E2` [verified]): the job sees its own thread
+and refuses (`RESULT REFUSED hold-inline`). The main thread leaves on its own after 60 s (`ERROR hold:` line; Drive
+then posts as before). Drive's frozen-frame fallback is off while held (the frame stands still by design).
+
+**3. `[Rebase] Offload=N` (default 0, at most 8).** `SnapTakePar` and `VerifyPar` split the snapshot copy and the
+verify compare into N chunks of each list (chunk 0 on the sim thread, the others on new threads), joined in list order.
+Pure reads; every write stays on its thread. A chunk that faults or needs more room than its holders' maximum, and a
+compare that finds a mismatch, run again serially, so the result and every MISMATCH line equal the serial path. Ponds
+(bit 8, shared with the routing tables in `Verify`) and the routing tables stay serial. Below 4096 items or slots the
+serial path runs. Without HoldMain the reads race the main thread exactly as the serial ones do.
+
+**4. Inverse-shift undo: studied, not built.** For a float `x` and a whole-cell step `d`, `(x + d) - d == x` bit for
+bit exactly when the add itself was exact, which is `Exact()`, the precheck's rule [verified: self-check]. It is not
+"every x in [0, 2048) whose result stays below 2048": a value under 256 shifted by 256 moves to a larger binade and
+loses low bits (`100 + 2^-17`), and an odd last bit is lost crossing 2048 (`1900 + 2^-13`; `1900 + 2^-12` comes back).
+Integer slots (lot bounds, cell x / z) are exact. Dropping the per-slot snapshot still does not hold up:
+- Verify compares every slot with its gate value (round trip) or gate value + step (one-way): that reference is the
+  snapshot, so it stays whether or not the rollback uses it.
+- A rollback after a fault, a lock timeout or the ceiling stops mid-pass; an inverse shift needs the exact set of slots
+  written (per pass, cursor, direction and window test at write time), the snapshot needs none.
+- Values EA writes between a write and the rollback (interpolated models, the camera) come back to their gate value from
+  the snapshot; an inverse shift would keep EA's later value minus the step.
+- Derived data (physics tree, matrices through EA's model writer, routing tables, road partitions, lot index) is
+  already redone by EA calls or from copies, not from the snapshot.
+So no switch was added; the snapshot stays the rollback and verify source.
+
+Self-check (`rundll32 atlas.asi,AtlasRebaseSelfCheck`): 725 checks, 0 failed (708 before, plus 17: one walk equal to
+count + fill, a buffer that grows, the maxCap overflow, parallel snapshot equal to serial with and without one-way
+wants, parallel verify equal to serial with and without a mismatch, the hold taken / refused with no main thread /
+refused inline, the round trip exact under the hold, five inverse-shift cases).
+
+Claims: I-022-98 no thread but the main thread changes the scene model hash, the physics shape vector, the object
+service hash, the lot list or the camera while the main thread is held and the sim thread is parked in the gate
+[inferred: the SOM insert `0x6FE1F0` / erase `0x6FDF40` callers are the main thread's message handler and Swarm, the
+sim thread's ObjectDesigner thumbnail call, and one caller of unknown thread `0x863580`; realm add `0x6823E0` is called
+from the sim message handler only]. I-022-99 the held main thread at frame step 4 holds no lock the gate's sim-thread
+work needs [inferred: the hold may also start inside a help-while-wait in `Renderer_BeginFrame` / `EndFrame` when the
+RenderingJobs queue defers it (`[0x11D1530]`, `0x59A220`), whose outer frames were not read]. I-022-100 the
+ScriptThread service's wait on the sim thread (`0x76B330`, Sleep loop at `0x76B390`) may run before the JobManager in
+a frame; the hold then waits for it and the 2 s refusal covers a sim thread that never returns [inferred: run-time
+service order not read].
 
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
