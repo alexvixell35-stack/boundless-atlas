@@ -24,12 +24,12 @@
 // .rebase.jsonl line, never in the .sims3. One JSON line: version, key, shift, epoch, grid, the region of every slot
 // (in slot order), the held roads and ponds, FNV-1a hash of the line before the hash field. Written after the
 // .rebase.jsonl line in the same SaveBracket Post (order 30), read at H1 with the key from EA's own
-// GetCurrentGameGuid_Impl 0x742D00 (the script half's WindowCheck compares it after the load). A missing or bad file,
+// GetCurrentGameGuid_Impl 0x742B10 (the script half's WindowCheck compares it after the load). A missing or bad file,
 // or any refusal, is a plain vanilla load (logged); WindowCheck then marks a slid save damaged, as before this build.
 //
 // Refusals before any write (`window restore: RESULT REFUSED <code>`): wr-sidecar-bad, wr-shift-not-cells (R-8 moves
-// whole 256 m cells only), wr-old-save-routing (routing world +0x981 set: R came from the world file, so the save was
-// never slid), wr-needs-switches, wr-world-differs, wr-world-origin, wr-slot-map-differs, wr-not-main, wr-busy,
+// whole 256 m cells only), wr-old-save-routing (routing world +0x981 set: R came from the world file in the origin frame;
+// a committed one-way slide clears the flag, so a slid save carries R and loads it with the flag 0), wr-needs-switches, wr-world-differs, wr-world-origin, wr-slot-map-differs, wr-not-main, wr-busy,
 // wr-cells, wr-roads-shape, wr-bridges, wr-road-out-of-box (InferredSlots=0), wr-road-outside-box, wr-r8, wr-binade,
 // wr-physics-root, wr-strip, wr-world-lot-tree, wr-memory.
 //
@@ -51,7 +51,7 @@
 
 static int g_wrOn, g_wrSites;
 static DWORD g_wrPondCallee = 0x00B63340, g_wrInitCallee = 0x00C622D0, g_wrEventCallee = 0x0078F2B0;
-static const DWORD aWrGuid = 0x00742D00, kWrPondVt = 0x0106DDF0;
+static const DWORD aWrGuid = 0x00742B10, kWrPondVt = 0x0106DDF0;
 static LONG g_wrLoads, g_wrRestored, g_wrPlain, g_wrRefused, g_wrFailed, g_wrPondsShifted, g_wrPondsDropped, g_wrRoadsHeld, g_wrRoadsBack, g_wrScans, g_wrScanBad;
 static const int kWrHeldCap = 256;
 struct WrHeld { char kind; BYTE a; DWORD p, idx; WORD list; int x, z; };   // kind 'r' road (p = element, list = RN offset, a = road kind), 'p' pond (p = 0, idx = its world-file index)
@@ -104,7 +104,7 @@ static const WrSite kWrSite[] = {
   { 0xC6277A, 3, { 0xC2, 0x08, 0x00 }, "world init ret 8" },
   { 0xB63340, 6, { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 }, "pond load entry" },
   { 0x78F2B0, 7, { 0x83, 0xEC, 0x44, 0x8B, 0x44, 0x24, 0x4C }, "world event entry" },
-  { 0x742D00, 8, { 0x56, 0xE8, 0xAA, 0x65, 0x02, 0x00, 0x8B, 0xF0 }, "GetCurrentGameGuid_Impl" },
+  { 0x742B10, 8, { 0x56, 0x57, 0x33, 0xF6, 0x33, 0xFF, 0xE8, 0x95 }, "GetCurrentGameGuid_Impl (u64 [0xAAB380()+0x58]; 0x742D00 is GetCurrentSaveGameInfo_Impl)" },
   { 0x4E3F90, 8, { 0x8B, 0x44, 0x24, 0x0C, 0x8B, 0x4C, 0x24, 0x04 }, "heap alloc (pond re-entry)" },
   { 0xC6AF92, 8, { 0x68, 0x74, 0x99, 0x07, 0x01, 0x68, 0x50, 0x05 }, "pond alloc tag 0x1079974, size 0x550" },
   { 0xB605E0, 5, { 0x53, 0x56, 0x33, 0xDB, 0x53 }, "pond ctor entry" },
@@ -704,7 +704,7 @@ static void WrBoot(const wchar_t* ini) {
   g_wrRef = EaWrRef; g_wrUnref = EaWrUnref; g_wrSurface = EaWrSurface; g_wrGridDirty = EaWrGridDirty; g_wrGridBuild = EaWrGridBuild;
   if (!g_wrOn) { Log("window restore: WindowRestore=0 (a load of a slid save is marked damaged by WindowCheck)"); return; }
   int ok = 0; const char* first = NULL;
-  for (int i = 0; i < kWrSiteN; i++) { const bool m = Readable(kWrSite[i].a, kWrSite[i].n) && !memcmp((const void*)(DWORD_PTR)kWrSite[i].a, kWrSite[i].b, kWrSite[i].n); ok += m; if (!m && !first) first = kWrSite[i].what; }
+  for (int i = 0; i < kWrSiteN; i++) { const bool m = Readable(kWrSite[i].a, kWrSite[i].n) && (!memcmp((const void*)(DWORD_PTR)kWrSite[i].a, kWrSite[i].b, kWrSite[i].n) || Ts3nPatched(kWrSite[i].a, kWrSite[i].b)); ok += m; if (!m && !first) first = kWrSite[i].what; }
   const bool early = g_loadHookOn && g_loadResets == 0;
   const char* why = ok != kWrSiteN ? first : WrBootNeeds(early, (int)GetPrivateProfileIntW(L"Terrain", L"PaintPager", 0, ini));
   if (!why) {
