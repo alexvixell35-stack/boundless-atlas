@@ -1351,6 +1351,8 @@ Claims:
 - V-022-59 EA's interpolation (`0x957D80`, call at `0x958417`) rewrites a streamed model from the two queued
   FrameDatabase frames each frame, so a shifted model can be written back between slices. The pass computes every
   target from the gate value; the rollback rewrites models through the writer.
+  Since 2026-12-04 the gate also holds EA's consume switch (UH-4 +0xF8) with `FrameBlock=0` whenever every UH site
+  matched, released at the run end: P1 identity on SV failed with a scene model moved 0.03-0.04 m after pass V.
 - V-022-60 road partitions key elements by their box cell from the window origin and rebuild only when their dirty
   byte is set; no lock (sim stopped in the gate).
 - V-022-61 the A* neighbour decode `0x67659B` reads chunk c + dz * w + dx with no bounds check and no count check.
