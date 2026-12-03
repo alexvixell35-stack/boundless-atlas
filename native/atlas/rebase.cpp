@@ -2018,6 +2018,10 @@ static int R9SplitShapes(RunState& r, const Win& win, float dx, float dz) {
 }
 
 // 1 pass, 0 fail, < 0 refused (nothing written), -99 fault (world may be damaged)
+// kListChanged: a list changed between its count and its fill read (the main thread runs on: a model EA creates, attaches
+// or frees late, e.g. right after a loader A page-in, P1 smoke on SV 12-04 'models 11168/11169'); RunImpl reads again
+static const int kListChanged = -14;
+static LONG g_listRetries;
 // oneWay: 0 identity or round trip, 1 slide, 2 slide dry run (stops after the precheck)
 static int Session(int dx, int dz, int oneWay) {
   RunState& r = g_r; memset(&r, 0, sizeof r); r.lastAtomic = -1; g_mis = 0; g_nSnap = 0; r.oneWay = oneWay;
@@ -2079,10 +2083,10 @@ static int Session(int dx, int dz, int oneWay) {
   int ce = nCe ? EnumCells(cellOwner, g_items[4] + nTr + nRd + nPd, nCe) : 0;
   r.n[PS_T] = tr + rds + pd + (ce > 0 ? ce : 0); r.items[PS_T] = g_items[4];
   r.n[PS_M] = EnumBodies(lm, g_items[5], nM, &otherBodies); r.items[PS_M] = g_items[5];
-  if (ce != nCe) { Log("RESULT REFUSED list-changed terrain cells %d/%d (R-7)", ce, nCe); return -1; }
+  if (ce != nCe) { Log("RESULT REFUSED list-changed terrain cells %d/%d (R-7)", ce, nCe); return kListChanged; }
   if (r.n[PS_O] != nO || r.n[PS_P] != nP || l != nL || c != nC || r.n[PS_V] != nV || tr != nTr || rds != nRd || pd != nPd || r.n[PS_M] != nM) {
     Log("RESULT REFUSED list-changed objects %d/%d shapes %d/%d lots %d/%d camera %d/%d models %d/%d tracks %d/%d roads %d/%d ponds %d/%d bodies %d/%d", r.n[PS_O], nO, r.n[PS_P], nP, l, nL, c, nC,
-        r.n[PS_V], nV, tr, nTr, rds, nRd, pd, nPd, r.n[PS_M], nM); return -1; }
+        r.n[PS_V], nV, tr, nTr, rds, nRd, pd, nPd, r.n[PS_M], nM); return kListChanged; }
   // R-7: every listed cell gets its side-table entry (source = its x / z now) before anything is written
   if (nCe) {
     int added = 0;
@@ -2263,8 +2267,16 @@ static int RunImpl(int dx, int dz, int oneWay) {
   int r = -99;
   __try {
     T1(aPauseSet, kClock, 8);
-    __try { r = Session(dx, dz, oneWay); }
-    __except (Fault("gate", GetExceptionInformation())) { r = -99; Log("RESULT FAIL fault in the gate (damaged; do not save)"); }
+    for (int a = 0; ; a++) {
+      __try { r = Session(dx, dz, oneWay); }
+      __except (Fault("gate", GetExceptionInformation())) { r = -99; Log("RESULT FAIL fault in the gate (damaged; do not save)"); }
+      if (r != kListChanged || a == 2) break;
+      // nothing written yet: free the lists, let the main thread finish its frame (100 ms at most), read them again
+      FreeRun(); g_listRetries++;
+      for (LONG f = Frame(), t = 0; Frame() == f && t < 100; t++) Sleep(1);
+      Log("lists changed while read: read again (%d of 2, %ld in the session)", a + 1, g_listRetries);
+    }
+    if (r == kListChanged) r = -1;   // the script half sees the same refusal code as before
   } __finally {  // any exception type: unpause, free, not busy
     T1(aPauseClear, kClock, 8);
     FreeRun();

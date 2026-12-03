@@ -1353,6 +1353,10 @@ Claims:
   target from the gate value; the rollback rewrites models through the writer.
   Since 2026-12-04 the gate also holds EA's consume switch (UH-4 +0xF8) with `FrameBlock=0` whenever every UH site
   matched, released at the run end: P1 identity on SV failed with a scene model moved 0.03-0.04 m after pass V.
+  The gate lists are read twice (count, then fill) on the sim thread while the main thread runs on; a list that
+  changes between the two reads (P1 smoke on SV 12-04 after a loader A page-in: `models 11168/11169`) is read again
+  after the main thread's next frame, at most 2 more times, before `list-changed` refuses (nothing is written before).
+  [verified in code: the reads are on the sim thread; which model changed is inferred, the log does not name it]
 - V-022-60 road partitions key elements by their box cell from the window origin and rebuild only when their dirty
   byte is set; no lock (sim stopped in the gate).
 - V-022-61 the A* neighbour decode `0x67659B` reads chunk c + dz * w + dx with no bounds check and no count check.
