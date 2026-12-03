@@ -325,7 +325,7 @@ namespace Atlas
 
     public class PageMarshaler : IPersistGroupMarshaler
     {
-        public static int sRead, sUnresolved;
+        public static int sRead, sUnresolved, sByRef, sByRefGone; // sByRef: object tokens answered by the page-out reference (no proxy now)
         public static string sFirstUnresolved;
         // diag (2026-12-03, SV smoke: 288 unresolved, same first id on 11-27): the first 8 distinct unresolved tokens and their reads
         public static Dictionary<string, int> sMissing = new Dictionary<string, int>();
@@ -367,7 +367,12 @@ namespace Atlas
             {
                 case PageToken.kObject:
                     IScriptProxy p = Simulator.GetProxy(new ObjectGuid(id));
-                    return p == null ? null : p.Target;
+                    if (p != null && p.Target != null) return p.Target;
+                    // no proxy now (2026-12-03 SV smoke: a Sim, its phone, book, diploma, umbrella, car, stage kits): hand back the very
+                    // object the page held at page-out, as an unpaged lot would still hold it; counted, destroyed ones apart
+                    object live = PagedLots.TokenObject(id);
+                    if (live != null) { sByRef++; GameObject g = live as GameObject; if (g != null && g.HasBeenDestroyed) sByRefGone++; }
+                    return live;
                 case PageToken.kDescription:
                     return SimDescription.Find(id);
                 case PageToken.kHousehold:
@@ -407,6 +412,8 @@ namespace Atlas
         static FieldInfo sExitSlot;
         static int sPick;               // how "out" without a lot id chooses: 0 farthest, 1 small, 2 median, 3 dense
         static Dictionary<ulong, string> sTokenClass; // diag: object token id -> class at the last page-out
+        static Dictionary<ulong, object> sTokenObject; // object token id -> the object itself at the last page-out (strong refs like sStatics)
+        internal static object TokenObject(ulong id) { object o; return sTokenObject != null && sTokenObject.TryGetValue(id, out o) ? o : null; }
 
         // diag for an unresolved object token: its class at page-out, whether it is one of the page's own ids, whether it has a proxy now
         internal static string TokenWhat(ulong id)
@@ -435,7 +442,7 @@ namespace Atlas
             else if (sStage == kIn) sStage = kInReloaded;
             // docs/031 §7: the statics map holds strong refs to the world's objects; rebuilt on the next page-out (BuildStatics)
             if (sStatics != null) Say("p1: world quit, statics map dropped (" + sStatics.Count + " entries)");
-            sStatics = null; sBefore = null; sQueued = null; sBusy = false; sTokenClass = null; PageMarshaler.sMissing.Clear();
+            sStatics = null; sBefore = null; sQueued = null; sBusy = false; sTokenClass = null; sTokenObject = null; PageMarshaler.sMissing.Clear();
             Born.WorldQuit();
         }
 
@@ -993,7 +1000,7 @@ namespace Atlas
             if (why != null) throw new InvalidOperationException("writer shape changed: " + why);
             VisitedAdd add = (VisitedAdd)Delegate.CreateDelegate(typeof(VisitedAdd), visited, addM);
             bool proved = false;
-            sTokenClass = new Dictionary<ulong, string>();
+            sTokenClass = new Dictionary<ulong, string>(); sTokenObject = new Dictionary<ulong, object>();
             if (sStatics == null) BuildStatics();
             int objects = 0, sims = 0, descs = 0, hhs = 0, statics = 0;
             foreach (GameObject o in Sims3.Gameplay.Queries.GetObjects<GameObject>())
@@ -1001,7 +1008,7 @@ namespace Atlas
                 if (o == null || o.HasBeenDestroyed || o.LotCurrent == lot && !(o is Sim)) continue; // the lot's own objects are the page
                 PageToken k = new PageToken(); k.Kind = PageToken.kObject; k.Id = o.ObjectId.Value;
                 Put(writer, add, o, k);
-                sTokenClass[k.Id] = o.GetType().FullName;
+                sTokenClass[k.Id] = o.GetType().FullName; sTokenObject[k.Id] = o;
                 if (!proved)
                 {
                     if (!(bool)containsM.Invoke(visited, new object[] { o })) throw new InvalidOperationException("token map not filled: Add on " + addM.DeclaringType.FullName + " left the visited table without the first object");
@@ -1097,7 +1104,7 @@ namespace Atlas
             foreach (string line in sBefore)
                 if (Simulator.GetProxy(new ObjectGuid(ulong.Parse(line.Substring(0, 16), System.Globalization.NumberStyles.HexNumber))) != null) clash++;
             if (clash != 0) return "REFUSED " + clash + " page ids are live (left by drop or reissued); the lot stays dropped";
-            PageMarshaler.sRead = PageMarshaler.sUnresolved = 0; PageMarshaler.sFirstUnresolved = null; PageMarshaler.sMissing.Clear();
+            PageMarshaler.sRead = PageMarshaler.sUnresolved = PageMarshaler.sByRef = PageMarshaler.sByRefGone = 0; PageMarshaler.sFirstUnresolved = null; PageMarshaler.sMissing.Clear();
             int gc0 = GC.CollectionCount(0);
             sCritical = true;
             int rc = Native.In(LoadSaveManager.GetCurrentGameGuid(), GameUtils.GetCurrentWorld().ToString());
@@ -1108,7 +1115,7 @@ namespace Atlas
             if (tick1 <= tickBase) { tick2 = Tick(); tick3 = Tick(); } // the init ran at another point of the tick than assumed
             Say("p1 time init: tick after page-in " + tick1.ToString("F2") + " ms, base " + tickBase.ToString("F2") + " ms (20 ticks), gc " + gc0 + " / " + gc1 + " / " + GC.CollectionCount(0)
                 + (tick2 < 0 ? "" : "; not above base, next two ticks " + tick2.ToString("F2") + " and " + tick3.ToString("F2") + " ms"));
-            Say("p1 in: native " + rc + ", tokens read " + PageMarshaler.sRead + ", unresolved " + PageMarshaler.sUnresolved + (PageMarshaler.sFirstUnresolved == null ? "" : " first " + PageMarshaler.sFirstUnresolved));
+            Say("p1 in: native " + rc + ", tokens read " + PageMarshaler.sRead + ", unresolved " + PageMarshaler.sUnresolved + ", by page-out reference " + PageMarshaler.sByRef + " (destroyed " + PageMarshaler.sByRefGone + ")" + (PageMarshaler.sFirstUnresolved == null ? "" : " first " + PageMarshaler.sFirstUnresolved));
             if (rc == -20 || rc == -21 || rc == -99) { Damage("page-in " + rc + ": the lot may be partly created"); return "FAIL page-in " + rc; }
             if (rc != 0) return "REFUSED page-in " + rc + " (nothing loaded, the lot stays dropped; 'in' can be retried)";
             sStage = kIn;
@@ -1244,7 +1251,7 @@ namespace Atlas
             foreach (string line in sBefore)
                 if (Simulator.GetProxy(new ObjectGuid(ulong.Parse(line.Substring(0, 16), System.Globalization.NumberStyles.HexNumber))) != null) clash++;
             if (clash != 0) return "REFUSED " + clash + " page ids are live (left by drop or reissued); the lot stays dropped";
-            PageMarshaler.sRead = PageMarshaler.sUnresolved = 0; PageMarshaler.sFirstUnresolved = null; PageMarshaler.sMissing.Clear();
+            PageMarshaler.sRead = PageMarshaler.sUnresolved = PageMarshaler.sByRef = PageMarshaler.sByRefGone = 0; PageMarshaler.sFirstUnresolved = null; PageMarshaler.sMissing.Clear();
             int gc0 = GC.CollectionCount(0), steps = 0;
             ulong t0 = Native.Micros();
             sCritical = true;
@@ -1276,7 +1283,7 @@ namespace Atlas
             sCritical = false;
             int path = Native.LoadAPath();
             Say("atlas:loadA script-result lot=0x" + sLot.ToString("X16") + " native " + rc + ", path " + (path == 2 ? "A" : path == 1 ? "EA" : "none") + ", " + steps + " ticks, " + ((Native.Micros() - t0) / 1000.0).ToString("F2") + " ms wall, base tick " + tickBase.ToString("F2")
-                + " ms, gc " + gc0 + " / " + GC.CollectionCount(0) + ", tokens read " + PageMarshaler.sRead + ", unresolved " + PageMarshaler.sUnresolved + (PageMarshaler.sFirstUnresolved == null ? "" : " first " + PageMarshaler.sFirstUnresolved));
+                + " ms, gc " + gc0 + " / " + GC.CollectionCount(0) + ", tokens read " + PageMarshaler.sRead + ", unresolved " + PageMarshaler.sUnresolved + ", by page-out reference " + PageMarshaler.sByRef + " (destroyed " + PageMarshaler.sByRefGone + ")" + (PageMarshaler.sFirstUnresolved == null ? "" : " first " + PageMarshaler.sFirstUnresolved));
             if (rc == -20 || rc == -21 || rc == -31 || rc == -99) { Damage("loadA " + rc + ": the lot may be partly created or not initialised"); return "FAIL loadA " + rc; }
             if (rc != 0) return "REFUSED loadA " + rc + " (nothing loaded, the lot stays dropped; 'loadA' can be retried)";
             sStage = kIn;
