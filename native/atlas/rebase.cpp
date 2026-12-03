@@ -6,6 +6,8 @@
 // Steam 1.67 (link stamp, image size, 91 code, vtable and data sites and the 32 m chunk constant: 92 checks; an entry ts3native detours
 // with its own 5-byte jmp passes when the bytes after the jmp still match): runs the offline self-check,
 // waits for the script host and registers the internal calls of Atlas.RebaseNative (mods/atlas/src/Rebase.cs).
+// Gate cost (docs/022 §8.8.25): every list is read in one walk; HoldMain (0; 1 = the main thread held for the whole gate)
+// and Offload (0; N threads for the snapshot copy and the verify compare); one 'cost:' line per run.
 // Other switches: SliceMs (8; 0 = the whole run in one main-thread job), FallbackMs (200), Verbose (0),
 // FindClosestReset (0; 1 = after every move of R's chunk table, under the routing lock, mark W+0xE0's cached
 // closest-waypoint search areas stale: Atlas docs/046 §4.7, G-506; the hook point LR-3's tile enter and a one-way slide reuse).
@@ -781,18 +783,26 @@ static DWORD WantOf(DWORD old, int axis, int isInt) {
 struct Snap { DWORD addr, old, want; u64 id; BYTE holder, isInt; WORD off; };  // want: the value after the run
 static Snap* g_snap; static int g_nSnap, g_capSnap;
 
-static int SnapTake(const Item* it, int n, int only) {
-  for (int i = 0; i < n; i++) {
+// items [lo, hi) into out (room cap): the slots written, or -1 when out is full (pure reads: also run on worker threads)
+static int SnapItems(const Item* it, int lo, int hi, int only, Snap* out, int cap) {
+  int m = 0;
+  for (int i = lo; i < hi; i++) {
     if (only >= 0 && it[i].holder != only) continue;
     SlotRef s[kMaxSlots]; int k = Slots(it[i], s);
     for (int j = 0; j < k; j++) {
-      if (g_nSnap >= g_capSnap) return -1;
-      Snap& x = g_snap[g_nSnap++];
+      if (m >= cap) return -1;
+      Snap& x = out[m++];
       x.addr = s[j].addr; x.old = RD(s[j].addr); x.id = it[i].id; x.holder = it[i].holder; x.isInt = s[j].isInt; x.off = s[j].off;
       x.want = x.old;
       if (g_r.oneWay && !CamFixed(it[i].holder, it[i].a) && In(g_r.win[0], KeyF(s[0]), KeyF(s[1]))) x.want = WantOf(x.old, s[j].axis, s[j].isInt);
     }
   }
+  return m;
+}
+static int SnapTake(const Item* it, int n, int only) {
+  const int m = SnapItems(it, 0, n, only, g_snap + g_nSnap, g_capSnap - g_nSnap);
+  if (m < 0) { g_nSnap = g_capSnap; return -1; }
+  g_nSnap += m;
   return 0;
 }
 // camera values are re-read right before L (main-thread state, moved by frames between the gate and L)
@@ -916,6 +926,98 @@ static int Verify(int holderMask, int* slots) {
     }
   }
   return g_mis - before;
+}
+
+// ---- gate cost: one walk per list, offload of the snapshot copy and the verify compare (docs/022 §8.8.18) ----
+
+// One walk per list into a buffer that grows: a list is never counted by one walk and filled by another (the main thread
+// may add or free an entry between the two: 'list-changed models 11168/11169', SV 12-04). A walk that overflows its buffer
+// (-3) is dropped and run again with twice the room (the hint from the last run keeps that to the first run); at maxCap
+// the -3 stands. *buf is malloc'd (cap + 1 items), the caller frees it.
+static int g_walks;
+static const int kWalkMax = 4000000;
+template <class F> static int Walk(F fill, Item** buf, int* cap, int maxCap) {
+  if (*cap < 16) *cap = 16;
+  if (*cap > maxCap) *cap = maxCap;
+  for (;;) {
+    if (!*buf && !(*buf = (Item*)malloc(((size_t)*cap + 1) * sizeof(Item)))) return -4;
+    const int n = fill(*buf, *cap); g_walks++;
+    if (n != -3 || *cap >= maxCap) return n;
+    const int c = *cap > maxCap / 2 ? maxCap : *cap * 2;
+    Item* b = (Item*)realloc(*buf, ((size_t)c + 1) * sizeof(Item));
+    if (!b) return -4;
+    *buf = b; *cap = c;
+  }
+}
+
+// [Rebase] Offload (default 0): the snapshot copy and the verify compare split into Offload chunks of the list, chunk 0
+// on the calling thread and the others on their own threads, joined in list order. Pure reads (with HoldMain=1 of memory
+// no thread changes meanwhile); every write stays on its owning thread. A chunk that faults or overflows its room, or
+// a compare that finds a mismatch, is run again serially, so the result and every log line equal the serial path.
+static int g_offload, g_parMin = 4096;
+static LONG g_parSnap, g_parVerify, g_parRedo;
+struct ParArg { void (*fn)(void*, int); void* ctx; int k; };
+static DWORD WINAPI ParThread(LPVOID p) { ParArg* a = (ParArg*)p; a->fn(a->ctx, a->k); return 0; }
+static int Parts() { return g_offload > 8 ? 8 : g_offload; }
+static void ParRun(int parts, void (*fn)(void*, int), void* ctx) {
+  HANDLE t[8] = {}; ParArg a[8];
+  for (int k = 1; k < parts; k++) {
+    a[k].fn = fn; a[k].ctx = ctx; a[k].k = k;
+    t[k] = CreateThread(NULL, 256 * 1024, ParThread, &a[k], STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (!t[k]) fn(ctx, k);   // no thread: that chunk on this one
+  }
+  fn(ctx, 0);
+  for (int k = 1; k < parts; k++) if (t[k]) { WaitForSingleObject(t[k], INFINITE); CloseHandle(t[k]); }
+}
+// slots per holder at most (the snapshot room rule of Session); a chunk that needs more is redone serially
+static int SlotMax(BYTE h) {
+  switch (h) { case H_TRACK: return 3; case H_LOT: return 16; case H_ROAD: case H_BRIDGE: case H_CELL: return 8; case H_POND: return 10; case H_PNODE: return 4; case H_BODY: return 6; default: return 2; }
+}
+struct SnapPart { const Item* it; int lo, hi, only, cap, n; Snap* s; LONG fault; };
+static void SnapPartRun(void* c, int k) {
+  SnapPart& p = ((SnapPart*)c)[k];
+  __try { p.n = SnapItems(p.it, p.lo, p.hi, p.only, p.s, p.cap); } __except (EXCEPTION_EXECUTE_HANDLER) { p.fault = 1; }
+}
+static int SnapTakePar(const Item* it, int n, int only) {
+  const int parts = Parts();
+  if (parts < 2 || n < g_parMin) return SnapTake(it, n, only);
+  SnapPart p[8]; memset(p, 0, sizeof p); bool ok = true;
+  for (int k = 0; k < parts; k++) {
+    p[k].it = it; p[k].only = only; p[k].lo = (int)((__int64)n * k / parts); p[k].hi = (int)((__int64)n * (k + 1) / parts);
+    for (int i = p[k].lo; i < p[k].hi; i++) p[k].cap += SlotMax(it[i].holder);
+    p[k].s = (Snap*)malloc(((size_t)p[k].cap + 1) * sizeof(Snap)); ok = ok && p[k].s;
+  }
+  if (ok) ParRun(parts, SnapPartRun, p);
+  int tot = 0;
+  for (int k = 0; k < parts && ok; k++) { ok = !p[k].fault && p[k].n >= 0; tot += p[k].n; }
+  ok = ok && g_nSnap + tot <= g_capSnap;
+  if (ok) for (int k = 0; k < parts; k++) { memcpy(g_snap + g_nSnap, p[k].s, (size_t)p[k].n * sizeof(Snap)); g_nSnap += p[k].n; }
+  for (int k = 0; k < parts; k++) free(p[k].s);
+  if (!ok) { g_parRedo++; return SnapTake(it, n, only); }
+  g_parSnap++;
+  return 0;
+}
+struct VerPart { int lo, hi, mask, slots, mis; LONG fault; };
+static void VerPartRun(void* c, int k) {
+  VerPart& p = ((VerPart*)c)[k];
+  __try {
+    for (int i = p.lo; i < p.hi; i++) { const Snap& s = g_snap[i]; if (!(p.mask & (1 << s.holder))) continue; p.slots++; if (RD(s.addr) != s.want) p.mis++; }
+  } __except (EXCEPTION_EXECUTE_HANDLER) { p.fault = 1; }
+}
+static int VerifyPar(int holderMask, int* slots) {
+  const int parts = Parts();
+  if (parts < 2 || g_nSnap < g_parMin) return Verify(holderMask, slots);
+  VerPart p[8]; memset(p, 0, sizeof p);
+  // bit 8 is H_POND and the routing tables alike (Verify's quirk): ponds and routing go to the serial call below
+  for (int k = 0; k < parts; k++) { p[k].mask = holderMask & ~0x100; p[k].lo = (int)((__int64)g_nSnap * k / parts); p[k].hi = (int)((__int64)g_nSnap * (k + 1) / parts); }
+  ParRun(parts, VerPartRun, p);
+  int s = 0, mis = 0; LONG fault = 0;
+  for (int k = 0; k < parts; k++) { s += p[k].slots; mis += p[k].mis; fault |= p[k].fault; }
+  if (mis || fault) { g_parRedo++; return Verify(holderMask, slots); }   // serially again: the same MISMATCH lines and count
+  g_parVerify++;
+  int rs = 0; const int m = Verify(holderMask & 0x100, &rs);   // ponds and the routing tables: this thread
+  *slots = s + rs;
+  return m;
 }
 
 #include "rebase-strip-step.inl"
@@ -1118,6 +1220,60 @@ static int SiteOk(const BYTE* live, DWORD liveAddr, const BYTE* want, int n, boo
   return isTs3n && isTs3n(t) ? 2 : 0;
 }
 static void SelfCheckDrive(const Item* objItems, int nObj, const Win& w);
+static bool SameItems(const Item* a, const Item* b, int n) {
+  for (int i = 0; i < n; i++) if (a[i].p != b[i].p || a[i].a != b[i].a || a[i].id != b[i].id || a[i].holder != b[i].holder) return false;
+  return true;
+}
+// gate cost (docs/022 §8.8.18): one walk per list, the parallel snapshot and verify equal to the serial ones, and the
+// inverse-shift study's exactness rule
+static void SelfCheckGate(DWORD svc, const Item* objItems, int nObj, const Item* shItems, int nSh, const Win& w) {
+  int nonRoot = 0, cap = nObj + 8; Item* b = NULL; g_walks = 0;
+  auto objs = [&](Item* o, int c) { return EnumObjects(svc, 1, o, c, &nonRoot); };
+  int n = Walk(objs, &b, &cap, kWalkMax);
+  Chk(n == nObj && g_walks == 1 && SameItems(b, objItems, nObj), "gate: one walk lists the objects as the count and fill did");
+  free(b); b = NULL; cap = 16; g_walks = 0;
+  n = Walk(objs, &b, &cap, kWalkMax);
+  Chk(nObj > 32 && n == nObj && g_walks > 1 && cap >= nObj && SameItems(b, objItems, nObj), "gate: a buffer too small grows and the list is walked again whole");
+  free(b); b = NULL; cap = 16;
+  Chk(Walk(objs, &b, &cap, 32) == -3 && cap == 32, "gate: at maxCap an overflow stands (-3)");
+  free(b); b = NULL; cap = nSh;
+  Chk(Walk([&](Item* o, int c) { return EnumShapes(shItems[0].a, o, c); }, &b, &cap, kWalkMax) == nSh && SameItems(b, shItems, nSh), "gate: one walk lists the shapes");
+  free(b);
+
+  // parallel snapshot and verify equal the serial ones (one-way wants included)
+  const int sOff = g_offload, sMin = g_parMin; const LONG ps0 = g_parSnap, pv0 = g_parVerify, pr0 = g_parRedo;
+  Snap* const snap0 = g_snap; const int cap0 = g_capSnap;   // the caller's snapshot, back at the end
+  g_capSnap = 2 * (nObj + nSh) + 16; g_snap = (Snap*)calloc(g_capSnap, sizeof(Snap)); Snap* ser = (Snap*)calloc(g_capSnap, sizeof(Snap));
+  for (int ow = 1; ow >= 0 && g_snap && ser; ow--) {
+    ResetRun(); g_r.oneWay = ow; g_r.win[0] = w; g_r.d[0][0] = 32; g_r.d[0][1] = 0;
+    g_offload = 0; SnapTake(objItems, nObj, -1); SnapTake(shItems, nSh, -1); const int nSer = g_nSnap; memcpy(ser, g_snap, (size_t)nSer * sizeof(Snap));
+    g_nSnap = 0; g_offload = 4; g_parMin = 1;
+    const bool ok = SnapTakePar(objItems, nObj, -1) == 0 && SnapTakePar(shItems, nSh, -1) == 0;
+    bool same = ok && g_nSnap == nSer && nSer > 0;
+    for (int i = 0; same && i < nSer; i++) { const Snap &x = g_snap[i], &y = ser[i]; same = x.addr == y.addr && x.old == y.old && x.want == y.want && x.id == y.id && x.holder == y.holder && x.isInt == y.isInt && x.off == y.off; }
+    Chk(same && g_parSnap == ps0 + 2 * (2 - ow), ow ? "offload: parallel snapshot equals serial (one-way wants)" : "offload: parallel snapshot equals serial");
+  }
+  const int mask = (1 << H_OBJ) | (1 << H_SHAPE);
+  int s1 = 0, s2 = 0, m2 = Verify(mask, &s2), m1 = VerifyPar(mask, &s1);
+  Chk(m1 == 0 && m2 == 0 && s1 == s2 && s1 == g_nSnap && g_parVerify == pv0 + 1, "offload: parallel verify equals serial (no mismatch)");
+  const DWORD addr = (DWORD)shItems[5].p + 0x10, keep = RD(addr); RD(addr) = keep ^ 1;
+  const int mis0 = g_mis; m1 = VerifyPar(mask, &s1); m2 = Verify(mask, &s2);
+  Chk(m1 == 1 && m2 == 1 && s1 == s2 && g_parRedo == pr0 + 1 && g_mis == mis0 + 2, "offload: a mismatch is counted serially again (same lines, same count)");
+  RD(addr) = keep;
+  free(ser); free(g_snap); g_snap = snap0; g_capSnap = cap0; ResetRun();
+  g_offload = sOff; g_parMin = sMin;
+
+  // inverse shift: x + d - d == x exactly when the add was exact (Exact, the precheck's rule); a 256 m step is not exact
+  // for every x in [0, 2048): the step grows the binade of a value under 256 or one that crosses 2048
+  const float u13 = 1.0f / 8192.0f, u17 = 1.0f / 131072.0f;   // one ulp in [1024, 2048) and in [64, 128)
+  const float a = 1062.0f + u13; volatile float ab = a + 256.0f; volatile float back = ab - 256.0f;
+  Chk(Exact(a, 256.0f) && Bits(back) == Bits(a), "inverse: odd ulp in [1024, 2048) + 256 under 2048 comes back bit-exact");
+  Chk(!Exact(1900.0f + u13, 256.0f), "inverse: an odd ulp that crosses 2048 is lost (not undone by the inverse shift)");
+  Chk(Exact(1900.0f + 2 * u13, 256.0f), "inverse: an even ulp that crosses 2048 comes back");
+  Chk(!Exact(100.0f + u17, 256.0f), "inverse: a value under 256 shifted by 256 loses its low bits");
+  int bad = 0; for (int i = 0; i < 4096; i++) { const float x = 1024.0f + (float)i * 0.1875f + u13 * (float)(i & 7); if (x + 256.0f < 2048.0f && !Exact(x, 256.0f)) bad++; }
+  Chk(bad == 0, "inverse: every sampled value of [1024, 1792) + 256 is exact");
+}
 static void SelfCheckP2(Item* objItems, int nObj, Item* shItems, int nSh, Item* lItems, int nLot, int nCam, DWORD R, DWORD* tab, DWORD* idx, DWORD wm, const Win& w, BYTE* ctl);
 static long g_fakeInits, g_fakeClears; static DWORD g_fakeW;
 static void FakeClosedInit(DWORD W) { g_fakeInits++; g_fakeW = W; }
@@ -1363,6 +1519,7 @@ static bool SelfCheck() {
     Chk(ob == 0x1234 && on == 37 && RD(A(W) + 0xC4) == 0x114C900 && RD(A(W) + 0xC8) == 1 && RD(A(W) + 0xCC) == 0
         && RD(A(W) + 0xD0) == 0x3F800000 && RD(A(W) + 0xD4) == 0x40000000 && RD(A(W) + 0xD8) == 0, "G-519: W+0xC0 swapped with EA's empty, policy as EA's reset");
     _aligned_free(W); _aligned_free(nodes); _aligned_free(blk); _aligned_free(cand); }
+  SelfCheckGate(A(svc), objItems, nObj, shItems, nSh, w);
   SelfCheckDrive(objItems, nObj, w);
   // mismatch report: one changed slot is found and named
   { ResetRun(); SnapTake(objItems, 3, H_OBJ);
@@ -1820,9 +1977,41 @@ static void RunSliceGuarded(double budget, const char* where) {
   if (g_verbose) Log("slice %d on %s: %.2f ms, now dir %d pass %s cursor %d", g_r.slices, where, ms, g_r.dir,
                      g_r.dir < g_r.nDirs ? kPass[PassAt(g_r.dir, g_r.step)].tag : "-", g_r.cursor);
 }
+// [Rebase] HoldMain (default 0): the main thread is held for the whole gate. The sim thread posts one hold job through
+// the same remote call; the main thread, inside it, signals g_holdIn and then runs only what the sim thread hands it
+// (g_holdKick: the next slice, the strip step, the rollback) until HoldRelease. No frame runs meanwhile, so the lists,
+// the snapshot, the writes and the verify see one still world (no interpolation between a write and its compare). The
+// sim thread never waits on the main thread outside that loop, and the loop waits on nothing but the kick [inferred,
+// docs/022 §8.8.18]. A hold the main thread does not take before a still frame of FirstSliceMs is a refusal (nothing
+// written); the main thread leaves the hold on its own after kHoldCeilingMs (counter, ERROR line).
+static int g_holdMain;
+static volatile LONG g_hold;     // 0 none, 1 asked (job posted), 2 held, 3 released, 4 left at the ceiling, 5 ran inline (refused)
+static DWORD g_holdTid;          // the thread that asked (the sim thread)
+static HANDLE g_holdKick, g_holdIn;
+static LONG g_holdRuns, g_holdCeil;
+static double g_holdT0;
+static const double kHoldCeilingMs = 60000.0;
+static void HoldLoop() {
+  g_holdT0 = g_now();
+  SetEvent(g_holdIn);
+  while (g_hold == 2) {
+    if (WaitForSingleObject(g_holdKick, 2) == WAIT_OBJECT_0 && InterlockedCompareExchange(&g_job, 2, 1) == 1) {
+      g_r.slicesMain++;
+      RunSliceGuarded((double)g_sliceMs, "main");
+      InterlockedExchange(&g_job, 0);
+      SetEvent(g_ev);
+    }
+    if (g_now() - g_holdT0 >= kHoldCeilingMs && InterlockedCompareExchange(&g_hold, 4, 2) == 2) {
+      g_holdCeil++; Log("ERROR hold: the main thread left the hold at the %.0f ms ceiling (dir %d cursor %d)", kHoldCeilingMs, g_r.dir, g_r.cursor);
+    }
+  }
+}
 static P __fastcall RcDtor(P self, P, DWORD) { return self; }  // static object: nothing to free
 static void __fastcall RcRun(RCall* self, P) {
   self->result = 1;
+  // EA's dispatch runs a call inline on the posting thread with no script thread (0x7D98E2 [verified]): never hold there
+  if (g_hold == 1 && GetCurrentThreadId() == g_holdTid) { InterlockedCompareExchange(&g_hold, 5, 1); return; }
+  if (InterlockedCompareExchange(&g_hold, 2, 1) == 1) { HoldLoop(); return; }   // HoldMain: this job is the hold
   // one slice per frame: a second job in the same frame gives its turn back
   if (g_sliceMs > 0 && g_frame() == g_lastFrame) { if (InterlockedCompareExchange(&g_job, 0, 1) == 1) { InterlockedIncrement(&g_sameFrame); SetEvent(g_ev); } return; }
   if (InterlockedCompareExchange(&g_job, 2, 1) != 1) return;  // stale, or the sim thread took over
@@ -1875,7 +2064,9 @@ static int Drive() {
   double t0 = g_now(), tFrame = t0; LONG fr = g_frame(); int moves = 0;
   while (!RunOver()) {
     InterlockedExchange(&g_job, 1); ResetEvent(g_ev);
-    if (!g_post()) Log("ERROR remote call post failed (dir %d pass %s): waiting for the stall rule", r.dir, PassTag());
+    bool held = g_hold == 2;   // HoldMain: the held main thread takes the slice from the kick (no frame between slices)
+    if (held) SetEvent(g_holdKick);
+    else if (!g_post()) Log("ERROR remote call post failed (dir %d pass %s): waiting for the stall rule", r.dir, PassTag());
     bool sim = false;
     for (;;) {
       bool sig = WaitForSingleObject(g_ev, 2) == WAIT_OBJECT_0;
@@ -1884,7 +2075,8 @@ static int Drive() {
       bool gaveBack = sig && InterlockedExchange(&g_sameFrame, 0);
       if (sig && !gaveBack) break;                                   // a slice ran on the main thread
       if (gaveBack) r.reposts++;
-      bool frozen = now - tFrame >= StillMs(r), late = now - t0 >= kCeilingMs;
+      if (held && g_hold != 2) { held = false; tFrame = now; if (!g_post()) Log("ERROR remote call post failed after the hold ended"); }   // left at its ceiling: post as usual
+      bool frozen = !held && now - tFrame >= StillMs(r), late = now - t0 >= kCeilingMs;   // a held main thread's frame stands still by design
       if (!frozen && !late) { if (gaveBack) { Sleep(1); break; } continue; }  // given back: post again (the stall clock keeps running)
       // claim the slice: posted and not started (1), or given back (0); a slice running on the main thread (2) is waited for
       if (InterlockedCompareExchange(&g_job, 3, 1) != 1 && InterlockedCompareExchange(&g_job, 3, 0) != 0) continue;
@@ -1915,6 +2107,28 @@ static int Drive() {
   }
   return 0;
 }
+// HoldMain: 1 = the main thread is held; 0 = it did not take the hold job while its frame stood still for StillMs (or the
+// 30 s ceiling): the job is taken back, nothing written; -1 = the dispatch ran the job inline on this thread (no script
+// thread: no main thread to hold). *waitMs: how long the take waited.
+static int HoldTake(double* waitMs) {
+  *waitMs = 0;
+  if (!g_holdKick) g_holdKick = CreateEventW(NULL, FALSE, FALSE, NULL);
+  if (!g_holdIn) g_holdIn = CreateEventW(NULL, FALSE, FALSE, NULL);
+  if (!g_holdKick || !g_holdIn) return 0;
+  ResetEvent(g_holdIn); ResetEvent(g_holdKick);
+  g_holdTid = GetCurrentThreadId();
+  InterlockedExchange(&g_hold, 1);
+  const double t0 = g_now(); double tFrame = t0; LONG fr = g_frame();
+  if (!g_post()) Log("ERROR remote call post failed (hold): waiting for the stall rule");
+  for (;;) {
+    if (InterlockedCompareExchange(&g_hold, 0, 5) == 5) return -1;
+    if (WaitForSingleObject(g_holdIn, 2) == WAIT_OBJECT_0) { *waitMs = g_now() - t0; g_holdRuns++; return 1; }
+    const double now = g_now(); const LONG f = g_frame();
+    if (f != fr) { fr = f; tFrame = now; }
+    if ((now - tFrame >= StillMs(g_r) || now - t0 >= kCeilingMs) && InterlockedCompareExchange(&g_hold, 0, 1) == 1) { *waitMs = now - t0; return 0; }
+  }
+}
+static void HoldRelease() { if (InterlockedCompareExchange(&g_hold, 3, 2) != 2) InterlockedCompareExchange(&g_hold, 0, 1); }
 
 // ---- the gate ----
 
@@ -2017,16 +2231,17 @@ static int R9SplitShapes(RunState& r, const Win& win, float dx, float dz) {
   return moved;
 }
 
+// Gate cost of one run (the 'cost:' line RunImpl writes after every run, refusals included): wall from the gate in, the
+// phases in ms (0 when the run stopped before them). proofs = after the snapshot until the first slice is posted.
+struct Cost { double t0, holdWaitMs, enumMs, snapMs, tProofs, proofsMs, writeMs, verifyMs, rbMs; int walks, held; LONG f0; };
+static Cost g_cost;
 // 1 pass, 0 fail, < 0 refused (nothing written), -99 fault (world may be damaged)
-// kListChanged: a list changed between its count and its fill read (the main thread runs on: a model EA creates, attaches
-// or frees late, e.g. right after a loader A page-in, P1 smoke on SV 12-04 'models 11168/11169'); RunImpl reads again
-static const int kListChanged = -14;
-static LONG g_listRetries;
 // oneWay: 0 identity or round trip, 1 slide, 2 slide dry run (stops after the precheck)
 static int Session(int dx, int dz, int oneWay) {
   RunState& r = g_r; memset(&r, 0, sizeof r); r.lastAtomic = -1; g_mis = 0; g_nSnap = 0; r.oneWay = oneWay;
   const char* why = NULL;
   double t0 = g_now(); LONG f0 = Frame();
+  memset(&g_cost, 0, sizeof g_cost); g_cost.t0 = t0; g_cost.f0 = f0;
   DWORD wm = RD(kWorldMgrPP), rw = RD(kRoutingWorldPP), svc = RD(kObjSvcPP), pw = RD(kPhysWorldPP), cs = RD(kCamSvcPP), bit = RD(kTransformBitP);
   DWORD realm = pw ? RD(pw + 8) : 0, tree = realm ? RD(realm + 4) : 0;
   if (!wm) why = "no-world";
@@ -2047,23 +2262,52 @@ static int Session(int dx, int dz, int oneWay) {
   r.G = g_gridKeys && g_gridShape ? rw + 0x8C : 0;   // water and footprint grid G (s3 docs/100 §2)
   Log("gate in: mode %s step (%d, %d) window x [%g, %g) z [%g, %g), frame %ld, SliceMs %d", oneWay == 2 ? "slide-check" : oneWay ? "slide" : r.nDirs == 2 ? "roundtrip" : "identity", dx, dz,
       win.x0, win.x1, win.z0, win.z1, f0, g_sliceMs);
-  // lists
+  // HoldMain: the main thread held before the lists are read, released at the run end (RunImpl)
+  if (g_holdMain) {
+    const int hk = HoldTake(&g_cost.holdWaitMs);
+    if (hk <= 0) { Log("RESULT REFUSED %s: the main thread did not take the hold in %.0f ms (frame %ld); nothing written", hk < 0 ? "hold-inline" : "main-not-running", g_cost.holdWaitMs, Frame()); return -6; }
+    g_cost.held = 1;
+    Log("hold: main thread held at its remote-call job after %.2f ms (frame %ld)", g_cost.holdWaitMs, Frame());
+  }
+  // lists: one walk each (Walk), never counted by one walk and filled by another
   int nonRoot = 0, other = 0, attached = 0, otherBodies = 0;
   DWORD som = RD(kSomPP), lm = RD(kLocoPP), rn = RD(wm + 0x5C);
   r.rn = rn;
-  int nO = EnumObjects(svc, bit, NULL, 0, &nonRoot), nP = EnumShapes(realm, NULL, 0), nL = EnumLots(wm, kLotVt, NULL, 0, &other), nC = EnumCams(cs, kCamVt, NULL, 0);
-  int nV = EnumModels(som, NULL, 0, &attached), nTr = EnumTracks(lm, NULL, 0), nRd = EnumRoads(rn, NULL, 0), nPd = EnumPonds(wm, NULL, 0), nM = EnumBodies(lm, NULL, 0, &otherBodies);
   // R-7: terrain cells join T only with every key site on; the owner comes from the key builds (0 = none seen yet)
   DWORD cellOwner = g_r7On ? g_r7Owner : 0;
-  int nCe = 0;
+  enum { W_O, W_P, W_L, W_C, W_V, W_TR, W_RD, W_PD, W_CE, W_M, W_N };
+  static int s_hint[W_N];   // the last run's counts: the first walk fits
+  Item* wb[W_N] = {}; int wc[W_N], wn[W_N] = {};
+  for (int k = 0; k < W_N; k++) wc[k] = s_hint[k] > 0 ? s_hint[k] : k == W_O || k == W_V ? 16384 : 256;
+  { const DWORD sb = RD(realm + 8), se = RD(realm + 0xC); if (sb && se > sb && (se - sb) / 4 < (DWORD)kWalkMax) wc[W_P] = (int)((se - sb) / 4); }   // the shape vector: an upper bound
+  const double tE = g_now(); g_walks = 0;
+  wn[W_O] = Walk([&](Item* o, int c) { return EnumObjects(svc, bit, o, c, &nonRoot); }, &wb[W_O], &wc[W_O], kWalkMax);
+  wn[W_P] = Walk([&](Item* o, int c) { return EnumShapes(realm, o, c); }, &wb[W_P], &wc[W_P], kWalkMax);
+  wn[W_L] = Walk([&](Item* o, int c) { return EnumLots(wm, kLotVt, o, c, &other); }, &wb[W_L], &wc[W_L], kAtlasMaxLots);
+  wn[W_C] = Walk([&](Item* o, int c) { return EnumCams(cs, kCamVt, o, c); }, &wb[W_C], &wc[W_C], 64);
+  wn[W_V] = Walk([&](Item* o, int c) { return EnumModels(som, o, c, &attached); }, &wb[W_V], &wc[W_V], kWalkMax);
+  wn[W_TR] = Walk([&](Item* o, int c) { return EnumTracks(lm, o, c); }, &wb[W_TR], &wc[W_TR], kWalkMax);
+  wn[W_RD] = Walk([&](Item* o, int c) { return EnumRoads(rn, o, c); }, &wb[W_RD], &wc[W_RD], kWalkMax);
+  wn[W_PD] = Walk([&](Item* o, int c) { return EnumPonds(wm, o, c); }, &wb[W_PD], &wc[W_PD], kWalkMax);
+  wn[W_M] = Walk([&](Item* o, int c) { return EnumBodies(lm, o, c, &otherBodies); }, &wb[W_M], &wc[W_M], kWalkMax);
   if (g_r7On) {
-    nCe = EnumCells(cellOwner, NULL, 0);
-    if (nCe < 0 || !cellOwner) { g_r7Refused++; Log("R-7: terrain cells not shifted this run (%s, owner 0x%08lX)", cellOwner ? R7CellWhy(nCe) : "r7-no-owner", cellOwner); nCe = 0; cellOwner = 0; }
+    wn[W_CE] = cellOwner ? Walk([&](Item* o, int c) { return EnumCells(cellOwner, o, c); }, &wb[W_CE], &wc[W_CE], kWalkMax) : 0;
+    if (wn[W_CE] < 0 || !cellOwner) { g_r7Refused++; Log("R-7: terrain cells not shifted this run (%s, owner 0x%08lX)", cellOwner ? R7CellWhy(wn[W_CE]) : "r7-no-owner", cellOwner); wn[W_CE] = 0; cellOwner = 0; }
   }
+  g_cost.enumMs = g_now() - tE; g_cost.walks = g_walks;
+  for (int k = 0; k < W_N; k++) if (wn[k] >= 0) s_hint[k] = wn[k] + wn[k] / 8 + 64;
+  const int nO = wn[W_O], nP = wn[W_P], nL = wn[W_L], nC = wn[W_C], nV = wn[W_V], nTr = wn[W_TR], nRd = wn[W_RD], nPd = wn[W_PD], nM = wn[W_M], nCe = wn[W_CE];
   if (nO < 0 || nP < 0 || nL < 0 || nC < 0 || nV < 0 || nTr < 0 || nRd < 0 || nPd < 0 || nM < 0) {
+    for (int k = 0; k < W_N; k++) free(wb[k]);
     Log("RESULT REFUSED list-shape objects %d shapes %d lots %d camera %d models %d tracks %d roads %d ponds %d bodies %d", nO, nP, nL, nC, nV, nTr, nRd, nPd, nM); return -1; }
-  g_items[0] = (Item*)calloc(nO + 1, sizeof(Item)); g_items[1] = (Item*)calloc(nP + 1, sizeof(Item)); g_items[2] = (Item*)calloc(nL + nC + 1, sizeof(Item));
-  g_items[3] = (Item*)calloc(nV + 1, sizeof(Item)); g_items[4] = (Item*)calloc(nTr + nRd + nPd + nCe + 1, sizeof(Item)); g_items[5] = (Item*)calloc(nM + 1, sizeof(Item));
+  // the walks' buffers become the run's lists; L = lots + camera, T = tracks + roads + ponds + cells, in that order
+  auto cat = [&](int a, int b) { int t = 0; for (int k = a; k <= b; k++) t += wn[k];
+    Item* o = (Item*)malloc(((size_t)t + 1) * sizeof(Item)); if (o) for (int k = a, at = 0; k <= b; k++) { if (wn[k]) memcpy(o + at, wb[k], (size_t)wn[k] * sizeof(Item)); at += wn[k]; }
+    return o; };
+  g_items[0] = wb[W_O]; g_items[1] = wb[W_P]; g_items[3] = wb[W_V]; g_items[5] = wb[W_M]; wb[W_O] = wb[W_P] = wb[W_V] = wb[W_M] = NULL;
+  g_items[2] = cat(W_L, W_C); g_items[4] = cat(W_TR, W_CE);
+  for (int k = 0; k < W_N; k++) free(wb[k]);
+  const int l = nL, c = nC, tr = nTr, rds = nRd, pd = nPd;
   // slots per holder at most: object, shape, camera, model 2; track 3; lot 16; road 8; pond 10 (nodes 4); body 6
   g_capSnap = 2 * (nO + nP + nC + nV) + 8 * nCe + 3 * nTr + 16 * nL + 8 * nRd + 10 * nPd + 6 * nM + 16; g_snap = (Snap*)calloc(g_capSnap, sizeof(Snap));
   r.rt.R = R; r.rt.lock = rw + 0x918; r.rt.w = w; r.rt.h = h; r.rt.W = RD(rw + 0x960);
@@ -2074,19 +2318,12 @@ static int Session(int dx, int dz, int oneWay) {
   r.rt.nCnt = oneWay ? (dx ? (abs(dx) / 32) * h : 0) + (dz ? (abs(dz) / 32) * w : 0) : 0;
   r.rt.cnt = r.rt.nCnt ? (WORD*)malloc((size_t)r.rt.nCnt * 2) : NULL;
   if (!g_items[0] || !g_items[1] || !g_items[2] || !g_items[3] || !g_items[4] || !g_items[5] || !g_snap || !r.rt.tmp || !r.rt.tabCopy || (r.rt.idxN && !r.rt.idxCopy) || (r.rt.nCnt && !r.rt.cnt)) { Log("RESULT REFUSED out-of-memory"); return -1; }
-  r.n[PS_O] = EnumObjects(svc, bit, g_items[0], nO, &nonRoot); r.items[PS_O] = g_items[0];
-  r.n[PS_P] = EnumShapes(realm, g_items[1], nP); r.items[PS_P] = g_items[1];
-  int l = EnumLots(wm, kLotVt, g_items[2], nL, &other), c = EnumCams(cs, kCamVt, g_items[2] + nL, nC);
-  r.n[PS_L] = l + c; r.items[PS_L] = g_items[2];
-  r.n[PS_V] = EnumModels(som, g_items[3], nV, &attached); r.items[PS_V] = g_items[3];
-  int tr = EnumTracks(lm, g_items[4], nTr), rds = EnumRoads(rn, g_items[4] + nTr, nRd), pd = EnumPonds(wm, g_items[4] + nTr + nRd, nPd);
-  int ce = nCe ? EnumCells(cellOwner, g_items[4] + nTr + nRd + nPd, nCe) : 0;
-  r.n[PS_T] = tr + rds + pd + (ce > 0 ? ce : 0); r.items[PS_T] = g_items[4];
-  r.n[PS_M] = EnumBodies(lm, g_items[5], nM, &otherBodies); r.items[PS_M] = g_items[5];
-  if (ce != nCe) { Log("RESULT REFUSED list-changed terrain cells %d/%d (R-7)", ce, nCe); return kListChanged; }
-  if (r.n[PS_O] != nO || r.n[PS_P] != nP || l != nL || c != nC || r.n[PS_V] != nV || tr != nTr || rds != nRd || pd != nPd || r.n[PS_M] != nM) {
-    Log("RESULT REFUSED list-changed objects %d/%d shapes %d/%d lots %d/%d camera %d/%d models %d/%d tracks %d/%d roads %d/%d ponds %d/%d bodies %d/%d", r.n[PS_O], nO, r.n[PS_P], nP, l, nL, c, nC,
-        r.n[PS_V], nV, tr, nTr, rds, nRd, pd, nPd, r.n[PS_M], nM); return kListChanged; }
+  r.n[PS_O] = nO; r.items[PS_O] = g_items[0];
+  r.n[PS_P] = nP; r.items[PS_P] = g_items[1];
+  r.n[PS_L] = nL + nC; r.items[PS_L] = g_items[2];
+  r.n[PS_V] = nV; r.items[PS_V] = g_items[3];
+  r.n[PS_T] = nTr + nRd + nPd + nCe; r.items[PS_T] = g_items[4];
+  r.n[PS_M] = nM; r.items[PS_M] = g_items[5];
   // R-7: every listed cell gets its side-table entry (source = its x / z now) before anything is written
   if (nCe) {
     int added = 0;
@@ -2095,11 +2332,13 @@ static int Session(int dx, int dz, int oneWay) {
   }
   // R-8: the terrain tables join this run (whole-cell step, every shape as read), or the run is refused before any write
   if (TtGate(nCe ? cellOwner : 0, wm, r.G, dx, dz, win, r.items[PS_P], r.n[PS_P], r.items[PS_V], r.n[PS_V]) < 0) return -1;
+  const double tS = g_now();
   memcpy(r.rt.tabCopy, (const void*)(DWORD_PTR)RD(R + 8), (size_t)w * h * 4);
   if (r.rt.idxN) memcpy(r.rt.idxCopy, (const void*)(DWORD_PTR)ib, (size_t)r.rt.idxN * 4);
   int full = 0;
   static const int kSnapOrder[6] = { PS_O, PS_P, PS_V, PS_T, PS_M, PS_L };
-  for (int i = 0; i < 6; i++) full |= SnapTake(r.items[kSnapOrder[i]], r.n[kSnapOrder[i]], -1) < 0;
+  for (int i = 0; i < 6; i++) full |= SnapTakePar(r.items[kSnapOrder[i]], r.n[kSnapOrder[i]], -1) < 0;
+  g_cost.snapMs = g_now() - tS; g_cost.tProofs = g_now();
   if (full) { Log("RESULT REFUSED snapshot-full (%d slots)", g_capSnap); return -1; }
   int ponds = 0, bridges = 0;
   for (int i = 0; i < r.n[PS_T]; i++) { ponds += r.items[PS_T][i].holder == H_POND; bridges += r.items[PS_T][i].holder == H_BRIDGE; }
@@ -2130,7 +2369,7 @@ static int Session(int dx, int dz, int oneWay) {
       // G-621: the leaving column's cells and shapes are R-9's (teardown, then the build): proof again without them
       const int own = R9SplitShapes(r, win, (float)dx, (float)dz);
       g_nSnap = 0; int full2 = 0;
-      for (int i = 0; i < 6; i++) full2 |= SnapTake(r.items[kSnapOrder[i]], r.n[kSnapOrder[i]], -1) < 0;
+      for (int i = 0; i < 6; i++) full2 |= SnapTakePar(r.items[kSnapOrder[i]], r.n[kSnapOrder[i]], -1) < 0;
       if (full2) { Log("RESULT REFUSED snapshot-full (%d slots)", g_capSnap); return -1; }
       memset(&pr, 0, sizeof pr); g_preR9Own = 1;
       for (int p = 0; p < PS_N; p++) if (r.items[p]) Precheck(r.items[p], r.n[p], win, (float)dx, (float)dz, -1, &pr);
@@ -2182,13 +2421,17 @@ static int Session(int dx, int dz, int oneWay) {
   InterlockedExchange(&g_job, 0); g_lastFrame = -1; g_sameFrame = 0; g_sliceWorst = 0; g_sliceWorstPass = -1;
   r.camSkip = 0;
   UhFrameBlock();   // UH-4: no render frame interpolates the old frame ring while the slide runs
+  const double tW = g_now(); g_cost.proofsMs = tW - g_cost.tProofs;
   int d = Drive();
+  g_cost.writeMs = g_now() - tW;
   if (d == 1) UhFrameEnd(0);
   if (d == 1) { Log("RESULT REFUSED main-not-running: frame %ld frozen for %d ms before the first slice (%d frame moves before it); nothing written", Frame(), StillMs(r), g_refuseMoves); return -6; }
   // verify; the camera (main-thread state) was compared inside the L slice (AfterL)
   bool ran = r.done && !r.fault && !r.abortWhy && d == 0;
   const int kAllButCam = ((1 << H_N) - 1) & ~(1 << H_CAM);
-  int slots = 0, mis = ran ? Verify(kAllButCam | 0x100, &slots) : 0;
+  const double tV = g_now();
+  int slots = 0, mis = ran ? VerifyPar(kAllButCam | 0x100, &slots) : 0;
+  g_cost.verifyMs = g_now() - tV;
   mis += UhVerify(oneWay, ran, &slots);
   mis += r.camMis; slots += r.camSlots;
   if (ran && !oneWay && r.nDirs == 2) {
@@ -2237,10 +2480,12 @@ static int Session(int dx, int dz, int oneWay) {
   const char* fwhy = r.fault ? "fault" : r.abortWhy ? r.abortWhy : d == 2 ? "ceiling" : r.workerWoke ? "route-worker-woke" : "mismatch";
   Log("rollback: %s at dir %d pass %s cursor %d", fwhy, r.dir, PassTag(), r.cursor);
   int mis0 = g_mis; r.rollingBack = 1;
+  const double tR = g_now();
   int rd = Drive();
   bool rbOk = rd == 0 && r.rbOk && !r.rbFault;
   for (int i = 0; i < g_nSnap; i++) g_snap[i].want = g_snap[i].old;   // after a rollback every slot is its gate value
-  int rs = 0, left = rbOk ? Verify(kAllButCam | 0x100, &rs) : -1;
+  int rs = 0, left = rbOk ? VerifyPar(kAllButCam | 0x100, &rs) : -1;
+  g_cost.rbMs = g_now() - tR;
   if (g_mis - mis0 > 20) Log("MISMATCH and %d more", g_mis - mis0 - 20);
   Log("rollback %s: slots %d, mismatches after %d", rbOk ? "done" : rd == 2 ? "stopped at the ceiling" : r.rbFault ? "faulted" : "incomplete (lock)", rs, left);
   if (!rbOk || left) SetDamaged("rollback did not restore every value");
@@ -2252,6 +2497,17 @@ static int Session(int dx, int dz, int oneWay) {
   return 0;
 }
 
+// one line per run, always (Verbose=0): what the gate cost, by phase
+static void CostLine(int res) {
+  const RunState& r = g_r; double passes = 0;
+  for (int d = 0; d < 2; d++) for (int p = 0; p < PS_N; p++) passes += r.st[d][p].ms;
+  Log("cost: result %d, wall %.2f ms, frames %ld, slices %d (main %d, sim %d), hold %s (wait %.2f ms), enumerate %.2f ms (%d walks), snapshot %.2f ms (%d slots), "
+      "proofs %.2f ms, write %.2f ms (passes %.2f ms), verify %.2f ms, rollback %.2f ms, offload %d (snapshot %ld, verify %ld, redone %ld); "
+      "objects %d shapes %d models %d lots+camera %d T %d bodies %d",
+      res, g_now() - g_cost.t0, Frame() - g_cost.f0, r.slices, r.slicesMain, r.simSlices, g_cost.held ? "held" : g_holdMain ? "not taken" : "off", g_cost.holdWaitMs,
+      g_cost.enumMs, g_cost.walks, g_cost.snapMs, g_nSnap, g_cost.proofsMs, g_cost.writeMs, passes, g_cost.verifyMs, g_cost.rbMs, Parts() < 2 ? 0 : Parts(),
+      g_parSnap, g_parVerify, g_parRedo, r.n[PS_O], r.n[PS_P], r.n[PS_V], r.n[PS_L], r.n[PS_T], r.n[PS_M]);
+}
 static int RunImpl(int dx, int dz, int oneWay) {
   if (!g_enabled || !g_shapeOk) { Log("RESULT REFUSED off"); return -1; }
   if (g_damaged) { Log("RESULT REFUSED damaged (an earlier fault or a failed rollback)"); return -1; }
@@ -2267,17 +2523,12 @@ static int RunImpl(int dx, int dz, int oneWay) {
   int r = -99;
   __try {
     T1(aPauseSet, kClock, 8);
-    for (int a = 0; ; a++) {
-      __try { r = Session(dx, dz, oneWay); }
-      __except (Fault("gate", GetExceptionInformation())) { r = -99; Log("RESULT FAIL fault in the gate (damaged; do not save)"); }
-      if (r != kListChanged || a == 2) break;
-      // nothing written yet: free the lists, let the main thread finish its frame (100 ms at most), read them again
-      FreeRun(); g_listRetries++;
-      for (LONG f = Frame(), t = 0; Frame() == f && t < 100; t++) Sleep(1);
-      Log("lists changed while read: read again (%d of 2, %ld in the session)", a + 1, g_listRetries);
-    }
-    if (r == kListChanged) r = -1;   // the script half sees the same refusal code as before
+    __try { r = Session(dx, dz, oneWay); }
+    __except (Fault("gate", GetExceptionInformation())) { r = -99; Log("RESULT FAIL fault in the gate (damaged; do not save)"); }
+    HoldRelease();
+    CostLine(r);
   } __finally {  // any exception type: unpause, free, not busy
+    HoldRelease();
     T1(aPauseClear, kClock, 8);
     FreeRun();
     R9Free();
@@ -2301,6 +2552,7 @@ static HANDLE g_fakeMainEv, g_fakeStartedEv;
 static volatile LONG g_fakeMainOn, g_fakeMainQuit, g_fakeRuns, g_fakeFrame, g_fakeStartDelayMs, g_fakeBusy, g_fakeLatePending, g_fakeLateMs;
 static LONG FakeFrame() { return InterlockedCompareExchange(&g_fakeFrame, 0, 0); }
 static int FakePost() { SetEvent(g_fakeMainEv); return 1; }
+static int FakePostInline() { RcRun(&g_rc, NULL); return 1; }   // EA's dispatch with no script thread: the job runs on the poster
 static DWORD WINAPI FakeMain(LPVOID) {
   if (g_fakeStartDelayMs) Sleep(g_fakeStartDelayMs);  // self-check of the start wait: a thread that starts late
   SetEvent(g_fakeStartedEv);
@@ -2326,7 +2578,10 @@ static void SelfCheckDrive(const Item* objItems, int nObj, const Win& w) {
   HANDLE t = CreateThread(NULL, 0, FakeMain, NULL, 0, NULL);
   const bool started = t && WaitForSingleObject(g_fakeStartedEv, 10000) == WAIT_OBJECT_0;
   Chk(started, "driver: the fake main thread starts within 10 s");
-  for (int k = 0; k < 5 && started; k++) {
+  // k 5: HoldMain: the fake main thread takes the hold, runs every slice from the kick, no frame between; k 6: no main
+  // thread: the hold is refused after FirstSliceMs and the job taken back; k 7: a dispatch that runs the job inline on
+  // the asking thread (EA's single-thread mode): refused at once, never held
+  for (int k = 0; k < 8 && started; k++) {
     // k 0: the main thread runs jobs; once a slice wrote the frame never moves (give-backs); k 1: it runs nothing before
     // the first write; k 2: no main thread, a write already done and pass V next: the fallback must not run V on the sim thread;
     // k 3: a live main thread whose first slice starts 150 ms late (3 x FallbackMs, under FirstSliceMs) with the frame still
@@ -2341,9 +2596,23 @@ static void SelfCheckDrive(const Item* objItems, int nObj, const Win& w) {
     r.items[PS_O] = (Item*)objItems; r.n[PS_O] = nObj;
     if (k == 2) { r.items[PS_V] = (Item*)objItems; r.n[PS_V] = 1; r.step = PS_V; r.wrote = 1; }
     SnapTake(objItems, nObj, -1);
-    InterlockedExchange(&g_job, 0); g_lastFrame = -1; g_sameFrame = 0; g_fakeRuns = 0; InterlockedExchange(&g_fakeMainOn, k == 0 || k >= 3);
-    double t0 = QpcNow(); int d = Drive(); double ms = QpcNow() - t0;
-    if (k == 0) {
+    InterlockedExchange(&g_job, 0); g_lastFrame = -1; g_sameFrame = 0; g_fakeRuns = 0; InterlockedExchange(&g_fakeMainOn, k == 0 || (k >= 3 && k != 6));
+    int hold = 2; double hw = 0; LONG fh = 0;
+    if (k == 7) g_post = FakePostInline;
+    if (k >= 5) { hold = HoldTake(&hw); fh = FakeFrame(); }
+    if (k == 7) g_post = FakePost;
+    double t0 = QpcNow(); int d = k >= 6 ? -1 : Drive(); double ms = QpcNow() - t0;
+    const LONG fEnd = FakeFrame();
+    if (k >= 5) HoldRelease();
+    if (k == 5) {
+      int vs = 0;
+      Chk(hold == 1 && d == 0 && r.done && r.simSlices == 0 && r.slicesMain >= 1 && r.reposts == 0 && fEnd == fh && ms < 5000, "hold: the held main thread runs every slice from the kick, no frame between, no fallback");
+      Chk(Verify(1 << H_OBJ, &vs) == 0 && vs > 0, "hold: round trip exact under the hold");
+    } else if (k == 6) {
+      Chk(hold == 0 && g_hold == 0 && hw >= 395 && r.slices == 0, "hold: no main thread: refused after FirstSliceMs, the job taken back, nothing run");
+    } else if (k == 7) {
+      Chk(hold == -1 && g_hold == 0 && r.slices == 0, "hold: a job run inline on the asking thread is refused, never held");
+    } else if (k == 0) {
       int vs = 0;
       Chk(d == 0 && r.done && r.simSlices > 0 && r.slicesMain >= 1 && g_fakeRuns > 1 && ms < 5000, "driver: frozen frame with give-backs falls back to the sim thread and ends");
       Chk(Verify(1 << H_OBJ, &vs) == 0 && vs > 0, "driver: round trip exact after the fallback");
@@ -2432,6 +2701,9 @@ static DWORD WINAPI Boot(LPVOID) {
   g_terrainSlide = (int)GetPrivateProfileIntW(L"Rebase", L"TerrainSlide", 0, ini) == 1;
   g_stripBuild = (int)GetPrivateProfileIntW(L"Rebase", L"StripBuild", 0, ini) == 1;
   g_lotCells = (int)GetPrivateProfileIntW(L"Rebase", L"LotCells", 0, ini) == 1;
+  g_holdMain = (int)GetPrivateProfileIntW(L"Rebase", L"HoldMain", 0, ini) == 1;
+  g_offload = (int)GetPrivateProfileIntW(L"Rebase", L"Offload", 0, ini);
+  if (g_offload < 0) g_offload = 0; if (g_offload > 8) g_offload = 8;
   GetPrivateProfileStringW(L"Rebase", L"StripPack", L"", g_r9Pack, MAX_PATH, ini);
   R9PackPath();   // a bare set name: the pack under the user's game folder (rebase-strip.inl)
   g_r9Proven = (int)GetPrivateProfileIntW(L"Rebase", L"StripProve", 0, ini) == 1;   // test only (the live comparison job)
@@ -2490,6 +2762,7 @@ static DWORD WINAPI Boot(LPVOID) {
   Log("shape: %d/%d, entries behind a ts3native detour:%s", ok, kShapeN + 1, g_detoured[0] ? g_detoured : " none");
   Log("on (Enable=1, SliceMs=%d, FallbackMs=%d, Verbose=%d), version %d, shape %d/%d, %d internal calls registered", g_sliceMs, g_fallbackMs, g_verbose,
       RB_VERSION, ok, kShapeN + 1, nIc);
+  Log("gate: HoldMain=%d Offload=%d, lists read in one walk each, one cost line per run", g_holdMain, g_offload);
   return 0;
 }
 
