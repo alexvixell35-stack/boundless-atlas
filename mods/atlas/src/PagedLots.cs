@@ -21,6 +21,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Text;
 using Sims3.Gameplay.Abstracts;
 using Sims3.Gameplay.Actors;
 using Sims3.Gameplay.ActorSystems;
@@ -369,7 +370,10 @@ namespace Atlas
                     IScriptProxy p = Simulator.GetProxy(new ObjectGuid(id));
                     if (p != null && p.Target != null) return p.Target;
                     // no proxy now (2026-12-03 SV smoke: a Sim, its phone, book, diploma, umbrella, car, stage kits): hand back the very
-                    // object the page held at page-out, as an unpaged lot would still hold it; counted, destroyed ones apart
+                    // object the page held at page-out, as an unpaged lot would still hold it; counted, destroyed ones apart.
+                    // Kept on purpose: Seed writes a token for every outside object, so tokens of objects the game destroyed in
+                    // the gap (drop destroys none: its count above) are read whether the lot refers to them or not; where it
+                    // does, vanilla holds that same destroyed instance too
                     object live = PagedLots.TokenObject(id);
                     if (live != null) { sByRef++; GameObject g = live as GameObject; if (g != null && g.HasBeenDestroyed) sByRefGone++; }
                     return live;
@@ -414,6 +418,22 @@ namespace Atlas
         static Dictionary<ulong, string> sTokenClass; // diag: object token id -> class at the last page-out
         static Dictionary<ulong, object> sTokenObject; // object token id -> the object itself at the last page-out (strong refs like sStatics)
         internal static object TokenObject(ulong id) { object o; return sTokenObject != null && sTokenObject.TryGetValue(id, out o) ? o : null; }
+
+        // outside objects of the last page-out that are destroyed now, and the classes of the first 6 of them. Drop counts them
+        // before and after its destroys (any rise is a destroy that reached past the lot); 'in' counts the gameplay gap.
+        internal static int OutsideGone(StringBuilder first)
+        {
+            int n = 0;
+            if (sTokenObject == null) return 0;
+            foreach (object o in sTokenObject.Values)
+            {
+                GameObject g = o as GameObject;
+                if (g == null || !g.HasBeenDestroyed) continue;
+                if (first != null && n < 6) first.Append(n == 0 ? "" : ", ").Append(g.GetType().Name);
+                n++;
+            }
+            return n;
+        }
 
         // diag for an unresolved object token: its class at page-out, whether it is one of the page's own ids, whether it has a proxy now
         internal static string TokenWhat(ulong id)
@@ -1064,7 +1084,7 @@ namespace Atlas
             why = ObjectsRefusal(lot, ids); // the exact id list about to be destroyed
             if (why != null) return "REFUSED " + why + " (lot untouched)";
             sStage = kDropped;
-            int destroyed = 0, gone = 0;
+            int destroyed = 0, gone = 0, outBefore = OutsideGone(null);
             foreach (ulong id in ids)
             {
                 IScriptProxy p = Simulator.GetProxy(new ObjectGuid(id));
@@ -1073,7 +1093,11 @@ namespace Atlas
                 try { o.Destroy(); destroyed++; } catch (Exception e) { Say("p1 drop: " + id.ToString("X16") + " Destroy threw " + e.GetType().Name); }
             }
             int left = Native.LotCount(sLot);
-            Say("p1 drop: destroyed " + destroyed + ", gone with a parent " + gone + ", left in the native lot vector " + left);
+            StringBuilder outFirst = new StringBuilder();
+            int outByDrop = OutsideGone(outFirst) - outBefore;
+            Say("p1 drop: destroyed " + destroyed + ", gone with a parent " + gone + ", left in the native lot vector " + left + ", outside objects destroyed by drop " + outByDrop + " (destroyed before drop " + outBefore + ")");
+            // an outside object may be a household one (unknown scope counts as household): never accepted
+            if (outByDrop > 0) { Damage("drop destroyed " + outByDrop + " outside objects (" + outFirst + ")"); return "FAIL drop destroyed outside objects " + outByDrop; }
             Native.Imposter(sLot, 1); // the destroys must not leave the lot marked for an imposter rebuild while it is empty
             Native.Mem("after drop");
             for (int i = 0; i < left && i < 20; i++) Say("p1 drop: left " + Native.LotObject(sLot, i).ToString("X16"));
@@ -1104,6 +1128,9 @@ namespace Atlas
             foreach (string line in sBefore)
                 if (Simulator.GetProxy(new ObjectGuid(ulong.Parse(line.Substring(0, 16), System.Globalization.NumberStyles.HexNumber))) != null) clash++;
             if (clash != 0) return "REFUSED " + clash + " page ids are live (left by drop or reissued); the lot stays dropped";
+            StringBuilder gapFirst = new StringBuilder();
+            int gap = OutsideGone(gapFirst);
+            Say("p1 in: outside objects destroyed since page-out " + gap + (gap == 0 ? "" : " (" + gapFirst + ")"));
             PageMarshaler.sRead = PageMarshaler.sUnresolved = PageMarshaler.sByRef = PageMarshaler.sByRefGone = 0; PageMarshaler.sFirstUnresolved = null; PageMarshaler.sMissing.Clear();
             int gc0 = GC.CollectionCount(0);
             sCritical = true;
@@ -1251,6 +1278,9 @@ namespace Atlas
             foreach (string line in sBefore)
                 if (Simulator.GetProxy(new ObjectGuid(ulong.Parse(line.Substring(0, 16), System.Globalization.NumberStyles.HexNumber))) != null) clash++;
             if (clash != 0) return "REFUSED " + clash + " page ids are live (left by drop or reissued); the lot stays dropped";
+            StringBuilder gapFirst = new StringBuilder();
+            int gap = OutsideGone(gapFirst);
+            Say("p1 in: outside objects destroyed since page-out " + gap + (gap == 0 ? "" : " (" + gapFirst + ")"));
             PageMarshaler.sRead = PageMarshaler.sUnresolved = PageMarshaler.sByRef = PageMarshaler.sByRefGone = 0; PageMarshaler.sFirstUnresolved = null; PageMarshaler.sMissing.Clear();
             int gc0 = GC.CollectionCount(0), steps = 0;
             ulong t0 = Native.Micros();
