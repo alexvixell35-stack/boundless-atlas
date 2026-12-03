@@ -464,7 +464,7 @@ static int BlockReason(char* why, size_t cap) {
 }
 static DWORD __cdecl SaveEntry(DWORD handle, DWORD travelSave, DWORD traveling) {
   if (!g_guardLive) return g_saveOrig(handle, travelSave, traveling);
-  bool travel = travelSave || traveling;
+  bool travel = (BYTE)travelSave || (BYTE)traveling;  // script bools: EA reads only the low byte (cmp byte ptr in 0xAB1030), the upper bytes of the slot are not cleared
   char why[160] = ""; int src = BlockReason(why, sizeof why);
   if (src >= 0 && !travel) {  // the SaveBracket gate (IcGate) allowed this save or is not in: a race or a missing script half
     InterlockedIncrement(&g_refused);
@@ -626,6 +626,8 @@ static bool SelfCheck() {
   Chk(SaveEntry(1, 0, 0) == kRefuseCode && g_fakeSaveCalls == 1, "block set: normal save refused with our code");
   Chk(IcRefused() == 3 && IcRefused() == -1, "refusal: the script half reads its source once");
   Chk(SaveEntry(1, 1, 0) == 0 && g_fakeSaveCalls == 2, "block set: travel save still runs");
+  Chk(SaveEntry(1, 0x7F00, 0xAB00) == kRefuseCode && g_fakeSaveCalls == 2, "block set: bool slots with upper-byte garbage are a normal save");
+  Chk(IcRefused() == 3, "refusal: garbage-slot refusal read once");
   Chk(IcGate(0) == kRefuseCode && IcGate(1) == kRefuseCode && IcBlockSource() == 3 && g_fakeSaveCalls == 2, "gate: a block refuses (travel: code for the log), EA not called");
   AtlasSaveBlock(3, NULL);
   Chk(IcGate(0) == 0 && IcGate(1) == 0 && IcBlockSource() == -1, "gate: no block allows");
