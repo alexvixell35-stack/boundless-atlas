@@ -83,7 +83,11 @@ namespace Atlas
 
         public static void Start()
         {
-            Halt();
+            // script side only: Drain(2) is the native world quit (strip pack removed, window shift and held roads reset), so
+            // running it here undid this load's R-9 pack registration and any window restore (pond rerun 3, 2026-12-04)
+            StopTask();
+            if (AtlasNative.Has(AtlasNative.kRebase)) { try { RebaseNative.Drain(0); } catch (Exception) { } } // park released
+            Rebase.ForgetTypes();
             if (!AtlasNative.Decided("rebase", AtlasNative.kRebase, Start)) return; // not known yet (docs/031 §16.2): retried
             if (!AtlasNative.Has(AtlasNative.kRebase)) return; // never call a missing internal call (AtlasNative.cs)
             try { if (RebaseNative.Version() <= 0) return; } catch (Exception) { return; }
@@ -96,9 +100,14 @@ namespace Atlas
             Rebase.Say("script half ready (rebase-4), native version " + RebaseNative.Version());
         }
 
-        public static void Halt()
+        static void StopTask()
         {
             if (sInstance != null) { sInstance.mRunning = false; sInstance = null; try { CommandSystem.UnregisterCommand("rebase"); } catch (Exception) { } }
+        }
+
+        public static void Halt()
+        {
+            StopTask();
             if (AtlasNative.Has(AtlasNative.kRebase)) { try { RebaseNative.Drain(2); } catch (Exception) { } } // world quit: park released, leak check line
             Rebase.ForgetTypes();
         }
