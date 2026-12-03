@@ -2015,7 +2015,7 @@ none, only before the first world load]:
 - H2 `0xC6D3E4` `E8 C7 1E B2 FF`: the call of world event 0x0A (`0x78F2B0`, cdecl), before the save-loaded event. It
   runs the vacated-range scan: every cell at its slot with R-7 source = slot - S, ponds and road keys in the box, held
   roads out of the lists. A failed scan marks the session damaged.
-- Game key at H1: EA's `GetCurrentGameGuid_Impl` `0x742D00` (cdecl, u64) [inferred that it already holds the loading
+- Game key at H1: EA's `GetCurrentGameGuid_Impl` `0x742B10` (cdecl, u64 from `[0xAAB380()+0x58]`; until 12-04 the code called `0x742D00`, which is `GetCurrentSaveGameInfo_Impl` and returns a script object, so H1 never found a map [verified, static]) [inferred that it already holds the loading
   save's guid at world init; `WrKeyCheck` compares it with the script half's key after the load and marks the session
   damaged when they differ].
 
@@ -2031,6 +2031,10 @@ field is `wr-sidecar-bad`.
 marks a slid save damaged, as before this build. The codes:
 - `wr-sidecar-bad`, `wr-shift-not-cells`: R-8 moves whole 256 m cells only.
 - `wr-old-save-routing`: routing world +0x981 is set, so R came from the world file.
+  - What +0x981 is [verified, capstone on the Steam 1.67 copy, 2026-12-04]: 1 = R equals the world file's (routing world ctor `0x82FBE9`; teardown `0x82D140` on message `0x38E3C6C`, sent by WorldManager_Shutdown `0xC6B80D` / `0xC6B82C`). 0 = R was changed (EA's rebuild `0x8349C0` clears it at `0x834AA7`) or came from the save. EA's save `0xAAC110` writes a "routing present" byte = (+0x981 == 0) at `0xAAC24C` and R only then; the load `0xAACF60` reads it and, when set, clears the flag at `0xAAD1F0` and reads R (`0x829410` at `0xAAD1F6`) before LoadWorld (`0xAAD266`); world init re-reads R from the world file only when the flag is set (`0xC626E8`).
+  - So the flag was 1 on every save of a world whose R was never rebuilt, slid or not: a one-way slide rotated R in memory but left +0x981 = 1, so EA's save dropped the window-frame R and the reload got the origin-frame R. Fix (2026-12-04): a committed one-way slide clears +0x981 (`RouteMarkChanged`, as EA's rebuild does), so a slid save carries R. The refusal stays: with the flag set at H1, R is in the origin frame and the restore does not rotate R. A `restoreplant` save (no real slide) still refuses, by design.
+  - Open [inferred]: LoadWorld `0xC6CF80` calls WorldManager_Shutdown at `0xC6CF92` when WM+0x41 is set, which would reset the flag after the save's R was read. The quit paths run Shutdown first (s3 I-60-13), so the flag should still be 0 at H1; a live reload confirms it.
+- s3 ts3native coexistence (2026-12-04): the site checks accept two known ts3native patches, and only from `ts3native.asi`: SwarmGuard's call retarget at `0x91BC0A` (UH-6 row; its stub calls `0x92E0C0` except for a corrupt effect) and RouteSnap's entry detour on World_FireEvent `0x78F2B0` (WindowRestore row; H2 calls the entry, so the event runs through RouteSnap). Atlas writes neither site, so the install order does not matter (`Ts3nPatched`, rebase.cpp).
 - `wr-needs-switches`, `wr-world-differs`, `wr-world-origin`, `wr-slot-map-differs`.
 - `wr-not-main`, `wr-busy`, `wr-cells`, `wr-roads-shape`.
 - `wr-bridges`: bridges derive from objects that load after H1.
@@ -2174,7 +2178,7 @@ Claims:
 - V-022-114 H1b `0xC6AFCD` calls the pond load `0xB63340` on edi (`mov ecx, edi` before it); on false the jump at `0xC6AFD4` skips the WM+0x100 store and `0xC6B032` frees edi through `0x4E5920` / `0x4E51B0`, which returns on null.
 - V-022-115 The pond vtable `0x106DDF0` holds AddRef `0x5044C0` and Release `0x692720` (refcount +4, at 0 the deleting dtor vt +8 `0xB606D0`); the ctor `0xB605E0` leaves the count at 0.
 - V-022-116 H2 `0xC6D3E4` calls `0x78F2B0` (cdecl, 4 args) with event 0x0A, after the G build `0xC6D33A`.
-- I-022-76 `GetCurrentGameGuid_Impl` `0x742D00` returns the loading save's guid at H1 (G-616).
+- I-022-76 `GetCurrentGameGuid_Impl` `0x742B10` returns the loading save's guid at H1 (G-616).
 - I-022-77 The routing world-lot tree has no root at H1 (G-617).
 - I-022-78 A road element taken out of its RN list at H1 and put back at world quit is read by nothing in between that needs it (connections, bridges, lot roads) (G-618).
 - V-022-117 Road element connections are live pointers: spline ends `+0x174 + 8i` (i < 2, `{elem, port}`, `0xB71820`), intersection ports `+0x90 + 8i` (i < 4, ctor `0xB73D70`), bridge `+0x38` (from the file id `+0x28`, `0xB72EA0`); stickers have none (`0xB9C560`). File links are 16-bit ids into a load-time table (`0xB80E40`, `0xB71C40`), renumbered from the active lists at each world-file save (`0xB88650`, `elem+8`).

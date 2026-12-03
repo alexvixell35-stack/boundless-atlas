@@ -54,7 +54,9 @@ static const R9Fn kR9Fn[] = {
   { 0x4AFDA0, 12, { 0x8B, 0x01, 0x8B, 0x40, 0x40, 0x8D, 0x54, 0x24, 0x04, 0x52, 0x8B, 0x54 }, "FindDatabase" },
   { 0xC84AE0, 10, { 0x8B, 0x06, 0x8B, 0x48, 0x5C, 0x3B, 0x48, 0x60, 0x74, 0x0D }, "frame update restream test" } };
 static const int kR9FnN = (int)(sizeof kR9Fn / sizeof kR9Fn[0]);
-static const DWORD kResManP = 0x11C78D8, kResManVt = 0x00FB2DA0;
+// The live manager is ResourceSystem's base subobject (ctor 0x736DB0 stores vtable 0xFFE250 at +8; 0x7389B2 sets the global
+// to it); 0xFB2DA0 is the plain ResMan vtable, live only inside the base ctor [verified, static, Steam 1.67]. Accept both.
+static const DWORD kResManP = 0x11C78D8, kResManVt = 0x00FB2DA0, kResManVtSys = 0x00FFE250;
 static const DWORD kTCell = 0x033B2B66, kTGeo = 0xAE39399F, kTGeo2 = 0xE1BC019F;
 // thiscall through __fastcall (rebase.cpp's T1 / T2 come later in the file)
 #define R9T1(f, s, a)    ((DWORD(__fastcall*)(P, P, DWORD))(DWORD_PTR)(f))((P)(DWORD_PTR)(s), 0, (DWORD)(a))
@@ -78,7 +80,7 @@ bool AtlasLotPaged(u64 id);       // rings.cpp: P1 dropped the lot and has not p
 bool AtlasLotBornEmpty(u64 id);   // pagedlots.cpp born.inl: born paged in this world, not paged in yet
 static int EaR9Shell(DWORD l) { const u64 id = RD(l + 0x48) | (u64)RD(l + 0x4C) << 32; return AtlasLotPaged(id) || AtlasLotBornEmpty(id); }
 struct R9Key { DWORD lo, hi, type, group; };
-static DWORD R9ResMan() { DWORD m = Readable(kResManP, 4) ? RD(kResManP) : 0; return m && Readable(m, 4) && RD(m) == kResManVt ? m : 0; }
+static DWORD R9ResMan() { DWORD m = Readable(kResManP, 4) ? RD(kResManP) : 0; return m && Readable(m, 4) && (RD(m) == kResManVt || RD(m) == kResManVtSys) ? m : 0; }
 static int EaR9Has(DWORD lo, DWORD hi, DWORD type) {
   DWORD m = R9ResMan(); if (!m) return 0;
   R9Key k = { lo, hi, type, 1 };

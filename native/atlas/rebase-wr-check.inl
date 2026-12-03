@@ -103,7 +103,8 @@ static void SelfCheckWr() {
                            for (int i = 0; i < n; i++) u &= !memcmp(pos0[i], (void*)(DWORD_PTR)RD(A32(a.vec) + 4 * i), 0x50); return u; };
   *(rw + 0x981) = 1;
   Chk(WrRestore(in) == -1 && !strcmp(g_wrWhy, "wr-old-save-routing") && untouched(), "wr refuse: an old save that takes routing from the world file, nothing written");
-  *(rw + 0x981) = 0;
+  RouteMarkChanged(A32(rw));   // what a committed one-way slide does: the save then carries R, so the load clears the flag
+  Chk(*(rw + 0x981) == 0, "wr: a one-way slide marks R changed (routing world +0x981 = 0), so EA saves the window-frame R");
   Chk(WrRestore(in) == -1 && !strcmp(g_wrWhy, "wr-road-out-of-box") && untouched() && RD(A32(rn) + 0x34) == A32(rlist) + 8, "wr refuse: a road leaving the box with InferredSlots=0, nothing written");
   g_inferred = 1;
   g_terrainSlide = 0; Chk(WrRestore(in) == -1 && !strcmp(g_wrWhy, "wr-r8") && untouched(), "wr refuse: R-8 off, nothing written"); g_terrainSlide = 1;
