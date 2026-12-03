@@ -2226,7 +2226,7 @@ static int Session(int dx, int dz, int oneWay) {
       RouteMarkChanged(rw);   // R is rotated: EA's next save must carry it
       Log("window: shift (%d, %d), epoch %ld, seam stash %d records (taken %ld, restored %ld, dropped %ld)", g_shift[0], g_shift[1], g_epoch, g_nSeam, g_seamTaken, g_seamRestored, g_seamDropped);
     }
-    UhFrameEnd(oneWay != 0);
+    UhFrameEnd(oneWay != 0 && g_uhFrame);   // FrameBlock=0: released at the run end, as before the hold
     Log("RESULT PASS %s step (%d, %d) slots %d", mode, dx, dz, slots); return 1;
   }
   // FAIL: every snapshot value back, as one more slice under the same rules

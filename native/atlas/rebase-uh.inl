@@ -53,6 +53,7 @@ static int g_uhRoute, g_uhLoose;   // UH-7, UH-8
 static long g_uhRoutes, g_uhRoutePts, g_uhLooseFps;
 static int g_uhFpN, g_uhFpComplete;   // UH-8 registry size; hooks in before the first world load
 static int g_uhTree, g_uhLot, g_uhFrame;                // switches (g_uhScene: rebase.cpp, EnumModels reads it)
+static int g_uhSitesAll;   // every UH site matched at boot: the gate may hold EA's consume switch with FrameBlock=0 too
 static long g_uhRuns, g_uhRefused, g_uhTrees, g_uhFps, g_uhPts, g_uhEntries, g_uhPortals, g_uhKeys, g_uhFog, g_uhFdBlocks, g_uhFdHeld, g_uhFdLeft, g_uhChanged;
 // EA calls behind pointers so the self-check runs them on fakes
 static DWORD (*g_fpLevels)(DWORD fp);                  // footprint vtable +0 (0x619EF0 = 1 for the polygon classes)
@@ -594,7 +595,9 @@ static int UhUndo() {
 
 static volatile LONG g_uhFdWatch;   // 1 while a watcher waits for three publishes
 static int UhFrameBlock() {
-  if (!g_uhFrame) return 0;
+  // FrameBlock=0 still holds it for the run (released at its end): a model EA interpolates after pass V would no
+  // longer hold the gate value and verify fails (P1 identity on SV, 12-04: a walking model moved 0.04 m in the gate)
+  if (!g_uhFrame && !g_uhSitesAll) return 0;
   DWORD fd = RD(kUhFrameDbPP); if (!fd) return 0;
   if (g_uh.fdSet && g_uh.fd == fd) { g_uhFdHeld++; return 1; }   // still held from the last slide: keep EA's old value
   g_uh.fdOld = (DWORD)InterlockedExchange((volatile LONG*)(DWORD_PTR)(fd + 0xF8), 1);
@@ -877,6 +880,7 @@ static void UhBoot(const wchar_t* ini, bool (*readable)(DWORD, SIZE_T)) {
   g_uhLoose = (int)GetPrivateProfileIntW(L"Rebase", L"LooseFootprints", 0, ini) == 1;
   int n = (int)(sizeof kUhShape / sizeof kUhShape[0]), ok = 0; const char* first = NULL;
   for (int i = 0; i < n; i++) { bool m = readable(kUhShape[i].a, kUhShape[i].n) && (!memcmp((const void*)(DWORD_PTR)kUhShape[i].a, kUhShape[i].b, kUhShape[i].n) || Ts3nPatched(kUhShape[i].a, kUhShape[i].b)); ok += m; if (!m && !first) first = kUhShape[i].what; }
+  g_uhSitesAll = ok == n;
   if (ok != n && (g_uhTree || g_uhLot || g_uhFrame || g_uhScene || g_uhFx || g_uhRoute || g_uhLoose)) { Log("UH off: site %d/%d, first mismatch: %s", ok, n, first); g_uhTree = g_uhLot = g_uhFrame = g_uhScene = g_uhFx = g_uhRoute = g_uhLoose = 0; }
   if (g_uhLoose) {   // UH-8 registry: all three hooks, before the first world load, or the part stays off
     static const BYTE kCtor[8] = { 0x53, 0x56, 0x57, 0x8B, 0xF1, 0xE8, 0x46, 0x8B }, kFree[8] = { 0x83, 0xEC, 0x08, 0x56, 0x8B, 0xF1, 0x83, 0x7E }, kDtor[8] = { 0x56, 0x57, 0x8B, 0xF9, 0x8D, 0x77, 0x24, 0x8B };
