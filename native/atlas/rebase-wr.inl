@@ -28,8 +28,8 @@
 // or any refusal, is a plain vanilla load (logged); WindowCheck then marks a slid save damaged, as before this build.
 //
 // Refusals before any write (`window restore: RESULT REFUSED <code>`): wr-sidecar-bad, wr-shift-not-cells (R-8 moves
-// whole 256 m cells only), wr-old-save-routing (routing world +0x981 set: R came from the world file, so the save was
-// never slid), wr-needs-switches, wr-world-differs, wr-world-origin, wr-slot-map-differs, wr-not-main, wr-busy,
+// whole 256 m cells only), wr-old-save-routing (routing world +0x981 set: R came from the world file in the origin frame;
+// a committed one-way slide clears the flag, so a slid save carries R and loads it with the flag 0), wr-needs-switches, wr-world-differs, wr-world-origin, wr-slot-map-differs, wr-not-main, wr-busy,
 // wr-cells, wr-roads-shape, wr-bridges, wr-road-out-of-box (InferredSlots=0), wr-road-outside-box, wr-r8, wr-binade,
 // wr-physics-root, wr-strip, wr-world-lot-tree, wr-memory.
 //
@@ -704,7 +704,7 @@ static void WrBoot(const wchar_t* ini) {
   g_wrRef = EaWrRef; g_wrUnref = EaWrUnref; g_wrSurface = EaWrSurface; g_wrGridDirty = EaWrGridDirty; g_wrGridBuild = EaWrGridBuild;
   if (!g_wrOn) { Log("window restore: WindowRestore=0 (a load of a slid save is marked damaged by WindowCheck)"); return; }
   int ok = 0; const char* first = NULL;
-  for (int i = 0; i < kWrSiteN; i++) { const bool m = Readable(kWrSite[i].a, kWrSite[i].n) && !memcmp((const void*)(DWORD_PTR)kWrSite[i].a, kWrSite[i].b, kWrSite[i].n); ok += m; if (!m && !first) first = kWrSite[i].what; }
+  for (int i = 0; i < kWrSiteN; i++) { const bool m = Readable(kWrSite[i].a, kWrSite[i].n) && (!memcmp((const void*)(DWORD_PTR)kWrSite[i].a, kWrSite[i].b, kWrSite[i].n) || Ts3nPatched(kWrSite[i].a, kWrSite[i].b)); ok += m; if (!m && !first) first = kWrSite[i].what; }
   const bool early = g_loadHookOn && g_loadResets == 0;
   const char* why = ok != kWrSiteN ? first : WrBootNeeds(early, (int)GetPrivateProfileIntW(L"Terrain", L"PaintPager", 0, ini));
   if (!why) {

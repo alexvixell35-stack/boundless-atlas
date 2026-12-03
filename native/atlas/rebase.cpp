@@ -608,6 +608,27 @@ struct RunState {
   int load;                 // window restore at load (rebase-wr.inl): world-file holders only; no effects, fog or camera hooks
 };
 static RunState g_r;
+// Routing world +0x981 = 1 means R equals the world file's (set by the ctor 0x82FBE9 and the teardown 0x82D140 on message
+// 0x38E3C6C): EA's save 0xAAC24C then leaves R out, and world init 0xC626E8 re-reads R from the world file at load. A
+// one-way slide rotates R, so it clears the flag as EA's own rebuild 0x8349C0 does at 0x834AA7: the save then carries the
+// window-frame R (load 0xAAD1F0 clears the flag and reads it before LoadWorld) [verified, capstone, 2026-12-04].
+static void RouteMarkChanged(DWORD rw) { if (rw) *(volatile BYTE*)(DWORD_PTR)(rw + 0x981) = 0; }
+// s3 ts3native's known patches of two checked sites: SwarmGuard's call retarget at 0x91BC0A and RouteSnap's entry detour
+// on World_FireEvent 0x78F2B0. Both stubs run EA's code (s3 docs/68), so the site keeps the meaning Atlas checks.
+// Only these two sites, only E8 where EA has E8 or an entry E9, and only into ts3native.asi.
+static bool Ts3nPatched(DWORD a, const BYTE* orig) {
+  if (a != 0x0091BC0A && a != 0x0078F2B0) return false;
+  const BYTE op = *(const BYTE*)(DWORD_PTR)a;
+  if (!(op == 0xE8 && orig[0] == 0xE8) && !(op == 0xE9 && a == 0x0078F2B0)) return false;
+  const DWORD t = a + 5 + *(const LONG*)(DWORD_PTR)(a + 1);
+  HMODULE m = NULL; wchar_t p[MAX_PATH];
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)(DWORD_PTR)t, &m) || !m) return false;
+  if (!GetModuleFileNameW(m, p, MAX_PATH)) return false;
+  const wchar_t* b = wcsrchr(p, L'\\');
+  const bool ok = !_wcsicmp(b ? b + 1 : p, L"ts3native.asi");
+  if (ok) Log("site 0x%08lX: s3 ts3native patch (%s to 0x%08lX) accepted", a, op == 0xE8 ? "call" : "entry jmp", t);
+  return ok;
+}
 static bool CamFixed(int holder, DWORD off) { return g_r.oneWay && holder == H_CAM && (off == 0x840 || off == 0x850); }
 
 static int PassAt(int dir, int step) { return dir == 0 ? step : PS_N - 1 - step; }
@@ -2202,6 +2223,7 @@ static int Session(int dx, int dz, int oneWay) {
   if (ran && !mis && drops == drops0 && !r.workerWoke) {
     if (oneWay) {
       SeamCommit(); g_shift[0] += dx; g_shift[1] += dz; g_epoch++; g_fp = FpOf(R, w * h); g_fpSet = 1;
+      RouteMarkChanged(rw);   // R is rotated: EA's next save must carry it
       Log("window: shift (%d, %d), epoch %ld, seam stash %d records (taken %ld, restored %ld, dropped %ld)", g_shift[0], g_shift[1], g_epoch, g_nSeam, g_seamTaken, g_seamRestored, g_seamDropped);
     }
     UhFrameEnd(oneWay != 0);
