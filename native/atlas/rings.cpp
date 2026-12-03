@@ -12,9 +12,9 @@
 //                         is turned off in atlas.ini during play (re-read every 200 ticks), and only when our values are
 //                         still there. Apex draws the frame on the bridge: we log what EA computes (read-back of
 //                         FogParams), not what Apex draws.
-// [Rings] ImposterPager=1 a veto at the entry of the imposter show path 0xAD9F80 (thiscall, imposter state =
-//                         LotRenderer+0x370, plain ret). LotRenderer_Update 0xAEB2E0 calls it every frame for a lot with
-//                         mask 0 and no detailed view. A lot whose 512 m square is D0 (more than D1Rings squares from
+// [Rings] ImposterPager=1 a hook on the shown test of LotRenderer_Update 0xAEB2E0 (call 0x7E94E0 at 0xAEB34F; imposter
+//                         state = LotRenderer+0x370), passed every frame by each lot with mask 0 and no detailed view; EA
+//                         calls its show path 0xAD9F80 only for a lot not shown yet. A lot whose 512 m square is D0 (more than D1Rings squares from
 //                         every viewer point) is not shown, and a shown one is freed with EA's own 0xAD9C00 (scene
 //                         remove + release of the three scene objects) and marked not shown (+0x14). When the lot
 //                         leaves D0 the veto lifts and EA's show path loads it again on the next frame. Never vetoed:
@@ -82,7 +82,7 @@
 #include <math.h>
 #include "pixelcore.h"
 
-#define RINGS_VERSION 6  // 2: the save guard decides in the managed SaveBracket gate; 0x742A50 is the backstop; 3: [Pixels] Table (docs/066 PX-1); 4: [Pixels] Rings (PX-2); 5: MapHold, MapClouds (PX-4); 6: Fill (PX-3)
+#define RINGS_VERSION 7  // 7: pager hook on the shown test 0xAEB34F (frees lots shown before D0), save guard travel = isTravelSave only; 2: the save guard decides in the managed SaveBracket gate; 0x742A50 is the backstop; 3: [Pixels] Table (docs/066 PX-1); 4: [Pixels] Rings (PX-2); 5: MapHold, MapClouds (PX-4); 6: Fill (PX-3)
 extern const int g_verRings = RINGS_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 
@@ -334,23 +334,18 @@ static int __fastcall ImpVeto(BYTE* imp) {
   __try { return ImpVetoBody(imp, &step); }
   __except (Fault("imp", step, GetExceptionInformation())) { g_impLive = false; g_impFaulted = true; Log("atlas:imp FAULT pager off for the session (fallback: EA shows every imposter)"); return 0; }
 }
-// Veto only when called from LotRenderer_Update (return address 0xAEB35F, the per-frame call). The other callers
-// (0xADA542 right after a rebuild, 0xAE60F8, 0xAE6356, 0xAEA5DB) always take EA's path; a D0 lot one of them shows
-// is freed again by the next frame's update call.
+// The hook is the shown test in LotRenderer_Update: the call 0x7E94E0 (returns imposter+0x14) at 0xAEB34F. EA calls the
+// show path 0xAD9F80 only when that byte is 0, so a veto at the show entry never saw a lot that was shown before its
+// square went D0 (the 12-03 rings runs: vetoes=0 drops=0). Here every lot with mask 0 and no detailed view passes each
+// frame: a D0 lot is freed once and reported shown, so EA skips its show path; any other lot gets EA's byte. The other
+// show callers (0xADA542 after a rebuild, 0xAE60F8, 0xAE6356, 0xAEA5DB) stay EA's; a D0 lot one of them shows is freed
+// again by the next frame's update.
+static int __fastcall ImpGate(BYTE* imp) { return ImpVeto(imp) ? 1 : imp[0x14]; }
 static __declspec(naked) void ImpStub() { __asm {
-  cmp dword ptr [esp], 0x00AEB35F
-  jne pass
   push ecx
-  call ImpVeto
+  call ImpGate
   pop ecx
-  test eax, eax
-  jz pass
-  ret
-pass:
-  sub esp, 0x44
-  push esi
-  mov esi, ecx
-  push 0x00AD9F86
+  push 0x00AEB354
   ret
 } }
 
@@ -464,7 +459,10 @@ static int BlockReason(char* why, size_t cap) {
 }
 static DWORD __cdecl SaveEntry(DWORD handle, DWORD travelSave, DWORD traveling) {
   if (!g_guardLive) return g_saveOrig(handle, travelSave, traveling);
-  bool travel = travelSave || traveling;
+  // travel = isTravelSave only (low byte: EA reads it with cmp byte ptr at 0xAB1049, 0xAB1117, 0xAB1319). isTraveling is
+  // OptionsModel.SaveGame's HasTravelData || MovingWorldName != null: a normal, refusable menu save sets it while a trip
+  // is on (EA tests it alone at 0xAB1174); SaveTravel sets both.
+  bool travel = (BYTE)travelSave != 0, onTrip = (BYTE)traveling != 0;
   char why[160] = ""; int src = BlockReason(why, sizeof why);
   if (src >= 0 && !travel) {  // the SaveBracket gate (IcGate) allowed this save or is not in: a race or a missing script half
     InterlockedIncrement(&g_refused);
@@ -490,7 +488,7 @@ static DWORD __cdecl SaveEntry(DWORD handle, DWORD travelSave, DWORD traveling) 
   __try { r = g_saveOrig(handle, travelSave, traveling); }
   __finally { for (int i = 0; i < nHeld; i++) RB(held[i] + 0xBA) = 1; }
   InterlockedIncrement(&g_allowed);
-  if (Allow(kSaveDecide) || nPaged || g_verbose) Log("atlas:saveguard allow travel=%d paged=%d dirty-held=%d result=%lu", travel ? 1 : 0, nPaged, nHeld, r);
+  if (Allow(kSaveDecide) || nPaged || g_verbose) Log("atlas:saveguard allow travel=%d paged=%d dirty-held=%d result=%lu on-trip=%d", travel ? 1 : 0, nPaged, nHeld, r, onTrip ? 1 : 0);
   return r;
 }
 
@@ -509,7 +507,7 @@ static int __cdecl IcBlockSource() { char why[160]; return g_guardLive ? BlockRe
 
 // ---- hook sites ----
 struct Hook { const char* name; DWORD addr; BYTE len; BYTE want[10]; void* to; };
-static Hook g_hShow = { "show 0xAD9F80", 0x00AD9F80, 6, { 0x83, 0xEC, 0x44, 0x56, 0x8B, 0xF1 }, (void*)ImpStub };
+static Hook g_hShow = { "shown test 0xAEB34F", 0x00AEB34F, 5, { 0xE8, 0x8C, 0xE1, 0xCF, 0xFF }, (void*)ImpStub };  // call 0x7E94E0
 static Hook g_hRegen = { "regen 0xAC3680", 0x00AC3680, 10, { 0x56, 0x8B, 0xF1, 0x83, 0xBE, 0x64, 0x03, 0x00, 0x00, 0x00 }, (void*)RegenStub };
 static Hook g_hSave = { "save 0x742A50", 0x00742A50, 6, { 0x56, 0xE8, 0x5A, 0x68, 0x02, 0x00 }, (void*)SaveEntry };  // call rel32 -> 0x7692B0
 // read-only shape sites (bytes of EA's code the switches depend on)
@@ -520,8 +518,9 @@ static const Shape kFogShape[] = {
   { "fog near read 0xC1335F", 0x00C1335F, 7, { 0x0F, 0x28, 0x9E, 0x40, 0x08, 0x00, 0x00 } },
   { "fog far read 0xC13386", 0x00C13386, 7, { 0x0F, 0x28, 0x9E, 0x50, 0x08, 0x00, 0x00 } },
   { "sky 0xC6D825", 0x00C6D825, 3, { 0x8B, 0x4E, 0x64 } } };
-static const Shape kImpShape[] = { { "show call 0xAEB35A", 0x00AEB35A, 5, { 0xE8, 0x21, 0xEC, 0xFE, 0xFF } },
-                                   { "show return 0xAEB35F", 0x00AEB35F, 1, { 0x5F } },
+static const Shape kImpShape[] = { { "shown branch 0xAEB354", 0x00AEB354, 4, { 0x84, 0xC0, 0x75, 0x07 } },  // test al, al; jne 0xAEB35F
+                                   { "show call 0xAEB35A", 0x00AEB35A, 5, { 0xE8, 0x21, 0xEC, 0xFE, 0xFF } },
+                                   { "shown byte 0x7E94E0", 0x007E94E0, 4, { 0x8A, 0x41, 0x14, 0xC3 } },  // mov al, [ecx+0x14]; ret
                                    { "free 0xAD9C00", 0x00AD9C00, 6, { 0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x08 } } };
 static const Shape kGuardShape[] = { { "regen call 0x784F74", 0x00784F74, 5, { 0xE8, 0x07, 0xE7, 0x33, 0x00 } },
                                      { "save slot 0x11601E0", 0x011601E0, 4, { 0x50, 0x2A, 0x74, 0x00 } } };
@@ -615,6 +614,10 @@ static bool SelfCheck() {
   lot[0xC1] = 1; Chk(ImpVeto(imp) == 0, "active lot: never vetoed"); lot[0xC1] = 0;
   SetClear(&g_d0);
   LONG shown = g_shown; Chk(ImpVeto(imp) == 0 && g_shown == shown + 1 && !g_dropped.n, "left D0: EA shows again, counted once");
+  imp[0x14] = 1; Chk(ImpGate(imp) == 1, "shown test: a shown lot outside D0 keeps EA's byte");
+  SetAdd(&g_d0, 0x1122334455667788ull); *(DWORD*)(imp + 8) = 0x1234; g_fakeFrees = 0;
+  Chk(ImpGate(imp) == 1 && g_fakeFrees == 1 && imp[0x14] == 0, "shown test: a lot shown before D0 is freed, EA skips its show");
+  SetClear(&g_d0); Chk(ImpGate(imp) == 0, "shown test: left D0, EA shows again");
   g_impLive = false; SetAdd(&g_d0, 0x1122334455667788ull); Chk(ImpVeto(imp) == 0, "pager off: never vetoes");
   SetClear(&g_d0); g_impFree = realFree; g_impLive = live;
   // save guard on a fake lot
@@ -626,6 +629,10 @@ static bool SelfCheck() {
   Chk(SaveEntry(1, 0, 0) == kRefuseCode && g_fakeSaveCalls == 1, "block set: normal save refused with our code");
   Chk(IcRefused() == 3 && IcRefused() == -1, "refusal: the script half reads its source once");
   Chk(SaveEntry(1, 1, 0) == 0 && g_fakeSaveCalls == 2, "block set: travel save still runs");
+  Chk(SaveEntry(1, 0x7F00, 0xAB00) == kRefuseCode && g_fakeSaveCalls == 2, "block set: bool slots with upper-byte garbage are a normal save");
+  Chk(IcRefused() == 3, "refusal: garbage-slot refusal read once");
+  Chk(SaveEntry(1, 0, 1) == kRefuseCode && g_fakeSaveCalls == 2, "block set: a menu save during a trip (isTraveling only) is a normal save");
+  Chk(IcRefused() == 3, "refusal: on-trip refusal read once");
   Chk(IcGate(0) == kRefuseCode && IcGate(1) == kRefuseCode && IcBlockSource() == 3 && g_fakeSaveCalls == 2, "gate: a block refuses (travel: code for the log), EA not called");
   AtlasSaveBlock(3, NULL);
   Chk(IcGate(0) == 0 && IcGate(1) == 0 && IcBlockSource() == -1, "gate: no block allows");
