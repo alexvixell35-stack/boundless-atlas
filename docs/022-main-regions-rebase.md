@@ -2015,7 +2015,7 @@ none, only before the first world load]:
 - H2 `0xC6D3E4` `E8 C7 1E B2 FF`: the call of world event 0x0A (`0x78F2B0`, cdecl), before the save-loaded event. It
   runs the vacated-range scan: every cell at its slot with R-7 source = slot - S, ponds and road keys in the box, held
   roads out of the lists. A failed scan marks the session damaged.
-- Game key at H1: EA's `GetCurrentGameGuid_Impl` `0x742D00` (cdecl, u64) [inferred that it already holds the loading
+- Game key at H1: EA's `GetCurrentGameGuid_Impl` `0x742B10` (cdecl, u64 from `[0xAAB380()+0x58]`; until 12-04 the code called `0x742D00`, which is `GetCurrentSaveGameInfo_Impl` and returns a script object, so H1 never found a map [verified, static]) [inferred that it already holds the loading
   save's guid at world init; `WrKeyCheck` compares it with the script half's key after the load and marks the session
   damaged when they differ].
 
@@ -2174,7 +2174,7 @@ Claims:
 - V-022-114 H1b `0xC6AFCD` calls the pond load `0xB63340` on edi (`mov ecx, edi` before it); on false the jump at `0xC6AFD4` skips the WM+0x100 store and `0xC6B032` frees edi through `0x4E5920` / `0x4E51B0`, which returns on null.
 - V-022-115 The pond vtable `0x106DDF0` holds AddRef `0x5044C0` and Release `0x692720` (refcount +4, at 0 the deleting dtor vt +8 `0xB606D0`); the ctor `0xB605E0` leaves the count at 0.
 - V-022-116 H2 `0xC6D3E4` calls `0x78F2B0` (cdecl, 4 args) with event 0x0A, after the G build `0xC6D33A`.
-- I-022-76 `GetCurrentGameGuid_Impl` `0x742D00` returns the loading save's guid at H1 (G-616).
+- I-022-76 `GetCurrentGameGuid_Impl` `0x742B10` returns the loading save's guid at H1 (G-616).
 - I-022-77 The routing world-lot tree has no root at H1 (G-617).
 - I-022-78 A road element taken out of its RN list at H1 and put back at world quit is read by nothing in between that needs it (connections, bridges, lot roads) (G-618).
 - V-022-117 Road element connections are live pointers: spline ends `+0x174 + 8i` (i < 2, `{elem, port}`, `0xB71820`), intersection ports `+0x90 + 8i` (i < 4, ctor `0xB73D70`), bridge `+0x38` (from the file id `+0x28`, `0xB72EA0`); stickers have none (`0xB9C560`). File links are 16-bit ids into a load-time table (`0xB80E40`, `0xB71C40`), renumbered from the active lists at each world-file save (`0xB88650`, `elem+8`).
