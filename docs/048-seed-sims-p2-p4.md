@@ -18,7 +18,7 @@ pass `--dry-run`.
 
 Native seed version 2 (`native/atlas/seedsims.cpp`) reads the three switches back (`Switch("SeedShadow")` etc.) and logs
 `atlas:seed native switches SeedLooksBake=.. SeedShadow=.. SeedSave=..`; the script start line ends in
-`looksBake=.. shadow=.. save=..`. SeedSims 0.2.0-seed2.
+`looksBake=.. shadow=.. save=..`. SeedSims 0.2.0-seed2 (0.2.1-seed3 since 2026-12-04: G-542, G-547).
 
 ## 2. P2: looks pool
 
@@ -31,8 +31,13 @@ Native seed version 2 (`native/atlas/seedsims.cpp`) reads the three switches bac
   missing bucket. Its hash is logged at load (`atlas:seed looks pool pg=1 ok entries=N hash=..`).
 - The pool package holds EA-made outfit data: it goes in the creator's Mods folder and game-copy, never in git.
 - Determinism: the pool is fixed per pg by the authoring rule (an entry is never edited; a new pool is a new pg,
-  docs/361 §3). The sidecar does not record the pool hash, so a swapped pool under the same pg is not detected
-  [gap G-542].
+  docs/361 §3). **G-542 built 2026-12-04 (offline, not run):** the sidecar world line carries the index hash of the
+  pool the world was first saved with (`"lk":"<16 hex>"`, file version 2, min still 1: a version-1 reader skips the
+  field and a version-1 file reads as "not recorded"). The hash is identity like the seed: kept on a stale stamp, never
+  replaced once recorded (`SeedRules.LooksToWrite`). At load `SeedRules.LooksCheck` compares it with the open pool; a
+  different pool under the same pg logs `atlas:seed looks pool SWAPPED ... recorded=.. package=..` and is closed until
+  the next world load (`SeedLooks.Refuse`), so nothing is created with another look. `State()` gives `looksSwapped`
+  and `looksRecorded`. SeedSims 0.2.1-seed3 (queue rules that name `0.2.0-seed2` change at the repin).
 
 ## 3. P3: create, go-far, evict or promote
 

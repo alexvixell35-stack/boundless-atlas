@@ -87,6 +87,20 @@ namespace Atlas
             return n <= 0 ? -1 : looks % n;
         }
 
+        // G-542: the pool of a pg is fixed by the authoring rule (docs/361 §3), and the sidecar keeps the index hash of
+        // the pool a world was first run with. A different pool under the same pg would give the same generated Sim
+        // another look, so it is refused (no create). 0 on either side = nothing to compare (a version-1 file, a world
+        // never run with a pool, or no pool open now).
+        public const int kLooksFirst = 0, kLooksSame = 1, kLooksSwapped = 2;
+        public static int LooksCheck(ulong recorded, ulong open)
+        {
+            if (recorded == 0 || open == 0) return kLooksFirst;
+            return recorded == open ? kLooksSame : kLooksSwapped;
+        }
+
+        // the hash a save writes: a recorded hash is never replaced (a refused pool does not overwrite it)
+        public static ulong LooksToWrite(ulong recorded, ulong open) { return recorded != 0 ? recorded : open; }
+
         static bool Int(string s, out int v) { return int.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out v); }
         static bool Field(string s, string name, out int v) { v = 0; return s.StartsWith(name, StringComparison.Ordinal) && Int(s.Substring(name.Length), out v); }
         static bool HexField(string s, string name, out uint v)

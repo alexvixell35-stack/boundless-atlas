@@ -30,6 +30,9 @@ namespace Atlas
 
         public static string Status() { return sPool != null ? "ok entries=" + Entries() + " hash=" + SeedCore.Hex16(sPool.Hash) : sWhy; }
         public static bool Ready { get { return sPool != null; } }
+        public static ulong Hash { get { return sPool != null ? sPool.Hash : 0; } }
+        // the open pool is not this world's (G-542): closed until the next world load, so Outfit gives null and nothing is created
+        public static void Refuse(string why) { sPool = null; sWhy = why; }
         public static int OutfitMisses { get { return cOutfitMiss; } }
 
         static int Entries() { int n = 0; foreach (int c in sPool.Count) n += c; return n; }

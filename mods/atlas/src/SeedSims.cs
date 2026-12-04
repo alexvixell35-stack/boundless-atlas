@@ -52,7 +52,7 @@ namespace Atlas
 
     public static class SeedSims
     {
-        public const string kVersion = "0.2.0-seed2";
+        public const string kVersion = "0.2.1-seed3";
         public const float kFarBand = 200f;  // m: docs/322 middle band; past it from every household Sim and the camera = far
         static int sShadow, sSave, sBake;   // P3, P4, P2 bake switches as read back (-1 = asi without them)
         static List<ulong> sSlots = new List<ulong>(), sBorn = new List<ulong>();
@@ -65,7 +65,7 @@ namespace Atlas
         static int sLots = -1, sMembers = -1;  // last generation of this world; -1 none
         static ulong sHash;
         static readonly Dictionary<string, ulong> sSeen = new Dictionary<string, ulong>();  // key|world -> seed at its first load this session
-        static int cReseed, cKeyChanged;
+        static int cReseed, cKeyChanged, cLooksSwapped;
         static int cLoads, cGens, cWrites, cWriteFail, cMissing, cStale, cBad, cVersion, cPgNew, cCollide, cEa, cHousehold, cMatch, cMismatch, cErrors, cLotLines;
 
         // hook-in point (Instantiator): event handlers only, no internal call yet (no race with the native registration)
@@ -153,6 +153,12 @@ namespace Atlas
                 sSlots = c.Refused == null ? c.Lots : new List<ulong>();
                 sBorn = BornSlots();
                 if (sShadow == 1 || sBake == 1) Say("atlas:seed looks pool pg=" + st.Pg + " " + SeedLooks.Open(st.Pg) + (sBorn.Count > 0 ? ", born-paged virtual slots=" + sBorn.Count : ""));
+                if (SeedRules.LooksCheck(st.Looks, SeedLooks.Hash) == SeedRules.kLooksSwapped)
+                {   // G-542: another pool under the same pg would change the look of a Sim the player has seen
+                    cLooksSwapped++;
+                    Say("atlas:seed looks pool SWAPPED world=" + sWorld + " pg=" + st.Pg + " recorded=" + SeedCore.Hex16(st.Looks) + " package=" + SeedCore.Hex16(SeedLooks.Hash) + ": pool refused, nothing created until the recorded pool is back");
+                    SeedLooks.Refuse("swapped (recorded " + SeedCore.Hex16(st.Looks) + ")");
+                }
                 if (sStatus == "ok" && st.Hash != 0 && c.Refused == null)
                 {
                     if (st.Hash == c.Hash && st.Lots == c.Lots.Count) { cMatch++; Say("atlas:seed regen match world=" + sWorld + " lots=" + c.Lots.Count + " hash=" + SeedCore.Hex16(c.Hash)); }
@@ -172,6 +178,7 @@ namespace Atlas
             r["seed"] = sCur != null ? SeedCore.Hex16(sCur.Seed) : ""; r["reseed"] = cReseed; r["keyChanged"] = cKeyChanged; r["stale"] = cStale;
             r["shadowSwitch"] = sShadow; r["saveSwitch"] = sSave; r["bakeSwitch"] = sBake; r["looks"] = SeedLooks.Status(); r["looksOk"] = SeedLooks.Ready; r["looksMiss"] = SeedLooks.OutfitMisses;
             r["shadow"] = cShadow; r["slots"] = sSlots.Count; r["born"] = sBorn.Count; r["findMiss"] = cFindMiss;
+            r["looksSwapped"] = cLooksSwapped; r["looksRecorded"] = sCur != null ? SeedCore.Hex16(sCur.Looks) : "";
             SeedHouse.Fill(r);
             return r;
         }
@@ -351,6 +358,7 @@ namespace Atlas
                 SeedCore.World w = new SeedCore.World();
                 w.Name = sWorld; w.Ticks = ticks; w.Sims = DescriptionCount(); w.Seed = sCur.Seed; w.Pg = sCur.Pg;
                 w.Hash = c.Refused == null ? c.Hash : 0; w.Lots = c.Refused == null ? c.Lots.Count : 0;
+                w.Looks = sCur.Looks = SeedRules.LooksToWrite(sCur.Looks, SeedLooks.Hash);  // G-542: recorded once, then kept
                 // a save under a new name may carry a new game id: write under the id EA has now, from this play's file,
                 // so the new save keeps its seed and the original save's file keeps its stamp
                 string now = LoadSaveManager.GetCurrentGameGuid().ToString("x16"), from = sKey;

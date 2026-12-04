@@ -29,6 +29,11 @@ const mutants: [string, string, string, string][] = [
   ['SeedRules.cs', 'if (!boundsOk || !(x1 > x0) || !(z1 > z0)) return false;', 'if (!boundsOk) return false;', 'empty box judged'],
   ['SeedRules.cs', 'return x < x0 - kOutsideSlackM || z < z0 - kOutsideSlackM ||', 'return x < -kOutsideSlackM || z < -kOutsideSlackM ||', 'origin assumed 0'],
   ['SeedRules.cs', 'x > x1 + kOutsideSlackM || z > z1 + kOutsideSlackM;', 'x > 8193f || z > 8193f;', 'fixed 8193 m box back'],
+  ['SeedRules.cs', 'return recorded == open ? kLooksSame : kLooksSwapped;', 'return kLooksSame;', 'swapped looks pool accepted'],
+  ['SeedRules.cs', 'return recorded != 0 ? recorded : open; }', 'return open != 0 ? open : recorded; }', 'a swapped pool overwrites the recorded hash'],
+  ['SeedCore.cs', 'state.Pg = hit.Pg; state.Looks = hit.Looks; }\n            else {', 'state.Pg = hit.Pg; }\n            else {', 'a stale file forgets the recorded pool'],
+  ['SeedCore.cs', 'Hex(Field(l, "lk"), out w.Looks);', 'Hex(Field(l, "h"), out w.Looks);', 'looks hash read from another field'],
+  ['SeedCore.cs', 'kFileVersion = 2, kFileMin = 1;', 'kFileVersion = 2, kFileMin = 2;', 'version-1 readers locked out'],
 ];
 const srcDir = join(ROOT, 'mods', 'atlas', 'src');
 let caught = 0;

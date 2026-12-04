@@ -200,6 +200,24 @@ static class SeedTest
         Check(SeedCore.Resolve(f2, "Bridgeport", 99, 300, 77, out st) == "ok" && st.Seed == 0xFFFFFFFFFFFFFFFFUL, "other world untouched");
         Check(SeedCore.Merge("garbage\n", cur).Count == 1, "unreadable old file contributes nothing");
         Check(SeedCore.Clean("Sun\"set\\Vé") == "Sun_set_V_", "names cleaned to ASCII");
+        // looks pool hash (G-542, file version 2): optional per world, identity like the seed
+        Check(f.StartsWith("{\"atlasSeed\":2,\"min\":1,") && f.IndexOf("\"lk\"", StringComparison.Ordinal) < 0, "version 2 header, min 1; no looks field while nothing is recorded");
+        SeedCore.World lw = W("SunsetValley", 1834200, 212, WS, 1); lw.Looks = 0xABCDEF0123456789UL;
+        string fl = SeedCore.Format("w", "k", SeedCore.Merge(f, lw));
+        Check(SeedCore.Parse(fl, out back) == "ok" && back[1].Looks == 0xABCDEF0123456789UL && back[1].Hash == 0x1234UL && back[1].Lots == 7 && back[0].Looks == 0, "looks hash round trips next to the other fields; the other world has none");
+        Check(SeedCore.Format("w", "k", back) == fl, "format(parse(x)) == x with a looks hash");
+        Check(SeedCore.Resolve(fl, "SunsetValley", 1834200, 212, 77, out st) == "ok" && st.Looks == 0xABCDEF0123456789UL, "stamp equal: looks hash kept");
+        Check(SeedCore.Resolve(fl, "SunsetValley", 5, 5, 77, out st) == "stale" && st.Looks == 0xABCDEF0123456789UL && st.Hash == 0, "stale: looks hash kept with the seed");
+        Check(SeedCore.Resolve(fl, "Riverview", 5, 5, 77, out st) == "missing" && st.Looks == 0, "new world: nothing recorded");
+        Check(SeedCore.Merge(fl, W("Bridgeport", 1, 1, 5, 1)).Find(delegate(SeedCore.World q) { return q.Name == "SunsetValley"; }).Looks == 0xABCDEF0123456789UL, "a save in another world keeps this world's looks hash");
+        string v1 = Rewrite("{\"atlasSeed\":1,\"min\":1,\"writer\":\"9\",\"key\":\"k\",\"worlds\":1}\n"
+            + "{\"t\":\"W\",\"w\":\"SunsetValley\",\"ticks\":\"10\",\"sims\":4,\"seed\":\"" + SeedCore.Hex16(WS) + "\",\"mv\":{\"pg\":1},\"h\":\"0000000000001234\",\"lots\":7,\"n\":0}\n");
+        Check(SeedCore.Resolve(v1, "SunsetValley", 10, 4, 77, out st) == "ok" && st.Seed == WS && st.Looks == 0 && st.Hash == 0x1234UL, "a version-1 file reads as before, looks not recorded");
+        Check(SeedRules.LooksCheck(0, 0x77) == SeedRules.kLooksFirst && SeedRules.LooksCheck(0x77, 0) == SeedRules.kLooksFirst && SeedRules.LooksCheck(0, 0) == SeedRules.kLooksFirst, "nothing recorded or no pool open: nothing to compare");
+        Check(SeedRules.LooksCheck(0x77, 0x77) == SeedRules.kLooksSame, "the recorded pool: accepted");
+        Check(SeedRules.LooksCheck(0x77, 0x78) == SeedRules.kLooksSwapped, "another pool under the same pg: swapped (refused)");
+        Check(SeedRules.LooksToWrite(0, 0x78) == 0x78 && SeedRules.LooksToWrite(0, 0) == 0, "first save with a pool records it");
+        Check(SeedRules.LooksToWrite(0x77, 0x78) == 0x77 && SeedRules.LooksToWrite(0x77, 0) == 0x77, "a recorded hash is never replaced, by a swapped pool or by none");
     }
 
     static string Rewrite(string body)
@@ -216,7 +234,7 @@ static class SeedTest
             + "{\"t\":\"Q\",\"later\":1}\n");
         Check(SeedCore.Parse(newer, out x) == "ok", "newer container with min 1: readable, unknown fields and lines skipped");
         Check(SeedCore.Resolve(newer, "SunsetValley", 10, 4, 77, out st) == "ok" && st.Seed == WS, "newer container: seed kept");
-        string tooNew = Rewrite("{\"atlasSeed\":2,\"min\":2,\"writer\":\"9\",\"key\":\"k\",\"worlds\":0}\n");
+        string tooNew = Rewrite("{\"atlasSeed\":3,\"min\":3,\"writer\":\"9\",\"key\":\"k\",\"worlds\":0}\n");
         Check(SeedCore.Parse(tooNew, out x) == "version", "min above the reader: version");
         Check(SeedCore.Resolve(tooNew, "SunsetValley", 10, 4, 77, out st) == "version" && st.Seed == 77, "version: new seed");
         // a world created by a newer generator: stand down, nothing generated, file left alone

@@ -21,7 +21,9 @@ namespace Atlas
     public static class SeedCore
     {
         public const int kPgNewest = 1;           // newest generator version this build can run
-        public const int kFileVersion = 1, kFileMin = 1;
+        // file version 2 adds the optional looks pool hash "lk" to a world line (G-542); a version-1 reader skips the
+        // field, so min stays 1 and a version-1 file reads as "not recorded"
+        public const int kFileVersion = 2, kFileMin = 1;
         public const long kTicksPerDay = 54000;   // TS3W.exe sim clock [verified, FreezeCore]
         public const int kLooksPool = 512;        // pg 1 looks pool size (docs/361 §3.1; baked in P2)
         public const int kMaxFileBytes = 65536;
@@ -303,6 +305,7 @@ namespace Atlas
             public long Ticks;
             public int Sims, Pg, Lots;
             public ulong Seed, Hash;
+            public ulong Looks;   // index hash of the looks pool this world's generated Sims are built from; 0 = not recorded
         }
 
         public static string Format(string writer, string key, List<World> worlds)
@@ -315,7 +318,7 @@ namespace Atlas
             foreach (World x in w)
                 b.Append("{\"t\":\"W\",\"w\":\"").Append(Clean(x.Name)).Append("\",\"ticks\":\"").Append(N(x.Ticks)).Append("\",\"sims\":").Append(N(x.Sims))
                  .Append(",\"seed\":\"").Append(Hex16(x.Seed)).Append("\",\"mv\":{\"pg\":").Append(N(x.Pg)).Append("},\"h\":\"").Append(Hex16(x.Hash))
-                 .Append("\",\"lots\":").Append(N(x.Lots)).Append(",\"n\":0}\n");
+                 .Append("\",\"lots\":").Append(N(x.Lots)).Append(x.Looks != 0 ? ",\"lk\":\"" + Hex16(x.Looks) + "\"" : "").Append(",\"n\":0}\n");
             string body = b.ToString();
             return body + "{\"t\":\"Z\",\"lines\":" + N(1 + w.Count) + ",\"crc\":\"" + Crc32(body).ToString("x8", CultureInfo.InvariantCulture) + "\"}\n";
         }
@@ -379,6 +382,7 @@ namespace Atlas
                 w.Pg = pg;
                 Hex(Field(l, "h"), out w.Hash);   // optional (diagnosis): 0 when absent
                 Int(Field(l, "lots"), out w.Lots);
+                Hex(Field(l, "lk"), out w.Looks);  // optional (version 2): 0 when absent
                 i += 1 + n;                         // lines of later versions inside a block are skipped
                 worlds.Add(w);
             }
@@ -388,7 +392,7 @@ namespace Atlas
 
         // The world's state at load. ok: the seed, pg and hash of the file. stale (block of this game and world, stamp
         // differs: a travel return, an older save of the same game, a save made without the mod): the seed and pg are KEPT,
-        // only the hash is not comparable (0). The seed is the world's identity, not state: G is memoryless and everything
+        // only the hash is not comparable (0); the looks pool hash is identity like the seed and is kept. The seed is the world's identity, not state: G is memoryless and everything
         // that changed in between is EA state, which the slot rules read at every load (docs/361 §6.6). pgnew: stand
         // down. missing / bad / version: a new seed (newSeed, drawn by the caller from the OS source), newest pg. The
         // .sims3 is never touched.
@@ -403,8 +407,8 @@ namespace Atlas
             else if (hit != null && (hit.Ticks != ticks || hit.Sims != sims)) st = "stale";
             state = new World();
             state.Name = Clean(world);
-            if (st == "ok") { state.Seed = hit.Seed; state.Pg = hit.Pg; state.Hash = hit.Hash; state.Lots = hit.Lots; state.Ticks = hit.Ticks; state.Sims = hit.Sims; }
-            else if (st == "stale") { state.Seed = hit.Seed; state.Pg = hit.Pg; }
+            if (st == "ok") { state.Seed = hit.Seed; state.Pg = hit.Pg; state.Hash = hit.Hash; state.Lots = hit.Lots; state.Ticks = hit.Ticks; state.Sims = hit.Sims; state.Looks = hit.Looks; }
+            else if (st == "stale") { state.Seed = hit.Seed; state.Pg = hit.Pg; state.Looks = hit.Looks; }
             else { state.Seed = newSeed; state.Pg = kPgNewest; }
             return st;
         }
