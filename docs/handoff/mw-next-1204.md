@@ -15,6 +15,7 @@ the check that settles it.
 | MW-5 budget controller | built, logging only | `mods/atlas/src/MwBudgetCore.cs` (pure), `MultiWindow.cs` (`Budget`), `multiwindow.cpp` (icall `CommitMB`) | `[MultiWindow] Budget=0` | `MwBudgetTest.cs` (28 checks), 13 mutants; native self-check 9 checks |
 | MW-8 sidecar `slots` | built: write after a save, read and verdict at load, logged only | `mods/atlas/src/MwSidecarCore.cs` (pure), `MultiWindow.cs` (`SidecarLoad`, `SidecarRebuild`, `SavePost`), `multiwindow.cpp` (icalls `SlotsLen` / `SlotsChar` / `SlotsWrite`), `SaveBracket.cs` (order note) | `[MultiWindow] Sidecar=0` | `MwSidecarTest.cs` (18 checks), 14 mutants; native self-check 14 checks |
 | MW-6 render isolation | built in part, default off, **never run in the game**: the five cull and on-screen hooks. Not built: audio drop, ray clip, lot scoring, camera clamp and cut, node reject | `native/atlas/multiwindow.cpp` (stubs, shapes, install through the patch registry), `MultiWindow.cs` (`IsolateSet`, `IsolateOff`), `sites-ea169.json` / `.h` (9 rows), `tools/selfcheck-standdown-check.ts` | `[MultiWindow] Isolate=0` | native `MwIsoSelfCheck` 24 checks (stub test against the C rule on 20000 spheres, edge cases, hook bytes and roll-back); it also runs at install and stands the hooks down on a fail |
+| MW-10 leakage fixes | first piece only: the `InSameSlot` predicate and the slot table. No hook (H1-H6), no quota work | `mods/atlas/src/MwSameSlotCore.cs` (pure), `MultiWindow.cs` (`MultiWindowSlots.InSameSlot`, `Table`) | `[MultiWindow] SameSlot=0` | `MwSameSlotTest.cs` (8 checks), 7 mutants |
 
 ## 2. MW-4: content pager per 64 m square (G-569 narrowed)
 
@@ -145,7 +146,50 @@ Sites re-read today in the Steam 1.67 image (link stamp `0x52DEC247`, size `0xE5
   `0x686FD0` (G-565), the lot scoring I-patch `0xC62D80` (G-570), the camera clamp per slot `0x978CA7` and the camera
   cut (G-571), the optional quadtree node reject at `0x705FA4`, the imposter veto per slot. None was re-read today.
 
-## 6. Game jobs (none run)
+## 6. MW-10: the `InSameSlot` predicate and the slot table (first piece)
+
+- **Table**: one immutable snapshot per sample of the live rectangles of every location and pocket (EA metres), so a
+  hook on any thread (s3's autonomy shadow worker, docs/049 H4) reads it without a lock.
+- **`MultiWindowSlots.InSameSlot(Vector3 a, Vector3 b)`** [verified, self-test]: true (do not filter) with no table,
+  with fewer than two slots (a single window is the vanilla town), for a position that is not a number, when one slot
+  holds both points, and when neither point is in any slot. False when one point is in a slot and the other is not in
+  that slot. No household exemption, as docs/049 §3.5 decides.
+- **Nothing calls it.** H1-H6 are swaps of EA methods (`FreezeSwap.Patch` is the mechanism in this repo); each needs
+  the EA method read first and, for picks that return one result (`GetFarthestLot`, `GetNearestLot`), a filtered
+  re-run rather than a post-filter. Order left, as docs/049 §11: H1 LotManager (9 helper bodies), H2 + H3 (services,
+  the `World.FindPlaceOnRoadOffScreen` wrapper: H3 must ship with the first multi-slot build, the footpath ring
+  reaches 346 m), H4 meta autonomy (+ the s3 shadow worker), H5 + H6, the world-lot review, `CanSeeObject`, then the
+  quota and existence work with the Atlas content index (G-578).
+- **Owner question**: before MW-2 the rectangles sit in one real world and may overlap, and lots between two
+  locations are in no slot. With `SameSlot=1` and two locations a hook would hide those lots from both. Is that the
+  wanted test behaviour, or should the predicate answer true for everything until content is really moved?
+
+## 7. What the packages not built still need
+
+| Package | Needs | From whom |
+|---|---|---|
+| **MW-2 masked slide** | (1) R-9, the one-way strip builder, in its final shape: every resize, slide and cut depends on it (HS-MW-2). (2) A rectangle argument on every pass of the slide (objects and Sims, scene models, physics re-insert, routing chunk rotation inside the slot's chunk rectangle, portals, routes and steering paths, lot fields and EA's lot-moved call, roads, ponds, the managed typed walk, the task-stack veto limited to the slot's Sims): today each pass takes the whole world and one global shift. (3) Terrain tables rotated inside a cell sub-grid, and site H as a per-cell lookup instead of one global terrain shift. (4) The world-lot tree step at depth levels - 9 (docs/049 §6.1) with the `mwTreeHighEntries` count. (5) The slide's stable entry point and its `Busy` flag per slot, so MW-5 can hold resizes of one slot only. (6) The R-1 sidecar line's final format, to take the `slots` array. Ready on this side: slot plan (MW-1), live rectangles, `TryCut` rate limit, the `moved` flag and geometry check of the sidecar, the render rectangle. | the slide agent's `feature/slide-next-1204`; nothing of it was read or touched here |
+| **MW-7 split cut and merge** | MW-2; the leg driver (docs/046 LR-3/6/7); the P3 seam-stash rule changed to "restore only to a tile live in the same slot"; the cut trigger (travellers at least 2 x guard from the stayers' content) replacing the tracker's R + 512 m link rule; the camera cut (G-571) | slide agent, long-route work |
+| **MW-9 policy and counters** | the policy itself is in the packer (merge-else-world-switch, cap 8). Left: the world switch call for the selected Sim's group (docs/022 switch mode), the leg driver asking the policy before the first leg, and the counters `mwCutVetoed`, `mwGrowWaitMs`, `mw6thSwitch` (`mwSplits` / `mwMerges` exist as `splits` / `merges` in the tracker lines) | MW-7 |
+| **MW-11 sim-only tier** | the pager acting (MW-4 with P1 page-out and the street cloud); a `CorridorWanted` flag in `MwPageCore.Want` (corridor squares wanted outside the discs, §2.5); scene setup skip and replay (`0x949EA0`), terrain mesh drop, `R_live` per slot in s3's far-Sim model; the static reads G-582 and G-583; the camera-jump stages on the docs/050 queue | s3 far-Sim work, this repo |
+| **MW-6 remainder** | audio drop, ray clip, lot scoring, camera clamp and cut (see §5) | this repo |
+| **MW-4 / MW-5 acting** | P1 page-in and page-out per lot list from a square, world-lot object paging (docs/071 street cloud), then the controller's tiers fed to the tracker and its fog distances to rings | this repo, after the 12-10 release |
+
+## 8. Open owner questions
+
+1. **G-573 / the 6th-split policy** is closed as merge-else-world-switch at the 9th location (cap 8, G-584). Still open
+   inside it: the merge-fit rule uses the members' extent plus one lot disc each side (docs/069 §5); MW-9 may want the
+   routing-tile rule of docs/049 §3.1. And who shows the loading screen: the switch mode of docs/022 is not wired.
+2. MW-5: content rates at the high end by default (a 2048 camera then leaves no room for a 1024 secondary), or the
+   middle? The 768 m render floor?
+3. MW-8: `slots` in its own file `<key>.slots.jsonl` until the R-1 line settles, or wait and write it there only?
+4. MW-10: the predicate before content is moved (see §6).
+5. MW-6: is the T-MW3 job wanted before the scene-pointer test for thumbnails is built, or after?
+6. MW-4: the class 0 radius (128 m) and corridor half width (64 m).
+7. The patch registry holds 16 installs; `multiwindow-isolate` is the 15th. If the slide branch adds one too, the next
+   one after that is dropped with a log line: raise the limit when both merge.
+
+## 9. Game jobs (none run)
 
 All on Apex + bridge (Bin state `apex`), s3 current builds, world `AtlasCawStitchedWN_4096.world`, the docs/069 §3
 steps (two household Sims, `place_sim` b far away, then back), ini `[MultiWindow] Track=1 TestTier=512` plus the
@@ -158,3 +202,4 @@ package's switch.
 | MW-8 (T-MW5 small) | `Sidecar=1`, steps A-B (two locations), save, quit to menu, load the save, wait 15 s; arms: load an older save of the same game; delete the file and load; edit one `rect` in the file and load | `atlas:mw sidecar write save key=K slots=2 sims=2 ticks=T rc=0`; after the load `atlas:mw sidecar load key=K status=ok slots=2 listed=2 joined=0 strays=0 gone=0 sims=2; logged only`; arms: `status=missing (stale ...)`, `status=missing (no sidecar)`, `status=DAMAGED (Sim .. of slot .. is outside it ...)` | the four verdicts as listed; the file sits beside the other sidecars and the `.sims3` folder holds no file of ours; `sim_at` of both Sims unchanged by the load; `scriptErrorsMax: 0`; the save dialog shows no error (the gate returns 0) |
 | MW-6 (T-MW3 small), job 1: install and off-state | `Isolate=1`, Track=1, no TestTier, an EA world, 10 min of play, CAS once, a save | `patches: multiwindow-isolate installed (...)`; `atlas:mw isolate self-check PASS (24 checks, 0 failed)`; `atlas:mw isolate installed: 5 hooks ..., 11 shapes`; `atlas:mw isolate on L1 tier 2048 rect (...)`; `atlas:mw isolate off: not live play ...` on CAS; quit line with the five tallies | no crash, no `shape-mismatch`; frame time within noise of an `Isolate=0` run of the same queue (compare inside the run); portraits, thumbnails, CAS and the map view look as without it inside the rectangle; `scriptErrorsMax: 0` |
 | MW-6 (T-MW3 small), job 2: two locations | `Isolate=1 TestTier=512` on `AtlasCawStitchedWN_4096`, docs/069 steps A-D, screenshots at A and B, select b at B | `atlas:mw isolate on L1 ...` then `on L2 ...` after selecting b; tallies rising | at B nothing of a's location is drawn from b's (screenshot), shadows and fog of the other location absent; `IsObjectOnScreen` false for a Sim of the other location (harness probe); household `sim_at` unchanged; a control arm `Isolate=0` draws both |
+| MW-10 first piece | `SameSlot=1`, docs/069 steps A-D | `atlas:mw sameslot table 1 slots (fewer than two: InSameSlot answers true); asked 0, no 0; no hook asks yet`, `table 2 slots` at B, `table 1 slots` at D; `atlas:mw sameslot quit asked=0 no=0 ...` | the table follows the tracker; asked stays 0 until a hook exists; behaviour identical to `SameSlot=0` |

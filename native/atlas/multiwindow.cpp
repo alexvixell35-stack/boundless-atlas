@@ -1,6 +1,6 @@
 // Native half of the multi-window tracker log (docs/049 MW-1 / MW-3, docs/069). Reads [MultiWindow] and [Kit] Release
 // from atlas.ini and registers internal calls for the script half (mods/atlas/src/MultiWindow.cs), group 15:
-//   Atlas.MultiWindowNative::Switch(string) -> Track, TestTier, Pager (MW-4), Budget (MW-5), Sidecar (MW-8), Release or Version as read; -1 other names
+//   Atlas.MultiWindowNative::Switch(string) -> Track, TestTier, Pager (MW-4), Budget (MW-5), Sidecar (MW-8), Isolate (MW-6), SameSlot (MW-10), Release or Version as read; -1 other names
 //   Atlas.MultiWindowNative::Log(string)    -> one line in atlas.log
 //   Atlas.MultiWindowNative::FreeMB()       -> largest free block of the process's user range in MB
 //   Atlas.MultiWindowNative::CommitMB()     -> private commit of the process in MB, -1 unknown (MW-5: growth since load)
@@ -23,12 +23,12 @@
 #include "selfscope.h"
 #include "atlas_icall.h"
 
-#define MW_VERSION 5   // 5: [MultiWindow] Isolate, render isolation hooks (MW-6); 4: [MultiWindow] Sidecar, Slots* (MW-8); 3: [MultiWindow] Budget, CommitMB (MW-5); 2: [MultiWindow] Pager (MW-4)
+#define MW_VERSION 6   // 6: [MultiWindow] SameSlot (MW-10); 5: [MultiWindow] Isolate, render isolation hooks (MW-6); 4: [MultiWindow] Sidecar, Slots* (MW-8); 3: [MultiWindow] Budget, CommitMB (MW-5); 2: [MultiWindow] Pager (MW-4)
 
 static const DWORD kMwHostStamp = 0x52DEC247, kMwHostSize = 0x00E5A000;  // TS3W.exe Steam 1.67 (as houseboat.cpp)
 
 static wchar_t g_mwDir[MAX_PATH];
-static int g_mwTrack, g_mwTestTier, g_mwRelease, g_mwPager, g_mwBudget, g_mwSidecar, g_mwIsolate;
+static int g_mwTrack, g_mwTestTier, g_mwRelease, g_mwPager, g_mwBudget, g_mwSidecar, g_mwIsolate, g_mwSameSlot;
 
 void AtlasLogV(const char* fmt, va_list a);   // atlas.cpp: the one writer of atlas.log
 static void MwLog(const char* fmt, ...) { va_list a; va_start(a, fmt); AtlasLogV(fmt, a); va_end(a); }
@@ -53,6 +53,7 @@ static int MwSwitchByName(const char* s) {
   if (!strcmp(s, "Budget")) return g_mwBudget;
   if (!strcmp(s, "Sidecar")) return g_mwSidecar;
   if (!strcmp(s, "Isolate")) return g_mwIsolate;
+  if (!strcmp(s, "SameSlot")) return g_mwSameSlot;
   if (!strcmp(s, "Version")) return MW_VERSION;
   return -1;
 }
@@ -494,6 +495,7 @@ static DWORD WINAPI MwBoot(LPVOID) {
   g_mwBudget = (int)GetPrivateProfileIntW(L"MultiWindow", L"Budget", 0, ini);
   g_mwSidecar = (int)GetPrivateProfileIntW(L"MultiWindow", L"Sidecar", 0, ini);
   g_mwIsolate = (int)GetPrivateProfileIntW(L"MultiWindow", L"Isolate", 0, ini);
+  g_mwSameSlot = (int)GetPrivateProfileIntW(L"MultiWindow", L"SameSlot", 0, ini);
   const BYTE* img = (const BYTE*)GetModuleHandleA(NULL);
   const BYTE* nt = img + *(const LONG*)(img + 0x3C);
   DWORD stamp = *(const DWORD*)(nt + 8), size = *(const DWORD*)(nt + 0x50);
@@ -505,7 +507,7 @@ static DWORD WINAPI MwBoot(LPVOID) {
                                      { "Atlas.MultiWindowNative::Isolate", (const void*)IcMwIsolate }, { "Atlas.MultiWindowNative::IsoCount", (const void*)IcMwIsoCount } };
   if (!AtlasIcallsAdd(kIcGroupMultiWindow, "multiwindow", kIcs, sizeof kIcs / sizeof kIcs[0])) { MwLog("atlas:mw internal calls not registered; tracker off"); return 0; }
   MwLog("atlas:mw native %d (Track=%d, TestTier=%d, Release=%d), %d internal calls registered", MW_VERSION, g_mwTrack, g_mwTestTier, g_mwRelease, (int)(sizeof kIcs / sizeof kIcs[0]));
-  MwLog("atlas:mw switches Pager=%d Budget=%d Sidecar=%d (each needs Track=1; logging only), Isolate=%d", g_mwPager, g_mwBudget, g_mwSidecar, g_mwIsolate);
+  MwLog("atlas:mw switches Pager=%d Budget=%d Sidecar=%d SameSlot=%d (each needs Track=1; logging only), Isolate=%d", g_mwPager, g_mwBudget, g_mwSidecar, g_mwSameSlot, g_mwIsolate);
   return 0;
 }
 
@@ -513,7 +515,7 @@ static DWORD WINAPI MwBoot(LPVOID) {
 static void MwSelfCheck() {
   int checks = 0, fails = 0;
   SelfCheckScope sc("multiwindow");   // the checks set the switches to read them back: put back to the ini values (selfscope.h)
-  SC_DRIVEN(sc, g_mwTrack); SC_DRIVEN(sc, g_mwTestTier); SC_DRIVEN(sc, g_mwRelease); SC_DRIVEN(sc, g_mwPager); SC_DRIVEN(sc, g_mwBudget); SC_DRIVEN(sc, g_mwSidecar); SC_DRIVEN(sc, g_mwIsolate);
+  SC_DRIVEN(sc, g_mwTrack); SC_DRIVEN(sc, g_mwTestTier); SC_DRIVEN(sc, g_mwRelease); SC_DRIVEN(sc, g_mwPager); SC_DRIVEN(sc, g_mwBudget); SC_DRIVEN(sc, g_mwSidecar); SC_DRIVEN(sc, g_mwIsolate); SC_DRIVEN(sc, g_mwSameSlot);
 #define MW_CHECK(c, what) do { checks++; if (!(c)) { fails++; MwLog("atlas:mw self-check FAIL %s", what); } } while (0)
   g_mwTrack = 1; g_mwTestTier = 512; g_mwRelease = 0;
   MW_CHECK(MwSwitchByName("Track") == 1 && MwSwitchByName("TestTier") == 512 && MwSwitchByName("Release") == 0, "switch names map to their values");
@@ -537,8 +539,8 @@ static void MwSelfCheck() {
   MW_CHECK(IcMwSlotsWrite(&ms, &ms) == 9, "Sidecar=0: nothing is written");
   g_mwSidecar = 1;
   MW_CHECK(IcMwSlotsWrite(&ms, &ms) == 1 && IcMwSlotsLen(&ms) == -2 && IcMwSlotsChar(0) == -1, "a bad key is refused before any path is built");
-  g_mwIsolate = 1;
-  MW_CHECK(MwSwitchByName("Isolate") == 1, "MW-6 switch name");
+  g_mwIsolate = 1; g_mwSameSlot = 1;
+  MW_CHECK(MwSwitchByName("Isolate") == 1 && MwSwitchByName("SameSlot") == 1, "MW-6 and MW-10 switch names");
   MW_CHECK(IcMwIsolate(0, 0, 10, 10, 1) == 0 && IcMwIsoCount(5) == 0 && IcMwIsoCount(0) == 0 && IcMwIsoCount(6) == -1, "no hooks installed: Isolate answers 0 and sets nothing");
   MW_CHECK(MwSwitchByName("Version") == MW_VERSION && MwSwitchByName("track") == -1 && MwSwitchByName("") == -1, "version, case-sensitive names, unknown -1");
   void* p = VirtualAlloc(NULL, 64 << 20, MEM_RESERVE, PAGE_NOACCESS);

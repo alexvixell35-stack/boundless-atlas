@@ -23,6 +23,9 @@
 // half gives them the camera location's live rectangle at every sample and turns the rectangle off without a camera
 // location, in CAS, outside live play and at world quit. Render and on-screen answers only: no Sim, lot or route is
 // changed; a household Sim outside the camera rectangle is off screen, which is a vanilla state.
+// MW-10, first piece ([MultiWindow] SameSlot=1, default 0): the slot table (the live rectangles of every location and
+// pocket, a snapshot per sample) and MultiWindowSlots.InSameSlot, the one predicate the leakage hooks of docs/049 §3.5
+// will ask. No hook calls it yet, so it changes nothing; with the switch off, or fewer than two slots, it answers true.
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -54,6 +57,25 @@ namespace Atlas
         // site 0..4 (quadtree cull, linear cull, camera visibility, on-screen call, fog marker) skipped; 5 -> installed
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int Isolate(float x0, float z0, float x1, float z1, int on);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int IsoCount(int site);
+    }
+
+    // MW-10: the predicate of the leakage hooks. Any thread: the table is an immutable snapshot; the tallies are plain adds
+    // (EA's mscorlib has no Interlocked), so they are counts, not exact, once a worker thread asks.
+    public static class MultiWindowSlots
+    {
+        internal static volatile MwSameSlotCore.Table sTable;   // null: SameSlot=0, no world, or the tracker is not running
+        internal static int sAsked, sNo;
+
+        // may a decision made at a see a candidate at b? true whenever the table gives no reason to separate them
+        public static bool InSameSlot(Vector3 a, Vector3 b)
+        {
+            MwSameSlotCore.Table t = sTable;
+            if (t == null) return true;
+            sAsked++;
+            bool same = MwSameSlotCore.InSameSlot(t, a.x, a.z, b.x, b.z);
+            if (!same) sNo++;
+            return same;
+        }
     }
 
     public class MultiWindowTask : Task
@@ -95,6 +117,10 @@ namespace Atlas
         bool mIsolate, mIsoApplied;
         string mIsoKey = "";
         int mIsoSets, mIsoLines;
+        // MW-10
+        bool mSameSlot;
+        int mTableN = -1;
+        MwSameSlotCore.Entry[] mEntries = new MwSameSlotCore.Entry[16];
 
         static void Say(string line)
         {
@@ -128,6 +154,8 @@ namespace Atlas
                 }
             }
             catch (Exception) { }
+            try { t.mSameSlot = MultiWindowNative.Switch("SameSlot") == 1; } catch (Exception) { }
+            MultiWindowSlots.sAsked = MultiWindowSlots.sNo = 0;
             sInstance = t;
             if (sidecar)
             {
@@ -157,6 +185,8 @@ namespace Atlas
             if (t.mPager)
                 Say("atlas:mw pager quit loads=" + t.mPage.Loads + " drops=" + t.mPage.Drops + " lots=" + t.mPage.LotsLoaded + " lotsDropped=" + t.mPage.LotsDropped
                     + " worldObjs=" + t.mPage.WorldObjsLoaded + " loaded=" + t.mPage.Loaded.Count + " queue=" + t.mPage.Queue.Count);
+            MultiWindowSlots.sTable = null;
+            if (t.mSameSlot) Say("atlas:mw sameslot quit asked=" + MultiWindowSlots.sAsked + " no=" + MultiWindowSlots.sNo + " slots=" + t.mTableN + " (no hook asks yet)");
             if (t.mIsolate)
             {
                 t.IsolateOff("world quit");
@@ -220,6 +250,7 @@ namespace Atlas
             mSlots = slots;
             mLastN = n;
             if (mIsolate) IsolateSet();
+            if (mSameSlot) Table();
             if (mLoadPending) { mLoadPending = false; SidecarRebuild(n, e.Width, e.Height); }
             if (mPager) Page(n);
             if (mBudgetOn) Budget(free, MultiWindowNative.CommitMB(), plan, e.Width, e.Height);
@@ -275,6 +306,25 @@ namespace Atlas
             mPageKey = key; mPageLines++; mPageLast = tick;
             Say("atlas:mw pager wanted " + mPage.Wanted + " squares, loaded " + mPage.Loaded.Count + ", queue " + mPage.Queue.Count + ", drop queue " + mPage.DropQueue.Count
                 + " | step +" + (mPage.Loads - l0) + " -" + (mPage.Drops - d0) + " | lots in " + mPage.LotsLoaded + " out " + mPage.LotsDropped + ", world-lot objects " + mPage.WorldObjsLoaded);
+        }
+
+        // MW-10: the live rectangles of every location and pocket as one snapshot for InSameSlot
+        void Table()
+        {
+            int k = 0, need = mTrack.Locations.Count + mTrack.Pockets.Count;
+            if (need > mEntries.Length) mEntries = new MwSameSlotCore.Entry[need * 2];
+            foreach (MwTrackCore.Location l in mTrack.Locations)
+            {
+                MwPageCore.Rect r = MwPageCore.LiveRect(l.MinX, l.MinZ, l.MaxX, l.MaxZ, l.Tier / 2f);
+                mEntries[k++] = new MwSameSlotCore.Entry { Id = l.Id, X0 = r.X0, Z0 = r.Z0, X1 = r.X1, Z1 = r.Z1 };
+            }
+            int pid = 100;
+            foreach (MwTrackCore.Pocket p in mTrack.Pockets)
+                mEntries[k++] = new MwSameSlotCore.Entry { Id = pid++, X0 = p.X - kPocketHalfM, Z0 = p.Z - kPocketHalfM, X1 = p.X + kPocketHalfM, Z1 = p.Z + kPocketHalfM };
+            MultiWindowSlots.sTable = new MwSameSlotCore.Table(mEntries, k);
+            if (k == mTableN) return;
+            mTableN = k;
+            Say("atlas:mw sameslot table " + k + " slots" + (k < 2 ? " (fewer than two: InSameSlot answers true)" : "") + "; asked " + MultiWindowSlots.sAsked + ", no " + MultiWindowSlots.sNo + "; no hook asks yet");
         }
 
         // MW-6: the camera location's live rectangle to the hooks; off when no location holds the selected Sim
