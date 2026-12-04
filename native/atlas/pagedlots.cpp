@@ -641,7 +641,7 @@ static int In(u64 guid, const char* world, int mode) {
       r = T4(slot, lot, g.ctx, g.table, g.set, &flag);
       tLoad = Now() - tLoad;
       if (ps > 0) { int inexact = 0, now[2]; AtlasRebaseShiftNow(now); const int mv = AtlasRebasePageInEnd(&inexact);   // before EA's scene add
-        Log("p1 in: shift: page frame (%d, %d), window (%d, %d): %d objects moved, %d inexact left in place", rec[0], rec[1], now[0], now[1], mv, inexact); }
+        Log("p1 in: shift: page frame (%d, %d), window (%d, %d): %d objects moved (%d rounded to the nearest float)", rec[0], rec[1], now[0], now[1], mv, inexact); }
       if (mode) LoaderAAfter(lot);
       ctxOk = g.ctx[0x14];
       if (Readable(script, 0x5C)) { eaRaw = *(const unsigned __int64*)(DWORD_PTR)(script + 0x50); eaMode = RD(script + 0x58); } // EA's own stopwatch, before the set goes

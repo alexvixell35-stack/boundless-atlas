@@ -94,10 +94,18 @@ static bool UhPush(DWORD addr, DWORD v0, DWORD v1, int kind) {
   }
   UhVal& x = g_uh.v[g_uh.n++]; x.addr = addr; x.v0 = v0; x.v1 = v1; x.kind = (BYTE)kind; return true;
 }
-// a float slot moved by d: refused unless exact both ways (§8.1)
+// a float slot moved by d: a round trip needs it exact both ways (§8.1); a one-way slide writes the nearest float
+// (§8.8.43, the same answer as every other holder), refused only on a broken FPU state
+static long g_uhRounded;
+static bool UhShiftOk(float v, float d) {
+  if (Exact(v, d)) return true;
+  if (!g_r.oneWay) { g_uhWhy = "uh-binade"; return false; }
+  if (!OneUlp(v, d)) { g_uhWhy = "uh-rounding"; return false; }
+  g_uhRounded++; return true;
+}
 static bool UhPushF(DWORD addr, float d, int kind) {
   float v = RF(addr);
-  if (!Exact(v, d)) { g_uhWhy = "uh-binade"; return false; }
+  if (!UhShiftOk(v, d)) return false;
   if (!UhPush(addr, Bits(v), Bits(Sh(v, d)), kind)) { g_uhWhy = "uh-memory"; return false; }
   return true;
 }
@@ -236,7 +244,7 @@ static int UhLotEntry(DWORD e, DWORD lot, float dx, float dz, int w, int h, int 
   g_lotW2L((DWORD)(DWORD_PTR)g_uhLotLike, a); g_lotL2W((DWORD)(DWORD_PTR)g_uhLotLike, b);
   if (memcmp(a, (const void*)(DWORD_PTR)(e + 0xA0), 64) || memcmp(b, (const void*)(DWORD_PTR)(e + 0xE0), 64)) { g_uhWhy = "uh3-matrix-stale"; return -1; }
   float ox = RF(lot + 0x190), oz = RF(lot + 0x198);
-  if (!Exact(ox, dx) || !Exact(oz, dz)) { g_uhWhy = "uh-binade"; return -1; }
+  if (!UhShiftOk(ox, dx) || !UhShiftOk(oz, dz)) return -1;
   RF((DWORD)(DWORD_PTR)g_uhLotLike + 0x190) = Sh(ox, dx); RF((DWORD)(DWORD_PTR)g_uhLotLike + 0x198) = Sh(oz, dz);
   g_lotW2L((DWORD)(DWORD_PTR)g_uhLotLike, a); g_lotL2W((DWORD)(DWORD_PTR)g_uhLotLike, b);
   for (int i = 0; i < 16; i++) if (!UhPush(e + 0xA0 + 4 * i, RD(e + 0xA0 + 4 * i), Bits(a[i]), 2) || !UhPush(e + 0xE0 + 4 * i, RD(e + 0xE0 + 4 * i), Bits(b[i]), 2)) { g_uhWhy = "uh-memory"; return -1; }
@@ -299,7 +307,8 @@ static int UhGate(DWORD rw, DWORD wm, DWORD R, const Win& win, float dx, float d
   if (g_uhRoute) {
     long r0 = g_uhRoutes, p0 = g_uhRoutePts; int n0 = g_uh.n;
     rc78 = UhRoutes(win, dx, dz, oneWay); g_uh.routes = rc78 >= 0;
-    Log("UH-7 gate: routes %ld, points in the window %ld, values %d%s", g_uhRoutes - r0, g_uhRoutePts - p0, g_uh.n - n0, rc78 < 0 ? " (refused)" : "");
+    Log("UH-7 gate: routes %ld, points in the window %ld, values %d, rounded one-way values so far %ld%s%s%s", g_uhRoutes - r0, g_uhRoutePts - p0, g_uh.n - n0, g_uhRounded,
+        rc78 < 0 ? " (refused: " : "", rc78 < 0 && g_uhWhy ? g_uhWhy : "", rc78 < 0 ? ")" : "");
   }
   if (rc78 >= 0 && g_uhLoose) {
     long f0 = g_uhLooseFps; int n0 = g_uh.n;
@@ -658,7 +667,7 @@ static int UhFogShift(DWORD som, float dx, float dz) {
     if (++n > 0x10000) return -1;
     if (!UhFogGate(q)) continue;
     float x = RF(q + 0x10), z = RF(q + 0x18);
-    if (!Exact(x, dx) || !Exact(z, dz)) return -2;
+    if (!UhShiftOk(x, dx) || !UhShiftOk(z, dz)) return -2;
   }
   n = 0;
   for (DWORD b = 0; b < nb; b++) for (DWORD q = RD(bk + 4 * b); q; q = RD(q + 0x40)) {

@@ -51,6 +51,8 @@ function run(p: string, o: Opts): boolean {
       execFileSync('C:\\Windows\\SysWOW64\\rundll32.exe', [`atlas.asi,${o.exp}`], { cwd: dir, timeout: o.timeout * 1000, windowsHide: true, stdio: 'ignore' });
     } catch (e: any) {
       if (e.code === 'ETIMEDOUT' || e.signal) { console.log(`TIMEOUT after ${o.timeout}s`); bad = true; }
+      // a crash (0xC0000005) leaves only the first log line: no FAIL line to find, so the exit status itself fails the run
+      else if (typeof e.status === 'number') { console.log(`CRASH rundll32 exit 0x${(e.status >>> 0).toString(16).toUpperCase()}`); bad = true; }
     }
     const name = basename(statSync(p).isDirectory() ? p : src);
     console.log(`== ${name} ${createHash('sha256').update(readFileSync(src)).digest('hex')}`);

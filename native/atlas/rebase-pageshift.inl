@@ -23,7 +23,9 @@ static int PageShiftBegin(DWORD svc, DWORD bit, int dx, int dz) {
   g_psN = n; g_psD[0] = dx; g_psD[1] = dz; g_psArmed = 1;
   return 1;
 }
-// shifts the root transforms created since Begin; *inexact counts values left in place. Returns the number moved.
+// shifts the root transforms created since Begin; *inexact counts values rounded to the nearest float (one-way, §8.8.43:
+// a page-in never goes back). A value whose sum is not the nearest float (broken FPU state) is left in place, not counted
+// as moved. Returns the number moved.
 static int PageShiftEnd(DWORD svc, DWORD bit, int* inexact) {
   *inexact = 0;
   if (!g_psArmed) return 0;
@@ -34,7 +36,8 @@ static int PageShiftEnd(DWORD svc, DWORD bit, int* inexact) {
   for (int i = 0; it && i < n; i++) {
     if (bsearch(&it[i].id, g_psIds, g_psN, sizeof(u64), PsCmp)) continue;   // there before the load: already in the window frame
     const DWORD p = it[i].p; const float x = RF(p + 0x20), z = RF(p + 0x28);
-    if (!Exact(x, dx) || !Exact(z, dz)) { (*inexact)++; continue; }
+    if (!OneUlp(x, dx) || !OneUlp(z, dz)) continue;
+    if (!Exact(x, dx) || !Exact(z, dz)) (*inexact)++;
     RF(p + 0x20) = Sh(x, dx); RF(p + 0x28) = Sh(z, dz); moved++;
   }
   free(it); PsFree();
@@ -77,8 +80,8 @@ static void SelfCheckPageShift() {
   bool ok = true;
   for (int i = 0; i < NL - 1; i++) ok &= *(float*)(comps + (NO + i) * 0x40 + 0x20) == 300.25f + i - 32.0f && *(float*)(comps + (NO + i) * 0x40 + 0x28) == 400.75f + 64.0f;
   for (int i = 0; i < NO; i++) ok &= *(float*)(comps + i * 0x40 + 0x20) == 100.0f + i - 32.0f && *(float*)(comps + i * 0x40 + 0x28) == 264.5f;
-  Chk(moved == NL - 1 && ok, "pageshift: page out, slide, page in: new objects at the slid positions, live ones untouched");
-  Chk(inex == 1 && *(float*)(comps + (NO + NL - 1) * 0x40 + 0x20) == 1.0e9f, "pageshift: an inexact value is left in place and counted");
+  Chk(moved == NL && ok, "pageshift: page out, slide, page in: new objects at the slid positions, live ones untouched");
+  Chk(inex == 1 && *(float*)(comps + (NO + NL - 1) * 0x40 + 0x20) == (float)(1.0e9 - 32.0), "pageshift: an inexact value moves to the nearest float and is counted (§8.8.43)");
   Chk(!g_psArmed && !g_psIds, "pageshift: end frees the list");
   Chk(PageShiftEnd(S, 1, &inex) == 0 && inex == 0, "pageshift: end without begin does nothing");
   free(svc); free(objs); free(comps);
