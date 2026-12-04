@@ -87,6 +87,72 @@ static void SelfCheckMaskRt() {
   free(g_mkHBuf); g_mkH = h0; g_mkHBuf = hb0; g_mkHCols = hc0; g_mkHRows = hr0;
   g_mk = m0; g_mkForce = f0; g_mkBack = b0; g_r.mkSet = set0; g_r.mkEx[0] = ex0; g_r.mkEx[1] = ex1; g_shift[0] = sh0; g_shift[1] = sh1;
 }
+// R-8's tables and its part of pass Rt on a rectangle: the 4 x 4 cell fake of SelfCheckTt as two slots of 2 x 4 cells,
+// the west one steps a cell east alone.
+static void SelfCheckMaskTt() {
+  static TtState tt0; tt0 = g_tt;
+  const MkState m0 = g_mk; const int f0 = g_mkForce, b0 = g_mkBack, set0 = g_r.mkSet, ex0 = g_r.mkEx[0], ex1 = g_r.mkEx[1], inf0 = g_inferred, ts0 = g_terrainSlide, act0 = g_ttActive, sh0 = g_ttShift[0], sh1 = g_ttShift[1];
+  const Win w0 = g_r.win[0]; void (*mw0)(DWORD, const float*) = g_modelWrite; const LONG runs0 = g_ttRuns;
+  int* const h0 = g_mkH; int* const hb0 = g_mkHBuf; const int hc0 = g_mkHCols, hr0 = g_mkHRows;
+  g_inferred = 1; g_terrainSlide = 1; g_modelWrite = TtFakeModelWrite; g_ttShift[0] = g_ttShift[1] = 0; g_mkForce = 0; g_mkBack = 0; g_mk.slot = 0; g_mkH = NULL; g_mkHBuf = NULL; g_r.mkSet = 0;
+  const Win w = { 0.0f, 1024.0f, 0.0f, 1024.0f }; g_r.win[0] = w;
+  TtFake f; memset(&f, 0, sizeof f); TtFakeBuild(f, 0);
+  // the east half gets content of its own, so a write there shows
+  auto fill = [](BYTE* base, int esz, int tw, int th, int x0) { for (int z = 0; z < th; z++) for (int x = x0; x < 2 * x0; x++) for (int b = 0; b < esz; b++) base[((size_t)z * tw + x) * esz + b] = (BYTE)(x * 7 + z * 13 + b + 1); };
+  fill(f.tIdx, 4, 256, 256, 128); fill(f.tUni, 1, 256, 256, 128); fill(f.lay0, 4, 64, 64, 32); fill(f.lay1, 4, 64, 64, 32); fill(f.gd, 2, kFgw, kFgh, 128); fill(f.gl0, 1, kFgw, kFgh, 128); fill(f.gl1, 1, kFgw, kFgh, 128);
+  const bool gate = TtGateW(f, 256, 0, w) == 0 && g_ttActive == 1;
+  const DWORD G = A32(f.G);
+  struct Tab { BYTE* live; int esz, tw, th, k; BYTE* snap; };
+  Tab tabs[] = { { f.vec, 4, 4, 4, 1 }, { f.recs, 16, 4, 4, 1 }, { f.tIdx, 4, 256, 256, 64 }, { f.tUni, 1, 256, 256, 64 }, { f.lay0, 4, 64, 64, 16 }, { f.lay1, 4, 64, 64, 16 },
+                 { f.gd, 2, kFgw, kFgh, 64 }, { f.gl0, 1, kFgw, kFgh, 64 }, { f.gl1, 1, kFgw, kFgh, 64 } };
+  const int nTabs = (int)(sizeof tabs / sizeof tabs[0]);
+  for (int i = 0; i < nTabs; i++) { const size_t nb = (size_t)tabs[i].tw * tabs[i].th * tabs[i].esz; tabs[i].snap = (BYTE*)malloc(nb); memcpy(tabs[i].snap, tabs[i].live, nb); }
+  BYTE* desc0 = (BYTE*)malloc(0x70 * 16); memcpy(desc0, f.desc, 0x70 * 16);
+  DWORD own0[4]; memcpy(own0, f.owner + 0x148, 16);
+  const mwm::Rect west = { 0, 0, 2, 4 }, east = { 2, 0, 4, 4 };
+  // is the live table the snapshot rotated inside the slot (and nothing else)?
+  auto rotated = [&](int from, int to, const mwm::Rect& rc, int cells) { bool ok = true;
+    for (int i = from; i < to; i++) { const Tab& t = tabs[i]; const size_t nb = (size_t)t.tw * t.th * t.esz; BYTE* x = (BYTE*)malloc(nb); BYTE* tmp = (BYTE*)malloc(nb);
+      memcpy(x, t.snap, nb); mwm::RotSub(x, tmp, t.esz, t.tw, mwm::Scale(rc, t.k), cells * t.k, 0); ok &= !memcmp(x, t.live, nb); free(x); free(tmp); }
+    return ok; };
+  g_mk.slot = 1; g_mk.r = west; g_mk.cols = 4; g_mk.rows = 4;
+  const bool ran = TtTables(256.0f, 0.0f) == 1;
+  Chk(gate && ran && rotated(0, 6, west, 1), "mask R-8: cell slots, road records, type map and blend layers rotate inside the slot; nothing outside it changes");
+  bool dIn = true, dOut = true, mIn = true, mOut = true;
+  for (int i = 0; i < 16; i++) { const int x = i % 4, src = (i / 4) * 4 + (x + 1) % 2; const DWORD d = A32(f.desc) + 0x70 * i, m = A32(f.models) + 0x2D0 * i;
+    if (x < 2) { const BYTE* s = desc0 + 0x70 * src;
+      dIn &= RD(d) == *(const DWORD*)s + 256 && RD(d + 4) == *(const DWORD*)(s + 4) && RF(d + 0x10) == *(const float*)(s + 0x10) + 256.0f && RF(d + 0x20) == *(const float*)(s + 0x20) + 256.0f && RF(d + 0x28) == *(const float*)(s + 0x28);
+      mIn &= RF(m + 0xB0) == (float)(256 * x + 128 + 256) && RF(m + 0xB8) == (float)(256 * (i / 4) + 128); }
+    else { dOut &= !memcmp((const void*)(DWORD_PTR)d, desc0 + 0x70 * i, 0x70); mOut &= RF(m + 0xB0) == (float)(256 * x + 128); } }
+  Chk(dIn && dOut, "mask R-8: the slot's descriptors move with their cells and take the step; the other slot's are byte for byte as before");
+  Chk(mIn && mOut, "mask R-8: only the slot's cell models are written");
+  Chk(g_ttShift[0] == 0 && g_ttShift[1] == 0 && !memcmp(own0, f.owner + 0x148, 16), "mask R-8: the whole grid's terrain shift and the grid's own rectangle stand");
+  Chk(g_mkH && mwm::ShiftAt(g_mkH, 4, 4, 300, 700, 0) == 256 && mwm::ShiftAt(g_mkH, 4, 4, 100, 100, 0) == 256 && mwm::ShiftAt(g_mkH, 4, 4, 600, 100, 0) == 0 && mwm::ShiftAt(g_mkH, 4, 4, 300, 700, 1) == 0,
+      "mask R-8: the step is the slot's extra in the site H table, for its cells only");
+  Chk(RD(A32(f.keys)) == 1 && RD(A32(f.keys) + 8) == 4, "mask R-8: a road key's descriptor index goes round the slot (0 -> 1, 5 -> 4), not round the grid");
+  // G under the routing lock: grids, tree cells, the reverse map's key copy, the lot shoreline, the body seed, a polygon
+  const int cellAt = 10 * kFgw + 100 / 4;
+  const bool g1 = TtGrid(G, 32, 256.0f, 0.0f) == 1;
+  Chk(g1 && rotated(6, 9, west, 1), "mask R-8: G's cells and layer grids rotate inside the slot (the padding column and the other slot stand)");
+  Chk(RD(A32(f.nA) + 0x18) == (DWORD)(cellAt + 64) && RD(A32(f.nA) + 0x1C) == 0xFFFFFFFF && RD(A32(f.nB) + 0x14) == ((DWORD)(35 + 8) << 16 | 5) && RD(A32(f.nB) + 0x18) == (DWORD)(cellAt + 64)
+      && RD(A32(f.cv)) == (DWORD)(cellAt + 64) && RD(A32(f.cv) + 4) == (DWORD)(cellAt + kFgw + 64) && RD(G + 0x39C + 8 * 3) == (DWORD)(cellAt + 64) && RF(A32(f.dv)) == 356.0f && RF(A32(f.dv) + 8) == 40.0f,
+      "mask R-8: the slot's tree cells, key copy, lot shoreline, body seed and polygon point take the step; an unset cell (-1) stays");
+  // the same entries seen from the other slot: its own step must not move them
+  g_mk.r = east;
+  const bool g2 = TtGrid(G, 32, 256.0f, 0.0f) == 1 && RD(A32(f.nA) + 0x18) == (DWORD)(cellAt + 64) && RD(A32(f.nB) + 0x14) == ((DWORD)(35 + 8) << 16 | 5) && RD(A32(f.cv) + 4) == (DWORD)(cellAt + kFgw + 64) && RF(A32(f.dv)) == 356.0f;
+  g_mkBack = 1; const bool g3 = TtGrid(G, 32, -256.0f, 0.0f) == 1; g_mkBack = 0;
+  Chk(g2 && g3 && rotated(6, 9, west, 1), "mask R-8: a step of the other slot leaves this slot's entries and grids alone, and comes back");
+  // the rollback of the west slot's step: tables, extra, models and G as at the gate
+  g_mk.r = west;
+  g_mkBack = 1; const bool u1 = TtGrid(G, 32, -256.0f, 0.0f) == 1; g_mkBack = 0;
+  const bool u2 = TtTables(-256.0f, 0.0f) == 1;
+  Chk(u1 && u2 && TtHash() == g_tt.hash0 && mwm::ShiftAt(g_mkH, 4, 4, 300, 700, 0) == 0 && rotated(0, 9, west, 0), "mask R-8: the inverse step restores every table (terrain hash as at the gate) and takes the extra back");
+  for (int i = 0; i < nTabs; i++) free(tabs[i].snap);
+  free(desc0); TtFakeFree(f);
+  free(g_mkHBuf); g_mkH = h0; g_mkHBuf = hb0; g_mkHCols = hc0; g_mkHRows = hr0;
+  g_tt = tt0; g_mk = m0; g_mkForce = f0; g_mkBack = b0; g_r.mkSet = set0; g_r.mkEx[0] = ex0; g_r.mkEx[1] = ex1; g_inferred = inf0; g_terrainSlide = ts0; g_ttActive = act0; g_ttShift[0] = sh0; g_ttShift[1] = sh1;
+  g_r.win[0] = w0; g_modelWrite = mw0; g_ttRuns = runs0;
+}
 static void SelfCheckMask() {
   unsigned seed = 4242; auto rnd = [&seed](int n) { seed = seed * 1664525u + 1013904223u; return (int)((seed >> 8) % (unsigned)n); };
   // ---- blocker 3: the sub-grid rotation against Rotate (pass Rt: chunk table, colour index) and TtRot (R-8 tables, G) ----
@@ -192,4 +258,5 @@ static void SelfCheckMask() {
       g_spGrid = gr0; g_quiet = q0; g_mk = m0; }
     free(g_mkHBuf); g_mkH = h0; g_mkHBuf = b0; g_mkHCols = c0; g_mkHRows = r0; g_ttShift[0] = s0; g_ttShift[1] = s1; g_r7Src = src0; g_r7Calls[7] = calls0; }
   SelfCheckMaskRt();
+  SelfCheckMaskTt();
 }

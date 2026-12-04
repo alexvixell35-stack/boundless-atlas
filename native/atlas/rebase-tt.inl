@@ -47,7 +47,7 @@ struct TtState {
   DWORD vec, desc, recs; int nRecs; DWORD keys; int nKeys;
   DWORD tIdx, tUni; int tStride, tRows;            // type map (0 = none)
   DWORD lay[64]; int nLay, tw, th;                 // blend layer tables
-  DWORD model[1024]; DWORD mox[1024], moz[1024]; int nModel;
+  DWORD model[1024]; DWORD mox[1024], moz[1024]; int nModel; WORD mcell[1024];   // mcell: the cell slot of each model at the gate (MW-2)
   int gw, gh; DWORD gLay[32]; int nGLay;           // G
   int tabDone[2], gridDone[2], s0[2];   // s0: g_ttShift at the gate
   DWORD hash0;
@@ -83,17 +83,41 @@ template <class F> static int TtWalk(DWORD anchor, F fn) {
 static void TtAddIdx(DWORD a, int d) { if (RD(a) != 0xFFFFFFFF) RD(a) += (DWORD)d; }
 
 // ---- G (pass Rt, routing lock held) ----
+// MW-2: a rotation that stays inside the armed rectangle (the rectangle in the table's own elements, MkTab); without a
+// mask, or with the whole grid armed, it is TtRot. 0 = no memory, or a table that does not fit the armed grid.
+static int TtRotIn(DWORD base, int esz, int w, int h, int sx, int sz) {
+  mwm::Rect e;
+  if (!base || w <= 0 || h <= 0 || (!sx && !sz)) return 1;
+  if (!MkTab(w, h, &e)) return TtRot(base, esz, w, h, sx, sz);
+  if (e.i1 <= e.i0 || e.j1 <= e.j0) return 0;
+  void* tmp = TtBuf((size_t)(e.i1 - e.i0) * (e.j1 - e.j0) * esz); if (!tmp) return 0;
+  mwm::RotSub((void*)(DWORD_PTR)base, tmp, esz, w, e, sx, sz);
+  return 1;
+}
+// MW-2: is a point in metres the slot's? e4: the slot in cells of 4 m from the window's corner. As MkKeyIn: undoing a
+// step, the point counts where the step puts it.
+static bool MkPtIn(const mwm::Rect& e4, float px, float pz, float dx, float dz) {
+  if (g_mkForce) return true;
+  if (g_mkBack) { px += dx; pz += dz; }
+  const float x = (px - g_r.win[0].x0) / 4.0f, z = (pz - g_r.win[0].z0) / 4.0f;
+  return x >= (float)e4.i0 && x < (float)e4.i1 && z >= (float)e4.j0 && z < (float)e4.j1;
+}
 static int TtGrid(DWORD G, int rw, float dx, float dz) {
   if (!g_tt.owner) return 0;   // empty state: no gate passed, so no G layers were listed
   const int W = g_tt.gw, H = g_tt.gh, cx = (int)dx / 4, cz = (int)dz / 4, dC = cz * W + cx;
-  const DWORD addKey = (DWORD)(((int)dz / 32) * rw + (int)dx / 32) << 16;
-  if (!TtRot(RD(G + 0x1C), 2, W, H, cx, cz)) return 0;
-  for (int i = 0; i < g_tt.nGLay; i++) if (!TtRot(g_tt.gLay[i], 1, W, H, cx, cz)) return 0;
-  if (TtWalk(G + 0x30, [&](DWORD q) { TtAddIdx(q + 0x18, dC); TtAddIdx(q + 0x1C, dC); }) < 0) return 0;
-  if (TtWalk(G + 0x4C, [&](DWORD q) { RD(q + 0x14) += addKey; TtAddIdx(q + 0x18, dC); TtAddIdx(q + 0x1C, dC); }) < 0) return 0;
-  if (TtWalk(G + 0x68, [&](DWORD q) { for (DWORD p = RD(q + 0x18), e = RD(q + 0x1C); p && p < e; p += 4) TtAddIdx(p, dC); }) < 0) return 0;
-  for (int i = 0; i < 128; i++) if (RD(G + 0x39C + 8 * i + 4)) TtAddIdx(G + 0x39C + 8 * i, dC);
-  if (g_inferred && TtWalk(G + 0x7D4, [&](DWORD q) { for (DWORD p = RD(q + 0x20), e = RD(q + 0x24); p && p < e; p += 16) { RF(p) = Sh(RF(p), dx); RF(p + 8) = Sh(RF(p + 8), dz); } }) < 0) return 0;
+  const int dChunk = ((int)dz / 32) * rw + (int)dx / 32;
+  const DWORD addKey = (DWORD)dChunk << 16;
+  // MW-2: with a mask only the slot's entries move: e in cells of 4 m, ec in routing chunks (8 cells a side)
+  mwm::Rect e, ec; const bool mk = MkTab(W, H, &e); if (mk) MkTab(rw, H / 8, &ec);
+  auto add = [&](DWORD a) { if (!mk || (RD(a) != 0xFFFFFFFF && MkKeyIn(e, (int)RD(a), W, dC))) TtAddIdx(a, dC); };
+  if (!TtRotIn(RD(G + 0x1C), 2, W, H, cx, cz)) return 0;
+  for (int i = 0; i < g_tt.nGLay; i++) if (!TtRotIn(g_tt.gLay[i], 1, W, H, cx, cz)) return 0;
+  if (TtWalk(G + 0x30, [&](DWORD q) { add(q + 0x18); add(q + 0x1C); }) < 0) return 0;
+  if (TtWalk(G + 0x4C, [&](DWORD q) { if (!mk || MkKeyIn(ec, (int)(RD(q + 0x14) >> 16), rw, dChunk)) RD(q + 0x14) += addKey; add(q + 0x18); add(q + 0x1C); }) < 0) return 0;
+  if (TtWalk(G + 0x68, [&](DWORD q) { for (DWORD p = RD(q + 0x18), z = RD(q + 0x1C); p && p < z; p += 4) add(p); }) < 0) return 0;
+  for (int i = 0; i < 128; i++) if (RD(G + 0x39C + 8 * i + 4)) add(G + 0x39C + 8 * i);
+  if (g_inferred && TtWalk(G + 0x7D4, [&](DWORD q) { for (DWORD p = RD(q + 0x20), z = RD(q + 0x24); p && p < z; p += 16)
+        if (!mk || MkPtIn(e, RF(p), RF(p + 8), dx, dz)) { RF(p) = Sh(RF(p), dx); RF(p + 8) = Sh(RF(p + 8), dz); } }) < 0) return 0;
   return 1;
 }
 static DWORD TtGridHash(DWORD G) {
@@ -109,8 +133,10 @@ static DWORD TtGridHash(DWORD G) {
 }
 
 // ---- the tables (end of pass T, one slice) ----
-static void TtModels(float sx, float sz) {   // sx, sz: the shift the models must stand at (relative to the gate)
+// rc (MW-2): only the models of the cells that stood in this rectangle at the gate
+static void TtModels(float sx, float sz, const mwm::Rect* rc = NULL) {   // sx, sz: the shift the models must stand at (relative to the gate)
   for (int i = 0; i < g_tt.nModel; i++) {
+    if (rc && !mwm::Has(*rc, g_tt.mcell[i] % g_tt.cols, g_tt.mcell[i] / g_tt.cols)) continue;
     DWORD m = g_tt.model[i];
     __declspec(align(16)) float mm[16]; memcpy(mm, (const void*)(DWORD_PTR)(m + 0x80), 64);
     mm[12] = Sh(Flt(g_tt.mox[i]), sx); mm[14] = Sh(Flt(g_tt.moz[i]), sz);
@@ -121,21 +147,36 @@ static int TtTables(float dx, float dz) {
   // empty state (no gate passed, e.g. a refused gate): nothing to move; the owner read below would be a null read (TtTables+0xC6)
   if (!g_tt.owner) return 0;
   const int sx = (int)dx / 256, sz = (int)dz / 256, n = g_tt.cols * g_tt.rows;
-  if (!TtRot(g_tt.vec, 4, g_tt.cols, g_tt.rows, sx, sz) || !TtRot(g_tt.desc, 0x70, g_tt.cols, g_tt.rows, sx, sz)) return 0;
+  // MW-2: with a mask, the cells of the slot's rectangle rc only; part = the slot is not the whole grid
+  mwm::Rect rc; const bool mk = MkTab(g_tt.cols, g_tt.rows, &rc), part = mk && !mwm::IsFull(rc, g_tt.cols, g_tt.rows);
+  if (!TtRotIn(g_tt.vec, 4, g_tt.cols, g_tt.rows, sx, sz) || !TtRotIn(g_tt.desc, 0x70, g_tt.cols, g_tt.rows, sx, sz)) return 0;
   for (int i = 0; i < n; i++) {
+    if (mk && !mwm::Has(rc, i % g_tt.cols, i / g_tt.cols)) continue;
     DWORD d = g_tt.desc + 0x70 * i;
     RD(d) += (DWORD)(int)dx; RD(d + 4) += (DWORD)(int)dz;
     RF(d + 0x10) = Sh(RF(d + 0x10), dx); RF(d + 0x14) = Sh(RF(d + 0x14), dz);
     RF(d + 0x20) = Sh(RF(d + 0x20), dx); RF(d + 0x28) = Sh(RF(d + 0x28), dz);
     DWORD s = RD(d + 0x38); if (s) { RF(s + 0x10) = Sh(RF(s + 0x10), dx); RF(s + 0x18) = Sh(RF(s + 0x18), dz); }
   }
-  if (g_tt.nRecs && !TtRot(g_tt.recs, 16, g_tt.cols, g_tt.rows, sx, sz)) return 0;
+  if (g_tt.nRecs && !TtRotIn(g_tt.recs, 16, g_tt.cols, g_tt.rows, sx, sz)) return 0;
   if (g_inferred) for (int i = 0; i < g_tt.nKeys; i++) {
     DWORD k = g_tt.keys + 8 * i, lo = RD(k);
-    if (lo < (DWORD)n) RD(k) = (DWORD)((((int)(lo / g_tt.cols) + sz) % g_tt.rows + g_tt.rows) % g_tt.rows * g_tt.cols + (((int)(lo % g_tt.cols) + sx) % g_tt.cols + g_tt.cols) % g_tt.cols);
+    if (lo >= (DWORD)n) continue;
+    const int x = (int)(lo % g_tt.cols), z = (int)(lo / g_tt.cols);
+    if (!mk) RD(k) = (DWORD)(((z + sz) % g_tt.rows + g_tt.rows) % g_tt.rows * g_tt.cols + ((x + sx) % g_tt.cols + g_tt.cols) % g_tt.cols);
+    else if (mwm::Has(rc, x, z)) RD(k) = (DWORD)((rc.j0 + mwm::Mod(z - rc.j0 + sz, rc.j1 - rc.j0)) * g_tt.cols + rc.i0 + mwm::Mod(x - rc.i0 + sx, rc.i1 - rc.i0));   // around the slot, as its descriptors went
   }
-  if (g_tt.tIdx && (!TtRot(g_tt.tIdx, 4, g_tt.tStride, g_tt.tRows, (int)dx / 4, (int)dz / 4) || !TtRot(g_tt.tUni, 1, g_tt.tStride, g_tt.tRows, (int)dx / 4, (int)dz / 4))) return 0;
-  for (int i = 0; i < g_tt.nLay; i++) if (!TtRot(g_tt.lay[i], 4, g_tt.tw, g_tt.th, (int)dx / 16, (int)dz / 16)) return 0;
+  if (g_tt.tIdx && (!TtRotIn(g_tt.tIdx, 4, g_tt.tStride, g_tt.tRows, (int)dx / 4, (int)dz / 4) || !TtRotIn(g_tt.tUni, 1, g_tt.tStride, g_tt.tRows, (int)dx / 4, (int)dz / 4))) return 0;
+  for (int i = 0; i < g_tt.nLay; i++) if (!TtRotIn(g_tt.lay[i], 4, g_tt.tw, g_tt.th, (int)dx / 16, (int)dz / 16)) return 0;
+  if (part) {
+    // one slot moved: the grid's own rectangle (owner +0x148) and the whole grid's shift stand; the slot's cells get
+    // the step as their extra (site H subtracts it), and only their models are written
+    MkSlotShift(0);   // the gate value is read before the table steps
+    if (!MkShiftStep(g_tt.cols, g_tt.rows, rc, (int)dx, (int)dz)) return 0;
+    int ex = 0, ez = 0; mwm::ShiftOf(g_mkH, g_tt.cols, rc, &ex, &ez);
+    TtModels((float)(ex - g_r.mkEx[0]), (float)(ez - g_r.mkEx[1]), &rc);
+    return 1;
+  }
   DWORD r = g_tt.owner + 0x148;
   if (RD(r + 8) != RD(r) && RD(r + 0xC) != RD(r + 4)) { RD(r) += (DWORD)(int)dx; RD(r + 4) += (DWORD)(int)dz; RD(r + 8) += (DWORD)(int)dx; RD(r + 0xC) += (DWORD)(int)dz; }
   g_ttShift[0] += (int)dx; g_ttShift[1] += (int)dz;
@@ -260,7 +301,7 @@ static int TtShape(DWORD owner, DWORD wm, DWORD G, const Win& win, const Item* P
     DWORD m = RD(c + 0x6C), s = RD(c + 0x70);
     if (m) {
       if (!Readable(m, 0x2D0) || RD(m) != 0x00FF97F8 || RD(m + 0x100) || TtIn(sV, nV, m) || t.nModel >= 1024) TT_NO("r8-cell-model-shape");
-      t.model[t.nModel] = m; t.mox[t.nModel] = RD(m + 0xB0); t.moz[t.nModel] = RD(m + 0xB8); t.nModel++;
+      t.model[t.nModel] = m; t.mcell[t.nModel] = (WORD)i; t.mox[t.nModel] = RD(m + 0xB0); t.moz[t.nModel] = RD(m + 0xB8); t.nModel++;
     }
     if (s && !TtIn(sP, nP, s)) TT_NO("r8-cell-shape-not-in-physics");
     DWORD ds = RD(d + 0x38); if (ds && !Readable(ds, 0x20)) TT_NO("r8-descriptor-shape");

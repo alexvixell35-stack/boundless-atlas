@@ -364,6 +364,7 @@ static bool MkTab(int w, int h, mwm::Rect* e) {
 // delta (g_mkBack): where the step puts it, because a key that left the rectangle's index range has to come back and
 // nothing else stands there (the guard round a slot is empty).
 static bool MkKeyIn(const mwm::Rect& e, int li, int w, int delta) {
+  if (g_mkForce) return true;   // run 5: the rectangle is the whole key space, as the whole-window pass has it
   if (g_mkBack) li += delta;
   return w > 0 && li >= 0 && mwm::Has(e, li % w, li / w);
 }
