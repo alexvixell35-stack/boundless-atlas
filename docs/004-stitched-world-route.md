@@ -278,11 +278,15 @@ Format notes (little-endian; "string" = u32 character count + UTF-16):
   slot, u16 id, u8 flag; an id is the 1-based position of a record when lists 1-4 are read as one row. List 5: u32
   piece id, u64 object id, u8 (bridges [inferred]: Setra 8, Isla Paradiso 2, Champs Les Sims 1). A road type is a
   string and seven textures, each two resource keys (32 bytes), two f32 and two strings. The low 16 bits of a kind
-  are the 1-based road type (0 = none) [inferred: never above the type count], except 100: a road laid in CAW
-  with no road texture set added gets kind 100 and the file has 0 road types [verified (file): the AtlasSlide4096
-  roads job save, 2026-12-04, 3,564 records all kind 100, 0 types, writes back byte for byte; that 100 means CAW's
-  built-in road look is inferred]. The tools keep 100 as it is (never renumbered on a join) and refuse any other
-  kind above the type count. Six 16-bit counts appear in the
+  are the 1-based road type (0 = none) [inferred: never above the type count], except 100 and up: a road laid in
+  CAW with no road texture set added gets one kind of 100 or more and the file has 0 road types [verified (file):
+  two runs of the same AtlasSlide4096 roads job, 2026-12-04: the 10:38 save has 3,564 records all kind 100, the
+  13:13 save 3,563 records all kind 110 (0x6E), both 0 types, both write back byte for byte; what picks 100 or 110
+  and that it means CAW's built-in road look are inferred]. CAW's `info` step counts roads per texture set, so
+  these saves print `roads=0 junctions=0` with the roads in the file (276 + 59 junctions, 2,626 + 602 pieces in the
+  13:13 save). EA's own saves use kind 0 when they have no road types (Great Sunset Valley, Sunset Valley). The
+  tools keep every kind of 100 or more as it is (never renumbered on a join or a window union, `roadTypeOf` = 0)
+  and refuse a kind of 1..99 above the type count. Six 16-bit counts appear in the
   file; docs/006 row 6 lists seven count loops in the loader, the seventh is not matched to a field [inferred: the
   seven textures]. Roads carry no height.
 - **0x90624C1B.** u16 version (14), f32 min x, f32 min z, u32 size x, u32 size z, then 21 bytes not decoded.

@@ -106,7 +106,7 @@ needs the Rd walk time in its `cost:` line. Switches:
   `[Rebase] SplitRender=1, HoldMain=0, HoldFallback=1, Offload=4` plus the slide switches. Every job needs its RESULT PASS,
   `cost:` and `cost classes:` lines. Pinned to the latest asi / mod set; repinned as the items below land. RUN FIRST: the
   set build (CAW road + routing jobs, docs/067). 2026-12-04: roads job PASS (827 steps), pack 459 lots, split 2 x 2 done
-  in staging (split now takes CAW's road kind 100 with 0 road types, docs/004 §3.7); next the per-region routing CAW job.
+  in staging (split now takes every CAW built-in road kind (100 and up, 110 in the 13:13 run) with 0 road types, docs/004 §3.7); next the per-region routing CAW job.
   The road gate at (3169.22, 2048) had no links: both gate roads ended at the junction centre, 6 m from every port, and
   CAW snaps only within 1 m of a port (docs/032 §1.2 [verified]). Fixed on `bugfix/gate-port-snap-1204`: the gate is a
   junction op plus two roads ending on ports 3 / 1 with `snap: end`; `seam-roads.ts check` (G1) flags the old job and

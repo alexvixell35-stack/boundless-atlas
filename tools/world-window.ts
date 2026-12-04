@@ -28,7 +28,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseBlend, parseLayerHeader, parseLot, parseRoads, parseWtxt, writeBlend, writeRoads, mergeRoads, type BlendMap, type Lot, type Roads, type Tile } from './world-stitch.ts';
+import { parseBlend, parseLayerHeader, parseLot, parseRoads, parseWtxt, roadTypeOf, writeBlend, writeRoads, mergeRoads, type BlendMap, type Lot, type Roads, type Tile } from './world-stitch.ts';
 import { LAYER_TYPES, T_OBJLIST, parseObjectList, rootsXZ, shiftObjectList, isRoot, placed, synthObjectList, type ObjRec } from './world-objects.ts';
 import * as wr from './world-regions.ts';
 import { pack } from './world-pack.ts';
@@ -102,7 +102,7 @@ export function unionRoads(parts: Roads[]): Roads {
   const m = mergeRoads(parts.map(roads => ({ roads, dx: 0, dz: 0 })));
   const typeKey = m.types.map(t => t.toString('hex')), first = new Map<string, number>(), types: Buffer[] = [], tmap = new Map<number, number>();
   typeKey.forEach((k, i) => { if (!first.has(k)) { first.set(k, types.length); types.push(m.types[i]); } tmap.set(i + 1, first.get(k)! + 1); });
-  const kind = (v: number) => (v & 0xffff ? ((v & ~0xffff) | tmap.get(v & 0xffff)!) >>> 0 : v);
+  const kind = (v: number) => (roadTypeOf(v) ? ((v & ~0xffff) | tmap.get(roadTypeOf(v))!) >>> 0 : v); // CAW's built-in kinds (>= 100) stay
   for (const l of recs(m)) for (const v of l) v.kind = kind(v.kind);
   m.types = types;
   const redirect = new Map<number, number>(), at = new Map<string, number>(), drop = new Set<number>();
@@ -455,6 +455,9 @@ const edit = (f: string, fn: (d: RD) => void) => { const d = readRD(f); fn(d); c
 const SC = 1 / 64;
 export function selfCheck() {
   Object.assign(wr.RULES, { mainM: 512 }); wr.TEST.processes = [];
+  // CAW's built-in road kinds (>= 100, no road types) survive a union; a typed kind is remapped
+  const caw = (k: number): Roads => ({ nodes: [[{ x: k, z: 0, a: 0, kind: k, links: [] }], []], pieces: [[], []], refs: [], types: [] });
+  assert.deepEqual(unionRoads([caw(110), caw(100)]).nodes[0].map(n => n.kind), [110, 100], 'CAW kinds kept by unionRoads');
   const tmp = mkdtempSync(join(tmpdir(), 'atlas-window-'));
   try {
     // a 3 x 3 set: lots inside the window, one crossing its edge, a road with a gate on the x seam 1|2 (block x 1024)
