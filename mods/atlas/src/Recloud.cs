@@ -1,23 +1,26 @@
 // Re-cloud on demand, game half (docs/071 layer 2; rules in RecloudCore.cs). Idle unless atlas.asi runs with
 // [PagedLots] Probe=1 and [Stream] Recloud=1 (Native.StreamCfg(10) is then 1); off, nothing here runs.
 //
-// Once a second, from the P1 poll task: while no page is out, a trigger (the probe command "recloud <lot|auto>", memory
-// under [Stream] TriggerMB with Retain=1, or RecloudFarM) picks one loaded lot the never-list allows and pages it out
-// with P1's own "out" and "drop" (no second copy of the page-out: every P1 refusal applies, and P1 is the authority
-// for objects in use and open interactions). While our lot is out, the page-in rule is asked every second: a
-// household, selected or unknown-scope Sim or the camera inside FarM, a Sim on the lot, the lot becoming active or a
-// household lot, any unread fact, or a refused save brings it back through P1's "loadA" (EA's path "in" when loader A
-// refuses), then "verify" compares the census. A failed step or a census difference damages the P1 session (saves are
-// refused by the save guard) and turns re-cloud off for the session.
+// Once a second, from the P1 poll task: a trigger (the probe command "recloud <lot|auto>", memory under [Stream]
+// TriggerMB with Retain=1, or RecloudFarM) picks one loaded lot the never-list allows and pages it out with P1's own
+// "out" and "drop" (no second copy of the page-out: every P1 refusal applies, and P1 is the authority for objects in
+// use and open interactions). For every lot that is out, the page-in rule is asked every second: a household, selected
+// or unknown-scope Sim or the camera inside FarM, a Sim on the lot, the lot becoming active or a household lot, any
+// unread fact, or a refused save brings it back through P1's "loadA" (EA's path "in" when loader A refuses), then
+// "verify" compares the census. A failed step or a census difference damages the P1 session (saves are refused by the
+// save guard) and turns re-cloud off for the session.
+//
+// Several lots out ([Stream] RecloudMax, default 1): P1 describes one cycle, so before the next page-out the dropped
+// cycle is parked (PagedLots.Park) and resumed for its page-in (PagedLots.Resume). One lot pages in per second, a
+// household reason first. A second lot goes out only while no rebase can run.
 //
 // Household rule: nothing here touches a Sim, its route or its queue. A lot near a household, selected or unknown-scope
 // Sim is never paged out and comes back before such a Sim is within FarM. [Experimental] HouseholdToo has no effect.
-// Saves: the lot's page is session data, so the gate "p1-dropped" refuses a save while it is out and this file pages
-// the lot in after the refusal; nothing goes into the .sims3.
-// shortcut: one lot at a time, because P1 holds one page; upgrade when P1 keeps its page state per lot.
+// Saves: a lot's page is session data, so the gate "p1-dropped" refuses a save while any lot is out and this file pages
+// every lot in after the refusal, then holds re-cloud for a minute; nothing goes into the .sims3.
 // shortcut: lot size is its object count (no page bytes measured yet) and every lot starts with idle time 0.
 //
-// Leaks: the last-near map and the back-off map are dropped at world quit (WorldQuit, from Born.WorldQuit).
+// Leaks: the last-near map, the out list and the back-off map are dropped at world quit (WorldQuit, from Born.WorldQuit).
 using System;
 using System.Collections.Generic;
 using Sims3.Gameplay.Actors;
@@ -29,14 +32,15 @@ namespace Atlas
 {
     public static class Recloud
     {
-        const int kLines = 5, kScanMs = 5000, kRefusedScanMs = 30000;
+        const int kLines = 5, kScanMs = 5000, kRefusedScanMs = 30000, kSaveHoldMs = 60000;
         const float kOutFactor = 1.5f;   // page-out distance = FarM x this; page-in distance = FarM (RecloudCore.Hysteresis)
         static readonly RecloudCore.Session sSession = new RecloudCore.Session();
         static readonly PredictCore.Retention sRetain = new PredictCore.Retention();
         static readonly PredictCore.Limiter sLim = new PredictCore.Limiter();
         static readonly Dictionary<ulong, long> sNear = new Dictionary<ulong, long>();
+        static readonly List<ulong> sOut = new List<ulong>();   // our lots that are out, oldest first (one current in P1, the rest parked)
         static bool sStarted, sTestIn, sGaveUp;
-        static ulong sLot, sTestLot;     // our lot that is out; a lot a test asked for (ulong.MaxValue = auto)
+        static ulong sTestLot;           // a lot a test asked for (ulong.MaxValue = auto)
         static int sTrigger, sSeenRefused, sHeadroom = -1, sInByOther, sScans;
         static ulong sTickUs, sScanUs, sHeadroomUs;
 
@@ -53,11 +57,18 @@ namespace Atlas
                     sStarted = true;
                     sRetain.TriggerMB = Native.StreamCfg(8); sRetain.ResumeMB = Native.StreamCfg(9);
                     Say("atlas:recloud script on version " + RecloudCore.kVersion + " FarM=" + Native.FarM() + " outM=" + Native.FarM() * kOutFactor + " RecloudFarM=" + Native.StreamCfg(11)
-                        + " Retain=" + Native.StreamCfg(7) + " TriggerMB=" + sRetain.TriggerMB + " ResumeMB=" + sRetain.ResumeMB + " (one lot at a time)");
+                        + " Retain=" + Native.StreamCfg(7) + " TriggerMB=" + sRetain.TriggerMB + " ResumeMB=" + sRetain.ResumeMB + " RecloudMax=" + Max() + " p1=" + Native.Version());
                 }
                 return true;
             }
             catch (Exception) { return false; }
+        }
+
+        // lots out at once: [Stream] RecloudMax (StreamCfg 15; an older atlas.asi answers -1), one without P1 version 4
+        static int Max()
+        {
+            if (!AtlasNative.Has(AtlasNative.kStream) || !AtlasNative.Has(AtlasNative.kP1)) return 1;   // never call a missing internal call (icall-guard-check)
+            return Native.Version() >= 4 ? Math.Max(1, Native.StreamCfg(15)) : 1;
         }
 
         // probe commands (PagedLots.Command): "recloud <lot|auto>", "recloud in", "recloud status"
@@ -66,7 +77,7 @@ namespace Atlas
             if (!On()) return "p1: RESULT REFUSED recloud is off ([Stream] Recloud=1 with [PagedLots] Probe=1)";
             string what = w.Length > 1 ? w[1] : "status";
             if (what == "status") return "p1: RESULT PASS recloud " + Status();
-            if (what == "in") { sTestIn = true; return "p1: RESULT PASS recloud in queued lot=0x" + sLot.ToString("X16"); }
+            if (what == "in") { sTestIn = true; return "p1: RESULT PASS recloud in queued out=" + sOut.Count; }
             if (sSession.Off) return "p1: RESULT REFUSED recloud is off for the session: " + sSession.OffWhy;
             ulong id = ulong.MaxValue;
             if (what != "auto")
@@ -81,7 +92,7 @@ namespace Atlas
 
         static string Status()
         {
-            return "lot=0x" + sLot.ToString("X16") + " outs=" + sSession.Outs + " ins=" + sSession.Ins + " roundtrips=" + sSession.RoundTrips + " refused=" + sSession.Refused
+            return "out=" + sOut.Count + " parked=" + PagedLots.ParkedCount + " outs=" + sSession.Outs + " ins=" + sSession.Ins + " roundtrips=" + sSession.RoundTrips + " refused=" + sSession.Refused
                 + " failed=" + sSession.Failed + " in-retries=" + sSession.InRetries + " in-by-other=" + sInByOther + " scans=" + sScans + " near=" + sNear.Count + " backoff=" + sSession.BackOffCount
                 + (sSession.Off ? " off=" + sSession.OffWhy : "");
         }
@@ -113,7 +124,7 @@ namespace Atlas
             try
             {
                 f.Id = lot.LotId;
-                f.Loaded = !born.ContainsKey(f.Id) && PagedLots.OutLot() != f.Id && !lot.IsWorldLot;
+                f.Loaded = !born.ContainsKey(f.Id) && PagedLots.OutLot() != f.Id && !PagedLots.IsParked(f.Id) && !lot.IsWorldLot;
                 f.ActiveLot = lot == LotManager.ActiveLot || lot == LotManager.ActiveLotPending;
                 f.HouseholdLot = !f.ActiveLot && PagedLots.HouseholdRefusal(lot) != null;   // home, property, a household lives here, household unknown
                 f.Sims = lot.GetSimsCount();
@@ -162,9 +173,12 @@ namespace Atlas
             sTickUs = nowUs;
             long nowMs = (long)(nowUs / 1000);
             float inM = Native.FarM(), outM = inM * kOutFactor;
-            if (sLot != 0) { Out(nowMs, inM, outM); return; }
-            if (sSession.Off || PagedLots.OutLot() != 0 || PagedLots.Damaged) return;   // P1's one page is the probe's, or the session is damaged
-            if (!RecloudCore.Hysteresis(inM, outM) || !Predict.Allowed()) return;        // live, unpaused, no CAS, no build mode, no rebase
+            if (sOut.Count > 0 && InPass(nowUs, nowMs, inM, outM)) return;   // a page-in ran or is owed: no page-out this tick
+            if (sSession.Off || PagedLots.Damaged) return;
+            if (!RecloudCore.MayAdd(sOut.Count, Max(), AtlasNative.Has(AtlasNative.kRebase))) return;
+            ulong cur = PagedLots.OutLot();
+            if (cur != 0 && (PagedLots.DroppedLot() != cur || !sOut.Contains(cur))) return;   // P1's page is the probe's own, or not dropped yet
+            if (!RecloudCore.Hysteresis(inM, outM) || !Predict.Allowed()) return;             // live, unpaused, no CAS, no build mode, no rebase
             bool test = sTestLot != 0, memory = !test && MemoryTight(nowUs);
             float farOut = Math.Max(Native.StreamCfg(11), 0);
             if (farOut > 0f && farOut < outM) farOut = outM;
@@ -190,6 +204,7 @@ namespace Atlas
                 if (test) Say("atlas:recloud test-refused " + (lots.Count == 1 ? "lot=0x" + lots[0].Id.ToString("X16") + " never=" + RecloudCore.kNever[RecloudCore.Never(lots[0], outM)] : "no lot may re-cloud (" + lots.Count + " seen)"));
                 return;
             }
+            if (cur != 0 && !PagedLots.Park()) return;   // our dropped cycle makes room for the next page-out
             RecloudCore.Lot pick = order[0];
             sTrigger = RecloudCore.Trigger(pick, test, memory, farOut);
             string r = PagedLots.Run(PagedLots.kCmdOut, pick.Id);
@@ -198,8 +213,9 @@ namespace Atlas
                 r = PagedLots.Run(PagedLots.kCmdDrop, 0);
                 if (sSession.Result(RecloudCore.kStepDrop, pick.Id, r, nowMs))
                 {
-                    sLot = pick.Id; sSeenRefused = PagedLots.sDropRefused; sTestIn = false; sGaveUp = false;
-                    if (sLim.Take("out", kLines)) Say("atlas:recloud out lot=0x" + sLot.ToString("X16") + " why=" + RecloudCore.kTriggers[sTrigger] + " objects=" + (int)pick.AddrMB + " near=" + pick.NearM.ToString("F0") + " camera=" + pick.CameraM.ToString("F0") + " candidates=" + order.Count);
+                    if (sOut.Count == 0) { sSeenRefused = PagedLots.sDropRefused; sTestIn = false; sGaveUp = false; }
+                    sOut.Add(pick.Id);
+                    if (sLim.Take("out", kLines)) Say("atlas:recloud out lot=0x" + pick.Id.ToString("X16") + " why=" + RecloudCore.kTriggers[sTrigger] + " objects=" + (int)pick.AddrMB + " near=" + pick.NearM.ToString("F0") + " camera=" + pick.CameraM.ToString("F0") + " candidates=" + order.Count + " out=" + sOut.Count);
                     return;
                 }
                 PagedLots.AbandonWritten();   // the drop was refused: the lot is untouched, the written page is not needed
@@ -209,59 +225,81 @@ namespace Atlas
             else if (sLim.Take("refused", kLines)) Say("atlas:recloud refused lot=0x" + pick.Id.ToString("X16") + " why=" + RecloudCore.kTriggers[sTrigger] + ": " + r);
         }
 
-        // our lot is out: ask the page-in rule
-        static void Out(long nowMs, float inM, float outM)
+        // Our lots that are out: ask the page-in rule for each, page one in. True = nothing else this tick.
+        static bool InPass(ulong nowUs, long nowMs, float inM, float outM)
         {
-            if (PagedLots.DroppedLot() != sLot)
+            for (int i = sOut.Count - 1; i >= 0; i--)
             {
+                if (PagedLots.DroppedLot() == sOut[i] || PagedLots.IsParked(sOut[i])) continue;
                 // paged in by someone else (route-aware priority page-in, a harness command) or the world closed
                 sInByOther++;
-                Say("atlas:recloud in-by-other lot=0x" + sLot.ToString("X16") + " (P1 stage changed outside re-cloud; no verify here)");
-                sLot = 0;
-                return;
+                Say("atlas:recloud in-by-other lot=0x" + sOut[i].ToString("X16") + " (P1 stage changed outside re-cloud; no verify here)");
+                sOut.RemoveAt(i);
             }
+            if (sOut.Count == 0) return false;
             if (PagedLots.Damaged)
             {
-                if (!sGaveUp) { sGaveUp = true; Say("atlas:recloud gave-up lot=0x" + sLot.ToString("X16") + " the P1 session is damaged: the lot stays out, saves are refused, restart the game"); }
-                return;
+                if (!sGaveUp) { sGaveUp = true; Say("atlas:recloud gave-up out=" + sOut.Count + " the P1 session is damaged: the lots stay out, saves are refused, restart the game"); }
+                return true;
             }
             List<Vector3> viewers = new List<Vector3>();
-            bool known = Viewers(viewers);
-            Lot lot = PagedLots.FindLot(sLot);
-            RecloudCore.Lot f = lot == null ? null : Facts(lot, viewers, known, new Dictionary<ulong, bool>(), nowMs, outM);
-            if (f != null) f.Loaded = false;
-            int why = RecloudCore.PageIn(f, inM, PagedLots.sDropRefused != sSeenRefused, sTestIn);
-            if (why == RecloudCore.kStay) return;
+            bool known = Viewers(viewers), saveWanted = PagedLots.sDropRefused != sSeenRefused;
+            Dictionary<ulong, bool> none = new Dictionary<ulong, bool>();
+            int[] whys = new int[sOut.Count];
+            for (int i = 0; i < sOut.Count; i++)
+            {
+                Lot lot = PagedLots.FindLot(sOut[i]);
+                whys[i] = RecloudCore.PageIn(lot == null ? null : Facts(lot, viewers, known, none, nowMs, outM), inM, saveWanted, sTestIn);
+            }
+            int at = RecloudCore.First(whys);
+            if (at < 0) return false;
+            ulong id = sOut[at]; int why = whys[at];
             // a save is starting: no page-in under it (EA would write objects before their init); the gate refuses it
             bool saving;
             try { saving = Sims3.Gameplay.UI.Responder.Instance.OptionsModel.SaveGameInProgress; } catch (Exception) { saving = true; }
-            if (saving) return;
-            string r = PagedLots.Run(PagedLots.kCmdLoadA, 0);   // loader A or EA's path, sliced
-            if (RecloudCore.Classify(r) == RecloudCore.kRefused && PagedLots.DroppedLot() == sLot) r = PagedLots.Run(PagedLots.kCmdIn, 0);   // loader A's household rule or a save: EA's path at once
-            if (!sSession.Result(RecloudCore.kStepIn, sLot, r, nowMs))
+            if (saving) return true;
+            string r;
+            if (PagedLots.DroppedLot() != id)
             {
-                if (sSession.Off) Say("atlas:recloud off for the session: " + sSession.OffWhy + " lot=0x" + sLot.ToString("X16") + " (" + r + ")");
-                else if (sLim.Take("in-retry", kLines)) Say("atlas:recloud in-retry lot=0x" + sLot.ToString("X16") + " why=" + RecloudCore.kIns[why] + ": " + r);
-                if (PagedLots.DroppedLot() != sLot) sLot = 0;   // a failed page-in moved the stage: P1's damage flag owns the session now
-                return;
+                // the lot is parked: P1's current cycle makes room, then this one comes back as the current cycle
+                ulong cur = PagedLots.DroppedLot();
+                if (cur != 0 && (!sOut.Contains(cur) || !PagedLots.Park())) return true;   // the probe's own lot is never parked from here: wait for it
+                r = PagedLots.Resume(id);
+                if (RecloudCore.Classify(r) != RecloudCore.kPass)
+                {
+                    sSession.InRetries++;
+                    if (sLim.Take("in-retry", kLines)) Say("atlas:recloud in-retry lot=0x" + id.ToString("X16") + " why=" + RecloudCore.kIns[why] + ": " + r);
+                    return true;
+                }
             }
-            ulong id = sLot;
-            sLot = 0; sTestIn = false;
+            r = PagedLots.Run(PagedLots.kCmdLoadA, 0);   // loader A or EA's path, sliced
+            if (RecloudCore.Classify(r) == RecloudCore.kRefused && PagedLots.DroppedLot() == id) r = PagedLots.Run(PagedLots.kCmdIn, 0);   // loader A's household rule: EA's path at once
+            if (!sSession.Result(RecloudCore.kStepIn, id, r, nowMs))
+            {
+                if (sSession.Off) Say("atlas:recloud off for the session: " + sSession.OffWhy + " lot=0x" + id.ToString("X16") + " (" + r + ")");
+                else if (sLim.Take("in-retry", kLines)) Say("atlas:recloud in-retry lot=0x" + id.ToString("X16") + " why=" + RecloudCore.kIns[why] + ": " + r);
+                if (PagedLots.DroppedLot() != id) sOut.Remove(id);   // a failed page-in moved the stage: P1's damage flag owns the session now
+                return true;
+            }
+            sOut.Remove(id);
+            if (sOut.Count == 0) { sTestIn = false; sSeenRefused = PagedLots.sDropRefused; }
+            if (why == RecloudCore.kInSave) sScanUs = nowUs + (ulong)kSaveHoldMs * 1000;   // the player saves again: no new page-out under that save
             r = PagedLots.Run(PagedLots.kCmdVerify, 0);
             if (sSession.Result(RecloudCore.kStepVerify, id, r, nowMs))
             {
-                if (sLim.Take("roundtrip", kLines)) Say("atlas:recloud roundtrip lot=0x" + id.ToString("X16") + " PASS why=" + RecloudCore.kIns[why] + " (" + sSession.RoundTrips + " this session)");
-                return;
+                if (sLim.Take("roundtrip", kLines)) Say("atlas:recloud roundtrip lot=0x" + id.ToString("X16") + " PASS why=" + RecloudCore.kIns[why] + " (" + sSession.RoundTrips + " this session, " + sOut.Count + " still out)");
+                return true;
             }
             Say("atlas:recloud roundtrip lot=0x" + id.ToString("X16") + " FAIL why=" + RecloudCore.kIns[why] + ": " + r + "; re-cloud is off for the session");
             PagedLots.Damage("re-cloud round trip: the lot's census differs after page-in");
+            return true;
         }
 
-        // from Born.WorldQuit: P1 abandons a page that is out (PagedLots.WorldQuit), the maps hold the closed world's lot ids
+        // from Born.WorldQuit: P1 abandons every page that is out (PagedLots.WorldQuit), the maps hold the closed world's lot ids
         public static void WorldQuit()
         {
             if (sStarted) Say("atlas:recloud world-quit " + Status());
-            sLot = 0; sTestLot = 0; sTestIn = false; sGaveUp = false; sScanUs = 0; sTickUs = 0; sHeadroom = -1;
+            sOut.Clear(); sTestLot = 0; sTestIn = false; sGaveUp = false; sScanUs = 0; sTickUs = 0; sHeadroom = -1;
             sNear.Clear(); sSession.WorldQuit(); sLim.Clear();
         }
     }

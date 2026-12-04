@@ -21,9 +21,11 @@ execFileSync(exe, [], { stdio: 'inherit' });
 
 // [from, to, what]: each `from` must occur exactly once in PageSetCore.cs
 const mutants: [string, string, string][] = [
-  ['return stage == kStageDropped && !loaderInFlight;', 'return stage == kStageDropped && loaderInFlight;', 'save gate: dropped lot saved empty'],
-  ['return stage == kStageDropped && !loaderInFlight;', 'return stage == kStageDropped;', 'save gate: loader A in flight refused'],
-  ['return stage == kStageDropped && !loaderInFlight;', 'return stage >= kStageDropped && !loaderInFlight;', 'save gate: a paged-in lot refuses'],
+  ['(stage == kStageDropped && !loaderInFlight); }', '(stage == kStageDropped && loaderInFlight); }', 'save gate: dropped lot saved empty'],
+  ['(stage == kStageDropped && !loaderInFlight); }', '(stage == kStageDropped); }', 'save gate: loader A in flight refused'],
+  ['(stage == kStageDropped && !loaderInFlight); }', '(stage >= kStageDropped && !loaderInFlight); }', 'save gate: a paged-in lot refuses'],
+  ['return parked != 0 || (stage', 'return (stage', 'save gate: parked lots saved empty'],
+  ['return parked != 0 || (stage', 'return parked != 0 && (stage', 'save gate: parked lots only refuse with a dropped one'],
   ['public const int kStageDropped = 2;', 'public const int kStageDropped = 1;', 'save gate: written page (lot intact) refuses, dropped passes'],
 ];
 const src = readFileSync(core, 'utf8').replace(/\r\n/g, '\n');  // patterns use \n; the working copy may be CRLF

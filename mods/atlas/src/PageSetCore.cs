@@ -83,8 +83,9 @@ namespace Atlas
         // data, so a save written while the lot is dropped holds the lot empty for good. True = refuse the save or the
         // trip. stage as in PagedLots (2 = dropped); loaderInFlight = loader A is paging the lot in, its save drain
         // finishes the lot before EA writes (docs/023 §9.10.1). A travel save cannot be refused: the trip gate
-        // ("travel-start") refuses before it.
+        // ("travel-start") refuses before it. parked = dropped lots whose cycle is parked (PagedLots.Park): each is empty
+        // and nothing is paging it in, so any refuses.
         public const int kStageDropped = 2;
-        public static bool SaveRefused(int stage, bool loaderInFlight) { return stage == kStageDropped && !loaderInFlight; }
+        public static bool SaveRefused(int stage, bool loaderInFlight, int parked) { return parked != 0 || (stage == kStageDropped && !loaderInFlight); }
     }
 }

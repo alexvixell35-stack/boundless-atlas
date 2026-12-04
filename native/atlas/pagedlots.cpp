@@ -32,7 +32,7 @@
 #include "atlas_icall.h"
 #include "selfscope.h"
 
-#define P1_VERSION 3 // 2: loader A commands (loadera.inl); 3: LoadABudget, P1DecodeAhead (docs/022 §8.8.29 step 7)
+#define P1_VERSION 4 // 2: loader A commands (loadera.inl); 3: LoadABudget, P1DecodeAhead (docs/022 §8.8.29 step 7); 4: PageOk selects a noted page (several pages out, docs/071)
 extern const int g_verP1 = P1_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -106,6 +106,26 @@ static void Chk(bool ok, const char* what) { g_checks++; if (!ok) { g_fails++; i
 static bool g_sawObjects;
 static void SeeObjects(DWORD type, DWORD, u64 inst, DWORD size) { if (type == kTypeObjects && inst == 0x1122334455667788ull && size == 5) g_sawObjects = true; }
 
+// Several pages out at once (docs/071 re-cloud; PagedLots.Park / Resume in the script half): the header path of every
+// page written, by lot. PageOk(lot) makes that lot's page the last page again (p1-last.txt), so In, loader A's W1 and
+// Last read it. With one page out the last page is already that lot's and nothing is rewritten.
+// shortcut: 16 lots, the oldest entry replaced; lot+0xBA of a lot that is not the last page-out is not put back after
+// its page-in (EA rebuilds that imposter). Upgrade both when re-cloud runs with more lots.
+struct PageNote { u64 lot; wchar_t hdr[MAX_PATH]; };
+static const int kPageNotes = 16;
+static PageNote g_notes[kPageNotes];
+static int g_noteNext;
+static const wchar_t* NoteFind(const PageNote* t, int n, u64 lot) {
+  for (int i = 0; i < n; i++) if (t[i].lot == lot && t[i].hdr[0]) return t[i].hdr;
+  return NULL;
+}
+static void NoteAdd(PageNote* t, int n, int* next, u64 lot, const wchar_t* hdr) {
+  int at = -1;
+  for (int i = 0; i < n; i++) if (t[i].lot == lot && t[i].hdr[0]) at = i;
+  if (at < 0) { at = *next; *next = (*next + 1) % n; }
+  t[at].lot = lot; wcsncpy(t[at].hdr, hdr, MAX_PATH - 1); t[at].hdr[MAX_PATH - 1] = 0;
+}
+
 // Format self-check: no game needed (run at start with Probe=1, and by: rundll32 atlas.asi,AtlasSelfCheck).
 static bool LotTreeCheck(); // the world tree walk, below
 static bool SelfCheck() {
@@ -158,6 +178,16 @@ static bool SelfCheck() {
   Chk(ParseCmd("loadA same", &a) == 9 && a == ~0ull, "command: loadA same");
   Chk(ParseCmd("format c:", &a) == 0 && ParseCmd("out 12x", &a) == 0 && ParseCmd("", &a) == 0, "command: junk refused");
   { IoSetBuf t; Chk(__alignof(IoSetBuf) == 16 && ((DWORD_PTR)t & 15) == 0, "io set buffer 16-byte aligned (movaps in 0x936EB0)"); }
+  {
+    static PageNote t[3]; int next = 0; memset(t, 0, sizeof t);
+    Chk(!NoteFind(t, 3, 5), "page notes: an empty table finds nothing");
+    NoteAdd(t, 3, &next, 5, L"a.hdr"); NoteAdd(t, 3, &next, 6, L"b.hdr");
+    Chk(NoteFind(t, 3, 5) && !wcscmp(NoteFind(t, 3, 5), L"a.hdr") && NoteFind(t, 3, 6) && !wcscmp(NoteFind(t, 3, 6), L"b.hdr") && !NoteFind(t, 3, 7), "page notes: each lot finds its own header");
+    NoteAdd(t, 3, &next, 5, L"a2.hdr");
+    Chk(!wcscmp(NoteFind(t, 3, 5), L"a2.hdr") && !wcscmp(NoteFind(t, 3, 6), L"b.hdr") && next == 2, "page notes: a second page of a lot replaces its entry in place");
+    NoteAdd(t, 3, &next, 7, L"c.hdr"); NoteAdd(t, 3, &next, 8, L"d.hdr");
+    Chk(!NoteFind(t, 3, 5) && NoteFind(t, 3, 6) && NoteFind(t, 3, 7) && NoteFind(t, 3, 8) && !wcscmp(NoteFind(t, 3, 8), L"d.hdr"), "page notes: a full table replaces its oldest entry");
+  }
   Chk(LotTreeCheck(), "lots found under layer nodes of the world tree (0xC66700 walk), not only top-level ones");
   Log("p1 self-check: %s (%d checks, %d failed), page format version 1, header %d bytes", g_fails ? "FAIL" : "PASS", g_checks, g_fails, (int)sizeof(PageHeader));
   return !g_fails;
@@ -503,6 +533,7 @@ static int OutWrite(DWORD count, DWORD census) {
   if (_snwprintf(hdr, MAX_PATH, L"%s.hdr", g.page) < 0 || _snwprintf(last, MAX_PATH, L"%sp1-last.txt", g_root) < 0) return -23;
   if (!WriteAll(hdr, &h, sizeof h) || !WriteAll(last, hdr, (DWORD)((wcslen(hdr) + 1) * sizeof(wchar_t)))) { Log("p1 out: FAIL header not written (%lu)", GetLastError()); return -23; }
   if (!ShiftWrite(g.page, g.lot)) { Log("p1 out: FAIL shift sidecar not written (%lu)", GetLastError()); return -23; }
+  NoteAdd(g_notes, kPageNotes, &g_noteNext, g.lotId, hdr);  // PageOk can make this page the last page again later
   Log("p1 out: page %S, %lu bytes, crc 0x%08X, generation %lu, object list %lu bytes, script stream %lu bytes, %d resources", Rel(g.page), len, crc, g.gen, objs, script, entries);
   AtlasOopVerifySubmit(g.lotId, g.gen, g.page, &h); // the host re-reads it before drop may destroy anything
   return 0;
@@ -561,6 +592,16 @@ static const char* LastPage(PageHeader* h, wchar_t* page) {
 // the page on disk in full (header, length, CRC, index), and that it is the page of this lot: 0 = good
 static int PageOk(u64 lotId) {
   PageHeader h; wchar_t page[MAX_PATH];
+  // several pages out: when the last page is another lot's and this lot's page was noted, it becomes the last page
+  const wchar_t* note = NoteFind(g_notes, kPageNotes, lotId);
+  wchar_t cur[MAX_PATH], last[MAX_PATH];
+  if (note && Root() && (LastHdr(cur) || _wcsicmp(cur, note))) {
+    if (_snwprintf(last, MAX_PATH, L"%sp1-last.txt", g_root) < 0 || !WriteAll(last, note, (DWORD)((wcslen(note) + 1) * sizeof(wchar_t)))) {
+      Log("p1 page: lot 0x%016I64X could not be made the last page (%lu)", lotId, GetLastError());
+      return 1;
+    }
+    Log("p1 page: lot 0x%016I64X made the last page again (several pages out)", lotId);
+  }
   const char* why = LastPage(&h, page);
   if (why) { Log("p1 page: not good: %s", why); return 1; }
   if (h.lotId != lotId) { Log("p1 page: the last page is of lot 0x%016I64X, not 0x%016I64X", h.lotId, lotId); return 2; }
