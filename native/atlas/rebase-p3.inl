@@ -435,6 +435,7 @@ static void __cdecl OnLoadWorld() {
   if (g_r7On) R7Reset("world load");
   R9DbLoad();
   WrOnLoadEntry();
+  MkHReset();   // MW-2: the slots' extras and the armed mask belong to the last world, as the shift they add to (TtReset)
   g_ttShift[0] = g_ttShift[1] = 0;   // R-8: the terrain of the new world is unshifted   // the cells of the last world are gone [inferred: no key build of them runs at the load entry]
 }
 // Entry hook: 8 bytes at `at` (8-aligned) replaced in one locked write by E9 rel32 + NOPs up to `move` + the rest. Stub:

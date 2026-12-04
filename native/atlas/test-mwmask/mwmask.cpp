@@ -1,6 +1,6 @@
 // Offline self-check of native/atlas/mwmaskcore.h (docs/049 MW-2, the masked slide's pure core): the sub-grid rotation
 // against a whole-table reference, on the whole table and on a rectangle taken out as a table of its own; the wrapped
-// test; the R-9 strip plan of a rectangle; the per-cell site H table; the arm gate; the slot's window.
+// test; the R-9 strip plan of a rectangle; the per-cell site H table; the arm gate; the slot's window; the slide's two refusals.
 //   native\atlas\test-mwmask\build.cmd          (mutants: node tools/selftest/mwmask/run.ts)
 #include <stdio.h>
 #include <stdlib.h>
@@ -222,12 +222,27 @@ static void WinTests() {
   Chk(!mwm::SlotWin(past, 16, 16, 0.0f, 0.0f, 128, 128, v), "slot window: a rectangle outside the grid has no window");
 }
 
+static void SlideTests() {
+  int zero[2 * 4 * 4], tab[2 * 4 * 4]; memset(zero, 0, sizeof zero); memset(tab, 0, sizeof tab);
+  tab[2 * 15 + 1] = -256;
+  Chk(!mwm::AnyExtra(NULL, 4, 4) && !mwm::AnyExtra(zero, 4, 4), "slide: no table, or every slot back home: no slot stands moved");
+  Chk(mwm::AnyExtra(tab, 4, 4), "slide: the grid's last cell, moved on z only and to the north, is a moved slot");
+  tab[2 * 15 + 1] = 0; tab[2 * 9] = 256;
+  Chk(mwm::AnyExtra(tab, 4, 4) && !mwm::AnyExtra(tab, 4, 2), "slide: a cell moved on x only is a moved slot; a cell past the grid's rows is not read");
+  Chk(mwm::WholeVerdict(false, NULL, 4, 4) == mwm::kGo && mwm::WholeVerdict(false, zero, 4, 4) == mwm::kGo, "slide: the whole window slides when no slot stands moved (no table, or a table of zeros)");
+  Chk(mwm::WholeVerdict(false, tab, 4, 4) == mwm::kSlotMoved, "slide: the whole window is refused while a slot stands moved");
+  Chk(mwm::WholeVerdict(true, tab, 4, 4) == mwm::kGo && mwm::WholeVerdict(true, NULL, 4, 4) == mwm::kGo, "slide: a slot's own slide is not refused by a moved slot");
+  Chk(mwm::PartVerdict(true, false) == mwm::kNoTerrain && mwm::PartVerdict(true, true) == mwm::kGo, "slide: a slot slides alone only with R-8 active");
+  Chk(mwm::PartVerdict(false, false) == mwm::kGo && mwm::PartVerdict(false, true) == mwm::kGo, "slide: the whole window slides with or without R-8, as before");
+}
+
 int main() {
   RotTests();
   StripTests();
   ShiftTests();
   ArmTests();
   WinTests();
+  SlideTests();
   printf("mwmask self-check: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
   return g_fails ? 1 : 0;
 }

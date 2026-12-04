@@ -101,12 +101,28 @@ inline bool ShiftOf(const int* tab, int cols, const Rect& r, int* ex, int* ez) {
 // whole one. The terrain cells are counted from 0 (the strip plan's places are 256 x the cell index), so the routing
 // graph, w x h chunks of 32 m from (ox, oz), has to be the cell grid: 8 chunks a cell side from 0. False: it is not,
 // or r is not inside the grid; then no slot can slide alone.
-enum { kNotCellGrid = -96 };   // the slide's result for it (Session)
+enum { kGo = 0, kNotCellGrid = -96, kSlotMoved = -97, kNoTerrain = -98 };   // the slide's results for its own refusals (Session)
 inline bool SlotWin(const Rect& r, int cols, int rows, float ox, float oz, int w, int h, float out[4]) {
   if (!Valid(r, cols, rows) || ox != 0.0f || oz != 0.0f || w != 8 * cols || h != 8 * rows) return false;
   out[0] = 256.0f * r.i0; out[1] = 256.0f * r.i1; out[2] = 256.0f * r.j0; out[3] = 256.0f * r.j1;
   return true;
 }
+
+// ---- the slide's refusals while slots stand apart (Session) ----
+// Does any cell stand shifted alone? A slot that slid back home has extra 0 again and does not count.
+inline bool AnyExtra(const int* tab, int cols, int rows) {
+  if (!tab) return false;
+  for (int k = 0; k < 2 * cols * rows; k++) if (tab[k]) return true;
+  return false;
+}
+// part: a mask for part of the grid is armed, so one slot slides alone.
+// kSlotMoved: the whole window is asked to slide (no mask, or the whole grid armed) while a slot stands moved. The
+// strip plan and the seam would use the window's one frame for cells of two.
+inline int WholeVerdict(bool part, const int* tab, int cols, int rows) { return !part && AnyExtra(tab, cols, rows) ? kSlotMoved : kGo; }
+// kNoTerrain: one slot is asked to slide alone and the terrain tables do not move with the step (r8: R-8 is active,
+// that is TerrainSlide on and a step of whole cells). A slot's step is kept in the site H table, and only the table
+// step of pass T writes it: without it the slot's frame would stand while its items moved.
+inline int PartVerdict(bool part, bool r8) { return part && !r8 ? kNoTerrain : kGo; }
 
 // ---- the mask: the rectangle argument of the slide (blocker 2) ----
 // May the slides that follow be limited to slot `slot` with cell rectangle r? tab: the site H table (NULL = none).

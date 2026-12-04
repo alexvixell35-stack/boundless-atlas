@@ -3279,6 +3279,10 @@ static int Session(int dx, int dz, int oneWay) {
         g_mk.slot, g_mk.r.i0, g_mk.r.i1, g_mk.r.j0, g_mk.r.j1, g_mk.cols, g_mk.rows, w, h, ox, oz);
     return mwm::kNotCellGrid;
   }
+  if (MkWholeGate() != mwm::kGo) {
+    Log("RESULT REFUSED mask-slot-moved: a slot stands moved alone (its cells have an extra shift) and no single slot is armed; the whole window cannot slide over two frames; nothing written");
+    return mwm::kSlotMoved;
+  }
   if (MkPart()) Log("mask: slot %d slides alone: its window is x [%g, %g) z [%g, %g) of the whole x [%g, %g) z [%g, %g)", g_mk.slot, win.x0, win.x1, win.z0, win.z1, all.x0, all.x1, all.z0, all.z1);
   r.nDirs = oneWay ? 1 : (dx || dz) ? 2 : 1;
   r.win[0] = win; r.d[0][0] = (float)dx; r.d[0][1] = (float)dz;
@@ -3361,6 +3365,10 @@ static int Session(int dx, int dz, int oneWay) {
   }
   // R-8: the terrain tables join this run (whole-cell step, every shape as read), or the run is refused before any write
   if (TtGate(nCe ? cellOwner : 0, wm, r.G, dx, dz, all, r.items[PS_P], r.n[PS_P], r.items[PS_V], r.n[PS_V]) < 0) return -1;
+  if (MkPartGate() != mwm::kGo) {   // MW-2: a slot's step is kept in the site H table, which only pass T's table step writes
+    Log("RESULT REFUSED mask-needs-terrain: slot %d slides alone only with R-8 active ([Rebase] TerrainSlide=1, terrain cells listed, a step of whole 256 m cells); step (%d, %d); nothing written", g_mk.slot, dx, dz);
+    return mwm::kNoTerrain;
+  }
   const double tS = g_now();
   memcpy(r.rt.tabCopy, (const void*)(DWORD_PTR)RD(R + 8), (size_t)w * h * 4);
   if (r.rt.idxN) memcpy(r.rt.idxCopy, (const void*)(DWORD_PTR)ib, (size_t)r.rt.idxN * 4);
@@ -3533,11 +3541,15 @@ static int Session(int dx, int dz, int oneWay) {
   if (ok) {
     if (oneWay) {
       TlCommit(win, (float)dx, (float)dz);   // G-690: same tick as the census, no yield since TlGate
-      SeamCommit(); GkFree(); g_shift[0] += dx; g_shift[1] += dz; g_epoch++; g_fp = FpOf(R, w * h); g_fpSet = 1;
+      SeamCommit(); GkFree(); MkShiftCommit(dx, dz); g_epoch++; g_fp = FpOf(R, w * h); g_fpSet = 1;   // MW-2: a slot that slid alone leaves the window shift
       RouteMarkChanged(rw);   // R is rotated: EA's next save must carry it
       Log("window: shift (%d, %d), epoch %ld, seam stash %d records (taken %ld, restored %ld, dropped %ld)", g_shift[0], g_shift[1], g_epoch, g_nSeam, g_seamTaken, g_seamRestored, g_seamDropped);
+      if (MkPart()) { int ex = 0, ez = 0; mwm::ShiftOf(g_mkH, g_mk.cols, g_mk.r, &ex, &ez);
+        Log("mask: slot %d slid alone by (%d, %d): the window shift stands, the slot's extra is (%d, %d)", g_mk.slot, dx, dz, ex, ez); }
       if (armBg) StripBgArm(dx, dz);
-      if (g_vsOn) VsArm(dx, dz, cellOwner, wm, rn, win);   // G-691: after the strip and the R-set, on the frame-begin hook
+      // G-691: after the strip and the R-set, on the frame-begin hook. Not after a slot's own slide (MW-2): the scan
+      // holds every cell against the window's one shift and every pond and road against one box
+      if (g_vsOn && !MkPart()) VsArm(dx, dz, cellOwner, wm, rn, win);
     }
     {   // G-688: EA's teleport notice per steering agent whose object moved (one-way only: a round trip puts every position
         // back bit-exact, so the history is still valid and stays). Sim thread, at the gate, before the next field update.

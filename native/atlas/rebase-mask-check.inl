@@ -357,6 +357,28 @@ static void SelfCheckMask() {
       Chk(!MkWin(32.0f, 0.0f, 32, 32, &v) && v.x0 == 32.0f && v.x1 == 1056.0f && !MkWin(0.0f, 0.0f, 16, 16, &v) && v.x1 == 512.0f,
           "mask window: a routing graph that is not the cell grid gives no slot window (Session refuses); the whole window is answered");
       g_mk = m0; g_r.win[0] = w0; g_mkForce = f0; g_mkBack = bk0; }
+    // ---- Session's two refusals and its commit (MkWholeGate, MkPartGate, MkShiftCommit) ----
+    { const MkState m0 = g_mk; const int act0 = g_ttActive, s0x = g_shift[0], s0z = g_shift[1];
+      const mwm::Rect west = { 0, 0, 2, 4 };
+      MkHReset(); g_ttActive = 0; g_shift[0] = 512; g_shift[1] = -64;
+      const bool free0 = MkWholeGate() == mwm::kGo && MkPartGate() == mwm::kGo; MkShiftCommit(256, -32);
+      Chk(free0 && g_shift[0] == 768 && g_shift[1] == -96, "mask slide: nothing armed, no slot moved: no refusal with R-8 off, and the commit steps the window shift (the single window's slide)");
+      g_mk.slot = 5; g_mk.r = mwm::Full(4, 4); g_mk.cols = 4; g_mk.rows = 4;
+      const bool free1 = MkWholeGate() == mwm::kGo && MkPartGate() == mwm::kGo; MkShiftCommit(-256, 32);
+      Chk(free1 && g_shift[0] == 512 && g_shift[1] == -64, "mask slide: the whole grid armed: no refusal with R-8 off, and the commit steps the window shift");
+      g_mk.r = west;
+      Chk(MkPartGate() == mwm::kNoTerrain && MkWholeGate() == mwm::kGo, "mask slide: a slot alone is refused while R-8 is not active (nothing would keep its step)");
+      g_ttActive = 1;
+      const bool go = MkPartGate() == mwm::kGo, step = MkShiftStep(4, 4, west, -256, 0) == 1; MkShiftCommit(-256, 0);
+      Chk(go && step && g_shift[0] == 512 && g_shift[1] == -64 && mwm::ShiftAt(g_mkH, 4, 4, 100, 100, 0) == -256 && mwm::ShiftAt(g_mkH, 4, 4, 600, 100, 0) == 0,
+          "mask commit: a slot that slid alone leaves the window shift; its step stands in the slot's extra, the other slot has none");
+      Chk(MkWholeGate() == mwm::kGo, "mask slide: the moved slot's own next slide is not refused");
+      g_mk.slot = 0; const int none = MkWholeGate();
+      g_mk.slot = 5; g_mk.r = mwm::Full(4, 4);
+      Chk(none == mwm::kSlotMoved && MkWholeGate() == mwm::kSlotMoved, "mask slide: a whole-window slide is refused while a slot stands moved (nothing armed, or the whole grid)");
+      g_mk.slot = 0;
+      Chk(MkShiftStep(4, 4, west, 256, 0) == 1 && g_mkH && MkWholeGate() == mwm::kGo, "mask slide: with the slot back home (extra 0, the table still live) the whole window slides again");
+      MkHReset(); g_mk = m0; g_ttActive = act0; g_shift[0] = s0x; g_shift[1] = s0z; }
     free(g_mkHBuf); g_mkH = h0; g_mkHBuf = b0; g_mkHCols = c0; g_mkHRows = r0; g_ttShift[0] = s0; g_ttShift[1] = s1; g_r7Src = src0; g_r7Calls[7] = calls0; }
   SelfCheckMaskRt();
   SelfCheckMaskTt();

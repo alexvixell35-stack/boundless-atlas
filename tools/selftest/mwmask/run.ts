@@ -58,6 +58,16 @@ const mutants: [string, string, string][] = [
   ['w != 8 * cols || h != 8 * rows) return false;', 'w % (8 * cols) || h != 8 * rows) return false;', 'slot window: 16 chunks a cell side accepted'],
   ['out[0] = 256.0f * r.i0; out[1] = 256.0f * r.i1;', 'out[0] = 256.0f * r.i0; out[1] = 256.0f * (r.i1 - r.i0);', 'slot window: the width given for the east edge'],
   ['out[2] = 256.0f * r.j0; out[3] = 256.0f * r.j1;', 'out[2] = 256.0f * r.i0; out[3] = 256.0f * r.j1;', 'slot window: the west edge given for the north edge'],
+  ['for (int k = 0; k < 2 * cols * rows; k++) if (tab[k]) return true;', 'for (int k = 0; k < cols * rows; k++) if (tab[k]) return true;', 'moved slot: the south half of the grid not read'],
+  ['for (int k = 0; k < 2 * cols * rows; k++) if (tab[k]) return true;', 'for (int k = 0; k < 2 * cols * rows; k += 2) if (tab[k]) return true;', 'moved slot: a z extra not seen'],
+  ['for (int k = 0; k < 2 * cols * rows; k++) if (tab[k]) return true;', 'for (int k = 1; k < 2 * cols * rows; k += 2) if (tab[k]) return true;', 'moved slot: an x extra not seen'],
+  ['for (int k = 0; k < 2 * cols * rows; k++) if (tab[k]) return true;', 'for (int k = 0; k < 2 * cols * rows; k++) if (tab[k] > 0) return true;', 'moved slot: an extra to the north or west not seen'],
+  ['return !part && AnyExtra(tab, cols, rows) ? kSlotMoved : kGo; }', 'return (part || !part) && AnyExtra(tab, cols, rows) ? kSlotMoved : kGo; }', 'slide: a slot\'s own slide refused while a slot stands moved'],
+  ['return !part && AnyExtra(tab, cols, rows) ? kSlotMoved : kGo; }', 'return !part && AnyExtra(tab, cols, rows) ? kGo : kGo; }', 'slide: the whole window slides over a moved slot'],
+  ['return !part && AnyExtra(tab, cols, rows) ? kSlotMoved : kGo; }', 'return !part && tab && cols > 0 && rows > 0 ? kSlotMoved : kGo; }', 'slide: the whole window refused for ever once a slot has moved and come back'],
+  ['return part && !r8 ? kNoTerrain : kGo; }', 'return (part || !part) && !r8 ? kNoTerrain : kGo; }', 'slide: the single window refused without R-8'],
+  ['return part && !r8 ? kNoTerrain : kGo; }', 'return part && r8 ? kNoTerrain : kGo; }', 'slide: a slot alone refused with R-8 and let through without'],
+  ['return part && !r8 ? kNoTerrain : kGo; }', 'return part && !r8 ? kGo : kGo; }', 'slide: a slot slides alone without R-8'],
 ];
 
 const out = join(dir, 'out');

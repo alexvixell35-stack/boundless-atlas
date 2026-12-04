@@ -22,6 +22,13 @@ static bool MkWin(float ox, float oz, int w, int h, Win* win) {
   const Win slot = { v[0], v[1], v[2], v[3] }; *win = slot;
   return true;
 }
+// Session's own refusals (mwm::kGo, or the slide's result). Whole: asked at the window, before anything is listed.
+// Part: asked after R-8's gate, where the terrain tables join the run or do not.
+static int MkWholeGate() { return mwm::WholeVerdict(MkPart(), g_mkH, g_mkHCols, g_mkHRows); }
+static int MkPartGate() { return mwm::PartVerdict(MkPart(), g_ttActive != 0); }
+// The commit's step of the window shift. A slot that slid alone leaves it: pass T put the step into the site H table
+// (MkShiftStep), so the slot's frame (MkSlotShift) has moved and the whole window's has not.
+static void MkShiftCommit(int dx, int dz) { if (MkPart()) return; g_shift[0] += dx; g_shift[1] += dz; }
 // slot > 0: arm it for the slides that follow (mwm::kArmed, or the refusal; a refusal leaves nothing armed).
 // slot 0: disarm. -1: the one slot the slides are limited to (0: none armed, or the whole grid: every slot moves).
 // -2: the armed slot id. -3: 1 once a masked step has moved a slot alone (the site H table exists). Sim thread (an internal call), as the slide itself.
