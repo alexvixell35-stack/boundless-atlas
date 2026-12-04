@@ -2445,8 +2445,8 @@ static int Session(int dx, int dz, int oneWay) {
   int nonRoot = 0, other = 0, attached = 0, otherBodies = 0;
   DWORD som = RD(kSomPP), lm = RD(kLocoPP), rn = RD(wm + 0x5C);
   r.rn = rn;
-  // R-7: terrain cells join T only with every key site on; the owner comes from the key builds (0 = none seen yet)
-  DWORD cellOwner = g_r7On ? g_r7Owner : 0;
+  // R-7: terrain cells join T only with every key site on; the owner is read live from WM+0x58 (§8.8.33), 0 = vtable mismatch
+  DWORD cellOwner = g_r7On ? R7OwnerLive(wm) : 0;
   enum { W_O, W_P, W_L, W_C, W_V, W_TR, W_RD, W_PD, W_CE, W_M, W_N };
   static int s_hint[W_N];   // the last run's counts: the first walk fits
   Item* wb[W_N] = {}; int wc[W_N], wn[W_N] = {};
@@ -2465,7 +2465,7 @@ static int Session(int dx, int dz, int oneWay) {
   wn[W_M] = Walk([&](Item* o, int c) { return EnumBodies(lm, o, c, &otherBodies); }, &wb[W_M], &wc[W_M], kWalkMax);
   if (g_r7On) {
     wn[W_CE] = cellOwner ? Walk([&](Item* o, int c) { return EnumCells(cellOwner, o, c); }, &wb[W_CE], &wc[W_CE], kWalkMax) : 0;
-    if (wn[W_CE] < 0 || !cellOwner) { g_r7Refused++; Log("R-7: terrain cells not shifted this run (%s, owner 0x%08lX)", cellOwner ? R7CellWhy(wn[W_CE]) : "r7-no-owner", cellOwner); wn[W_CE] = 0; cellOwner = 0; }
+    if (wn[W_CE] < 0 || !cellOwner) { g_r7Refused++; Log("R-7: terrain cells not shifted this run (%s, owner 0x%08lX)", cellOwner ? R7CellWhy(wn[W_CE]) : "r7-owner-vtable", cellOwner); wn[W_CE] = 0; cellOwner = 0; }
   }
   g_cost.enumMs = g_now() - tE; g_cost.walks = g_walks;
   for (int k = 0; k < W_N; k++) if (wn[k] >= 0) s_hint[k] = wn[k] + wn[k] / 8 + 64;
@@ -2978,7 +2978,7 @@ static int __cdecl IcDamaged() { return (int)g_damaged; }
 static int __cdecl IcWindowSave(int op, const void* key, u64 ticks, const void* wit) { char k[32], w[48]; Str(key, k, sizeof k); Str(wit, w, sizeof w); int r = 9; __try { r = WindowSaveImpl(op, k, ticks, w); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; } return r; }
 // R-9 reference half of the live comparison: read-only hashes of the loaded world's cells (rebase-strip-move.inl)
 static int __cdecl IcStripHash(int x0, int z0, int x1, int z1, int ox, int oz) {
-  int r = -9; __try { r = R9HashRef(g_r7Owner, x0, z0, x1, z1, ox, oz); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; }
+  int r = -9; __try { r = R9HashRef(R7OwnerLive(RD(kWorldMgrPP)), x0, z0, x1, z1, ox, oz); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; }
   Log("R-9 striphash [%d, %d) x [%d, %d) minus (%d, %d): %d", x0, x1, z0, z1, ox, oz, r);
   return r;
 }

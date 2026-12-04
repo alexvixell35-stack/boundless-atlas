@@ -38,6 +38,12 @@ static int g_cellKeys;                     // [Rebase] CellKeys
 static LONG g_r7On;                        // every site installed
 static volatile DWORD g_r7Owner;           // last cell owner seen at sites A / B
 static const DWORD kCellOwnerVt = 0x0107A664;
+// the cell owner read live: [WM + 0x58] [verified: world init 0xC622D0 stores it at 0xC623B2, WM = [0x11ECBC4]], accepted
+// only with the owner vtable (0 = no world, or an owner of another shape: the gate's r7-owner-vtable safety net)
+static DWORD R7OwnerLive(DWORD wm) {
+  if (!wm || !Readable(wm + 0x58, 4)) return 0;
+  const DWORD o = RD(wm + 0x58); return o && Readable(o, 4) && RD(o) == kCellOwnerVt ? o : 0;
+}
 static volatile LONG g_r7Calls[8], g_r7Src, g_r7Stale, g_r7OwnerSeen, g_r7Refused;   // g_r7Shifted: rebase.cpp  // counters (plain adds at the sites)
 
 enum { RI_EDI, RI_ESI, RI_EBP, RI_ESP, RI_EBX, RI_EDX, RI_ECX, RI_EAX, RI_NONE = 0xFF };
@@ -385,6 +391,10 @@ static void SelfCheckR7() {
   Chk(EnumCells(o, ci, 2) == -3, "r7: list overflow");
   RD(o) = 0x1234; Chk(EnumCells(o, NULL, 0) == -1, "r7: wrong owner vtable refused"); RD(o) = kCellOwnerVt;
   Chk(EnumCells(0, NULL, 0) == -1, "r7: no owner");
+  { DWORD wmf[0x20] = {}; const DWORD wa = (DWORD)(DWORD_PTR)wmf; wmf[0x58 / 4] = o;
+    Chk(R7OwnerLive(wa) == o, "r7 item 5: owner read live from WM+0x58 (no key build needed)");
+    RD(o) = 0x1234; Chk(R7OwnerLive(wa) == 0, "r7 item 5: owner of another vtable = 0 (r7-owner-vtable)"); RD(o) = kCellOwnerVt;
+    wmf[0x58 / 4] = 0; Chk(R7OwnerLive(wa) == 0 && R7OwnerLive(0) == 0, "r7 item 5: no owner, no world = 0"); }
   { SlotRef s[kMaxSlots]; Chk(Slots(ci[0], s) == 2 && s[0].isInt && s[1].isInt && s[0].addr == c + 4 && s[1].addr == c + 8 && KeyF(s[0]) == 1024.0f, "r7: cell slots +4 / +8, integer key");
     Win w = { 0.0f, 4096.0f, 0.0f, 4096.0f }; LONG sh = g_r7Shifted;
     Chk(Apply(ci[0], w, 32.0f, -64.0f) == 1 && (int)RD(c + 4) == 1056 && (int)RD(c + 8) == 1984 && g_r7Shifted == sh + 1, "r7: Apply shifts the integers");

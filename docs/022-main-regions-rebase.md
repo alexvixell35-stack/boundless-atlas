@@ -2985,6 +2985,20 @@ lock 0x619E80 is safe from the main-thread T pass (and from the sim thread in th
 no frame) [inferred]. I-022-119 scene remove / dirty / add re-keys the pond's scene entry at its new place [inferred;
 live check: a pond renders at its new place after a slide].
 
+### 8.8.33 R-7 cell owner read in the gate (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+Before: the gate took the terrain cell owner from `g_r7Owner`, which only key sites A / B set when EA builds a cell key.
+A run before the first key build skipped R-7 (`R-7: terrain cells not shifted this run (r7-no-owner ...)`): a known case
+answered with a skip. Now the gate reads the owner itself: owner = `[[0x11ECBC4] + 0x58]` [verified, capstone on the Steam
+1.67 copy: world init `0xC622D0` (ecx = WM, esi) stores the owner made by ctor `0xC82330` (call at `0xC62392`) at
+`[esi + 0x58]` (`0xC623B2`); WM is stored to `[0x11ECBC4]` at `0xC6D0CC`; the ctor sets vtable `0x107A664`]. The cell
+vector is the one `EnumCells` already walks (+0xB0 begin, +0xB4 end, pointers to cells; walker `0xC84AC4..0xC84AFC`)
+[verified]. `R7OwnerLive(wm)` returns the owner only with vtable `0x107A664`; anything else is 0 and the run logs
+`r7-owner-vtable` (safety net for a damaged or unknown world, cells skipped, run continues). The R-9 striphash reference
+reads the owner the same way. `g_r7Owner` stays as a site counter only (`ownerSeen`).
+
+Self-check (3 new): owner read from a fake WM+0x58; wrong vtable gives 0; no owner / no world gives 0. Rebase self-check 802/802.
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,
