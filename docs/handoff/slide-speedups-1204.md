@@ -77,6 +77,13 @@ or replace it with the all-ON queue below once the steps land.
    detaches the wrapped shapes, frame-begin hook builds in SliceMs slices, fog tiles marked via `AtlasFogMarkTile`,
    readers held (next slide, every lot load, window save, striphash); `Strip cost:` line; self-check 824 PASS. Queue: set
    StripBackground=1 with StripBuild=1 on the strip set and match the `Strip cost: ... (background 1, N cells, ok)` line.
+   **Height queries at pending cells: done** (branch `bugfix/strip-height-queries-1204`, docs/022 §8.8.38 "Height queries
+   at pending cells", I-022-143 closed for them, V-022-162..164): EA's `0xC2A570` / `0xC2A6D0` and the segment tests'
+   `0xC2A470` (17 call sites) answer a pending cell from a scratch record built by EA's `0xC2A840` with the finished
+   inputs, any thread, independent of `[Rings] CrossGate`; idle cost one compare; self-check 862 PASS (11 new); build `game-copystripheight-1204`. Queue: the
+   `Strip cost:` line now carries `height queries answered while pending N` before `(background 1, ...)`; startup must
+   show `StripBackground: 17 of 17 EA height-query call sites hooked`. Open [inferred]: bit-equality of EA's real ray on
+   the scratch vs the finished record (sample heights at strip points pending vs built on a live slide).
 
 9. **Parking cases 1 and 6: done** (branch `bugfix/park-save-tilelocal-1204`, docs/022 §8.8.29 item 1 "Parked objects in
    saves" / "Models and shapes at the out-of-world move"; native rebase 15; offline only). Case 1: with

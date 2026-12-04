@@ -57,6 +57,7 @@ static DWORD R9Print(DWORD vec, DWORD desc, int n) {
 static int StripBgSelfRun(int x, int z, int* notReady);   // rebase-strip-bg.inl
 static int g_fkFogPend, g_fkFogDone, g_fkFogTile; static void FkFogMark(int tx, int tz, int p, int, int) { (p ? g_fkFogPend : g_fkFogDone)++; g_fkFogTile = tz << 16 | tx; }
 static void StripBgArm(int dx, int dz); static void StripPendingTile(DWORD tileId, bool pending);
+static int ShSelfRun(DWORD td, int x, int z, int* notReady); static void ShSelfSites();   // rebase-strip-bg.inl: pending-cell height queries
 bool AtlasStripTilePending(float x, float z); int AtlasRebaseStripWait(const char* who);
 static void SelfCheckR9() {
   const int savedSb = g_stripBuild, savedTs = g_terrainSlide, savedOk = g_r9ShapeOk, savedInf = g_inferred, sq = g_quiet;
@@ -185,16 +186,17 @@ static void SelfCheckR9() {
     const int sb = g_stripBg; g_stripBg = 1; g_fogMark = FkFogMark; g_fkFogPend = g_fkFogDone = 0; g_fkFogTile = -1;
     StripBgArm(-256, 0);
     Chk(g_fkFogPend == 1 && g_fkFogDone == 0 && g_fkFogTile == 0, "strip bg: the commit marks the strip's one 2048 m fog tile pending (lane C seam)");
-    int notReady = 1; const int slices = StripBgSelfRun(g_r9.c[kFr - 1].x, g_r9.c[kFr - 1].z, &notReady);
+    int notReady = 1; const int slices = ShSelfRun(A32(c2.td), g_r9.c[kFr - 1].x, g_r9.c[kFr - 1].z, &notReady);   // StripBgSelfRun with height probes
     Chk(slices == kFr && notReady && g_sbPending == 0 && !g_sbRun, "strip bg: one cell per slice, the strip's last tile not terrain-ready until the last slice");
     Chk(!AtlasStripTilePending(769.0f, 1.0f) && !AtlasStripTilePending(769.0f, 769.0f) && g_sbTileN == 0, "strip bg: every strip tile terrain-ready after the last slice");
     Chk(R9Print(A32(c2.vec), A32(c2.desc), n) == printGate, "strip bg: background build equals the in-gate build bit for bit (cells, descriptors, shapes, models, R-7 keys)");
-    Chk(!strcmp(g_r9Calls, "RRRRMDBCSKAMDBCSKAMDBCSKAMDBCSKA") && !strcmp(callsGate, "MRDBCSKAMRDBCSKAMRDBCSKAMRDBCSKA") && g_r9Added == kFr,
-        "strip bg: per cell EA's order, the physics remove moved to the commit (no shape removed twice)");
+    Chk(!strcmp(g_r9Calls, "RRRRBBBBMDBCSKAMDBCSKAMDBCSKAMDBCSKA") && !strcmp(callsGate, "MRDBCSKAMRDBCSKAMRDBCSKAMRDBCSKA") && g_r9Added == kFr,
+        "strip bg: per cell EA's order, the physics remove moved to the commit (no shape removed twice), the scratch records' builds (BBBB) before the first cell");
     Chk(g_sbFails == 0 && g_sbBuilt == 1, "strip bg: built, nothing marked damaged");
     Chk(g_fkFogPend == 1 && g_fkFogDone == 1, "strip bg: the last slice marks the fog tile done, once"); g_fogMark = NULL;
     g_snap = (Snap*)ss; g_nSnap = sn; g_r.items[PS_P] = sp; g_r.n[PS_P] = np; g_stripBg = sb; g_sbBuilt = 0; }
   // the pending set and the hold: a tile set pending answers, a waiter on a done strip does not wait
+  ShSelfSites();
   StripPendingTile(512u << 16 | 256u, true);
   Chk(AtlasStripTilePending(300.0f, 600.0f) && !AtlasStripTilePending(200.0f, 600.0f) && g_sbTileN == 1, "strip bg: the seam marks one 256 m tile not terrain-ready");
   StripPendingTile(512u << 16 | 256u, false);

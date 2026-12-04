@@ -3399,6 +3399,8 @@ static DWORD WINAPI Boot(LPVOID) {
   // StripBackground uses the same hook (its slices); without it the strip is built in the gate as before
   const int frameHook = g_split || g_stripBg ? SplitHookInstall() : 0;
   if (g_stripBg && !frameHook) { g_stripBg = 0; Log("ERROR StripBackground: frame-begin site 0x%08lX not as expected: StripBackground off (strip built in the gate)", kFrameSite); }
+  // §8.8.38: EA height queries at pending strip cells answer from scratch records (call-site hooks; one compare when idle)
+  if (g_stripBg && !ShInstall()) { g_stripBg = 0; Log("ERROR StripBackground: height-query call sites not hooked: StripBackground off (strip built in the gate)"); }
   Log("StripBackground=%d (docs/022 §8.8.38: R-9 strip built after the commit in SliceMs=%d slices on the frame-begin hook; its tiles not terrain-ready until the last slice)", g_stripBg, g_sliceMs);
   if (g_split && !frameHook) { g_split = 0; Log("ERROR SplitRender: frame-begin site 0x%08lX not as expected: SplitRender off", kFrameSite); }
   else if (g_split) Log("SplitRender: frame-begin hook at 0x%08lX, R-set budget %d ms per frame", kFrameSite, g_splitBudgetMs);

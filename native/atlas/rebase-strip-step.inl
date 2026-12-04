@@ -39,9 +39,9 @@ static int R9Check() {
 // (commit to last slice; 0 in the gate).
 static void StripCostLine(int dx, int bg, int ok) {
   const R9Cell* e = g_r9.n ? &g_r9.c[0] : NULL;
-  Log("Strip cost: column %s %d, terrain cells %.2f ms, meshes %.2f ms, kd-trees %.2f ms, keys %.2f ms, roads and sea %.2f ms, total %.2f ms over %d slices, cloud up %.2f ms (background %d, %d cells, %s)",
+  Log("Strip cost: column %s %d, terrain cells %.2f ms, meshes %.2f ms, kd-trees %.2f ms, keys %.2f ms, roads and sea %.2f ms, total %.2f ms over %d slices, cloud up %.2f ms, height queries answered while pending %ld (background %d, %d cells, %s)",
       dx ? "x" : "z", e ? (dx ? e->x : e->z) : 0, g_sbc.cells, g_sbc.meshes, g_sbc.kd, g_sbc.keys, g_sbc.roads,
-      g_sbc.cells + g_sbc.meshes + g_sbc.kd + g_sbc.keys + g_sbc.roads, g_sbc.slices, bg ? g_now() - g_sbc.tUp : 0.0, bg, g_r9.n, ok ? "ok" : "FAIL");
+      g_sbc.cells + g_sbc.meshes + g_sbc.kd + g_sbc.keys + g_sbc.roads, g_sbc.slices, bg ? g_now() - g_sbc.tUp : 0.0, g_sbc.heights, bg, g_r9.n, ok ? "ok" : "FAIL");
 }
 // After the cells: the check, held roads and ponds back (WrReenter), the sea tiles. 1 all passed.
 static int R9Finish(int built, float dx, float dz) {
