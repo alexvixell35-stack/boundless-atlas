@@ -54,7 +54,7 @@ export function s3Root(atlasRoot: string, env: NodeJS.ProcessEnv = process.env):
 export function targetFor(o: Opts, atlasRoot: string, env: NodeJS.ProcessEnv = process.env): string {
   if (o.to) return checkTarget(o.to);
   if (!o.name) throw new Error('give a build <name> or --to <dir>');
-  if (!/^[w.-]+$/.test(o.name) || o.name === '.' || o.name === '..') throw new Error(`bad build name ${o.name} (letters, digits, . _ - only)`);
+  if (!/^[\w.-]+$/.test(o.name) || o.name === '.' || o.name === '..') throw new Error(`bad build name ${o.name} (letters, digits, . _ - only)`);
   return checkTarget(join(s3Root(atlasRoot, env), 'game-copy', o.name));
 }
 
@@ -93,6 +93,7 @@ function selfCheck(): void {
     assert.throws(() => targetFor(parseArgs(['..']), t), 'name ..');
     assert.throws(() => targetFor(parseArgs(['a/b']), t), 'name with slash');
     assert.throws(() => targetFor(parseArgs([]), t), 'no name');
+    assert.doesNotThrow(() => targetFor(parseArgs(['atlas-main56_1204.b']), t), 'a normal name is accepted');
     const ok = join(t, 'game-copy', 'b1');
     assert.strictEqual(checkTarget(ok), ok);
     assert.strictEqual(checkTarget(join(t, 'game-copy', 'a', 'b')), join(t, 'game-copy', 'a', 'b'));
