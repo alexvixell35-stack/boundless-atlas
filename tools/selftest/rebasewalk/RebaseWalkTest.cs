@@ -48,7 +48,7 @@ namespace Fake
     public struct Hit { public HitType mType; public Vector3 mPoint; }
     public class HitHolder { public Hit mHit; public Vector3 mPrev; public Vector3 mFacingDirection; public Vector3 mOther; public Vector3[] mPts; }
     // §8.8.47 RdDirty: a static that is re-pointed after the census (no type initializer)
-    // §8.8.50 known cases 12-04: constants, offset family, leaves
+    // §8.8.51 known cases 12-04: constants, offset family, leaves
     public class KcConst { public static readonly Vector3 kConst = new Vector3(5, 0, 5); public static Vector3 sMutable = new Vector3(6, 0, 6); }
     public class KcLeaf { public int mA; public string mS; }
     public class KcHolder { public Vector3 mSlotOffset; public Vector3[] mBackOffsets; public KcLeaf mLeaf; public float[] mF; public int[] mInts; public string[] mNames; public Vector3 mPos; }
@@ -305,7 +305,7 @@ static class RebaseWalkTest
     // does not refuse the Rd precheck; its shift holders move with the native side; while parked (outside the window)
     // Rd neither shifts nor refuses it; the parked record comes back inside the window with the steps applied
     // §8.8.41: "if <tag>" rows, zero-unset rows, fixed (world frame) holders and the family rule
-    // §8.8.50: every key the known-cases rerun2 logged unclassified is in the table or under a rule; the constant rule,
+    // §8.8.51: every key the known-cases rerun2 logged unclassified is in the table or under a rule; the constant rule,
     // the offset family and leaf skipping, each with its mutation (the rule off gives the old verdict)
     static readonly string[] kKc1204 = {
         "Ts3Fixes.Fixes.sViewers[]", "Ts3Fixes.Fixes.sUsePos", "Ts3Fixes.Fixes.sOwnPosB", "Ts3Fixes.Fixes.sOwnPosA", "Ts3Fixes.Fixes.sDartPos", "Ts3Fixes.Fixes.sCePos",

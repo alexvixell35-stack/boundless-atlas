@@ -12,9 +12,9 @@ keys over both logs, every one listed with `Rd row: unclassified`).
 - Rules: constant rule (a static readonly field read directly is leave, family `constant`; the 14 static readonly
   position fields of the EA scripts are constants or lot-local [verified]); family rule adds `Offset(s)` (8 EA fields,
   all offsets [verified]) and `Directions`.
-- Walk time: leaf skip (§8.8.50): arrays of primitives/enums/strings and objects with no walkable field are never
+- Walk time: leaf skip (§8.8.51): arrays of primitives/enums/strings and objects with no walkable field are never
   queued or kept in the visited set (exact: Visit reads nothing from them; self-check compares against `NoLeafSkip`).
-  New log line `Rd leaves <what>: N leaf references not entered (§8.8.50), O objects walked in M ms`.
+  New log line `Rd leaves <what>: N leaf references not entered (§8.8.51), O objects walked in M ms`.
 - Self-check `tools/selftest/rebasewalk`: 147 PASS (6 new: all 72 logged keys + 6 Vector3 constants classified, kinds,
   constant rule, offset family, Directions, leaves equal to the reference walk). Mutations: constant rule off FAIL;
   table row removed / leaf skip off: see the commit body.
@@ -26,7 +26,7 @@ keys over both logs, every one listed with `Rd row: unclassified`).
    (registry O1 objects, full O2)`) on this build; read the `Rd leaves` and `Rd cost` lines. If the registry walk is
    equal and well under 60 s, make `RdRegistry=1` the setting of the slide jobs. The 60 s `MaxTotalMs` stays as the
    crash guard.
-2. docs/022 §8.8.50 section, docs/070 + `docs/data/holder-kinds.json` row, PLAN.md line, docs/index line.
+2. docs/022 §8.8.51 section, docs/070 + `docs/data/holder-kinds.json` row, PLAN.md line, docs/index line.
 3. Reserve the next RB version, stage (`node tools/stage-build.ts <name>`), `node tools/asi-selfcheck.ts <folder>`,
    rebase onto origin/main, PR, merge.
 4. Open question [inferred]: `SocialGroupDiscourageRegion.mPoints[]` zero hits may be spare backing-array slots of a

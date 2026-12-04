@@ -112,7 +112,7 @@ namespace Atlas
             "shift Sims3.UI.MapTagPickerDialog.mPrevPosition zero-unset",                         // same pattern [verified writer]
             "shift Sims3.UI.Hud.OpportunityDialog.mPrevPosition zero-unset",                      // same pattern [verified writer]
             "leave Sims3.Gameplay.Objects.SnowWaterFight+PlayWith+Definition.mHitPosition",       // scratch: set from the pick at the top of Test, read in the same Test [verified]
-            // known-cases rerun2 12-04 (objects-park, forcefallback-sv; docs/022 §8.8.50): EA and NRaas keys [verified: writers and readers read]
+            // known-cases rerun2 12-04 (objects-park, forcefallback-sv; docs/022 §8.8.51): EA and NRaas keys [verified: writers and readers read]
             "shift NRaas.OverwatchSpace.Alarms.StuckCheck+StuckSimData.mLastPosition",            // compared with the Sim's Position; default Invalid
             "shift ScriptCore.Route.mOriginalStartPoint zero-unset",                              // GetOriginalStartPoint; zero before the first plan
             "shift ScriptCore.Route.mCurrentStartPoint zero-unset",                               // set on Replan, GetCurrentStartPoint
@@ -322,7 +322,7 @@ namespace Atlas
             mQ.Enqueue(w);
         }
 
-        // Rd leaves (§8.8.50): a leaf has nothing the walk follows (an array of primitives, enums or strings, or an object
+        // Rd leaves (§8.8.51): a leaf has nothing the walk follows (an array of primitives, enums or strings, or an object
         // whose instance fields are all primitive, enum, pointer or string; FieldsOf drops those), so Visit would read
         // nothing from it. It is never queued nor kept in the visited set: same rows, record and order, fewer objects.
         // NoLeafSkip: the self-check's reference walk.

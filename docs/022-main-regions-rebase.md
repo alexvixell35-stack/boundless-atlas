@@ -5165,6 +5165,39 @@ move-in, `switch_household`, `make_sim`) is [inferred: not traced live]. Open: G
 fixes (rotate the height map and the optimizer copy with the tables and re-point height-field shapes +0x90, or run
 EA's own unload before the gate when EA would allow it).
 
+### 8.8.51 Rd: 78 unclassified keys, constant and offset rules, leaf skip (branch `bugfix/rd-unclassified-fields-1204`, 2026-12-04; built, self-checked offline, no game run)
+
+Input: s3 known-cases rerun2 (build 1204f). `atlas-kc-objects-park` logged `unclassified 195 in 60 fields`,
+`atlas-kc-forcefallback-sv` `RESULT FAIL ... unclassified 1556 in 69 fields, TRUNCATED, 60673 ms`: 78 distinct keys over
+both logs, each with an `Rd row: unclassified` line.
+
+1. **Table rows (133).** 29 EA and NRaas fields (writer and reader read in the 1.67 scripts and the NRaas Overwatch
+   source, read only) and 104 rows for every Vector3 field of the s3 `ts3fixes` and `ts3agent` mods (own state: world
+   positions, shift with zero-unset). Lot records that drop themselves on their own lot-moved check (SpotVerdicts, SemLot,
+   UfLotGeo) stay leave: they also hold world-cell keys the walk cannot see. No s3 change.
+2. **Constant rule.** A static readonly field read directly is leave, family `constant`: a static readonly position is
+   set once by its type initializer [verified: the 14 such EA fields are constants or lot-local].
+3. **Family rule** adds `Offset(s)` (8 EA fields, all offsets [verified]) and `Directions`.
+4. **Leaf skip.** Arrays of primitives, enums and strings, and objects with no walkable field, are never queued or kept
+   in the visited set. Exact: `Visit` reads nothing from them. New line
+   `Rd leaves <what>: N leaf references not entered (§8.8.51), O objects walked in M ms`. `RB_VERSION` 26 (managed only).
+5. **Walk time not proven.** SV forcefallback ran `RdRegistry=0` (full walk, 1.575 M objects, ~38 us per object, 682
+   slices). The saving of the leaf skip and of `RdRegistry=1` (registry prune, never run live) is unknown; s3 queue
+   `atlas-rdregistry-compare-1204` runs SV forcefallback with `RdRegistry=2` (both walks, `Rd registry check`). The 60 s
+   `MaxTotalMs` stays as the crash guard.
+
+Self-check `tools/selftest/rebasewalk`: 147 PASS (6 new: all 72 logged keys and 6 Vector3 constants classified, kinds,
+constant rule, offset family, `Directions`, leaves equal to the `NoLeafSkip` reference walk). Mutations, each FAIL:
+constant rule off, a table row removed, leaf skip off, offset suffix rule off (`OffsetX` in place of `Offset`:
+`offset family` check FAIL, 1 of 147).
+
+Claims: [verified] writers and readers of the 29 EA / NRaas rows, the 14 static readonly EA fields, the 8 offsets.
+[inferred, docs/51] a field at (0, 0, 0) was never written (zero-unset) for each of the 104 own fields and the EA rows
+marked zero-unset; `SocialGroupDiscourageRegion.mPoints[]` zero hits are spare slots of a SortedList backing array
+(the walk reads backing arrays past Count; zero-unset covers them).
+Household rule: world data and own caches only; nothing near a household Sim differs.
+
+
 ### 8.8.49 Rd lazy touch gate (branch `feature/rd-lazy-gate-1204`, 2026-12-04; built, self-checked offline, no game run)
 
 Closes the §8.8.48 "not covered" list: a pending (LATER) root is shifted before any of the three read paths can run on it.
