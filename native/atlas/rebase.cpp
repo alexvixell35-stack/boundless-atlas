@@ -106,7 +106,7 @@
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
 #include <malloc.h>
 
-#define RB_VERSION 17   // 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
+#define RB_VERSION 18   // 18: owner rule (§8.8.44: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
 extern const int g_verRb = RB_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -254,7 +254,22 @@ static int g_modelBack;  // 1 in the second direction of a round trip: models go
 // that does not come back bit-exact: the way back writes its gate bits (g_rtOld, sorted by address). RT_ROOT: a shape the
 // step puts outside the physics root [0, root]: the way out skips EA's re-insert (it would drop the shape from the tree),
 // so it stays in its node until the way back re-inserts it at its gate place.
-enum { RT_CAUGHT = 1, RT_INEXACT = 2, RT_ROOT = 4 };
+enum { RT_CAUGHT = 1, RT_INEXACT = 2, RT_ROOT = 4,
+       // §8.8.44 one-way owner marks (OwnerMarks, kept by Precheck): the holder follows its object's anchor; the object
+       // itself gets RT_STRADDLE when one of its holders' own keys would have decided otherwise
+       RT_OWN = 8, RT_OWN_IN = 16, RT_OWN_DROP = 32, RT_STRADDLE = 64, RT_OWN_ALL = 8 | 16 | 32 | 64 };
+// in the window for the slide: the owner's anchor decision when marked (§8.8.44), else the item's own key point
+static int g_ownOn;   // OwnerMarks set the marks of this one-way gate (cleared by ResetRun and every OwnerMarks): rt bits of other lists are never read as marks
+static bool HeldIn(const Item& it, const Win& w, float kx, float kz) { return (g_ownOn && (it.rt & RT_OWN)) ? (it.rt & RT_OWN_IN) != 0 : In(w, kx, kz); }
+// the one-way gate's objects as (id, RT_OWN state) pairs sorted by id (OwnerMarks); UH-7 routes and UH-8 footprints look
+// their owner up here. Empty outside a one-way gate.
+static unsigned __int64* g_own; static int g_ownN;
+static int OwnIdCmp(const void* a, const void* b) { const unsigned __int64 x = ((const unsigned __int64*)a)[0], y = ((const unsigned __int64*)b)[0]; return x < y ? -1 : x > y; }
+static BYTE OwnAnchor(unsigned __int64 id) {   // 0 = owner not listed (the holder keeps its own points)
+  if (!id || !g_ownN) return 0;
+  const unsigned __int64* f = (const unsigned __int64*)bsearch(&id, g_own, g_ownN, 2 * sizeof(unsigned __int64), OwnIdCmp);
+  return f ? (BYTE)f[1] : 0;
+}
 struct RtOld { DWORD addr, old; };
 static RtOld* g_rtOld; static int g_rtN, g_rtCap, g_rtOom, g_rtOn, g_rtFwd;
 static void RtOldAdd(DWORD addr, DWORD old) {
@@ -278,7 +293,7 @@ static int Apply(const Item& it, const Win& w, float dx, float dz) {
   if (it.holder == H_MODEL) {
     // through EA's writer with a copy (it skips a matrix equal to +0x80); the target comes from the gate value, not the
     // live one: EA's interpolation (0x957D80 -> +0x20 at 0x958417) may write a streamed model back between slices
-    if (it.a == kModelBorn || !In(g_modelWin, Flt(it.ox), Flt(it.oz))) return 0;
+    if (it.a == kModelBorn || !HeldIn(it, g_modelWin, Flt(it.ox), Flt(it.oz))) return 0;
     __declspec(align(16)) float m[16];
     memcpy(m, (const void*)(DWORD_PTR)(it.p + 0x80), 64);
     m[12] = g_modelBack ? Flt(it.ox) : Sh(Flt(it.ox), dx); m[14] = g_modelBack ? Flt(it.oz) : Sh(Flt(it.oz), dz);
@@ -288,7 +303,7 @@ static int Apply(const Item& it, const Win& w, float dx, float dz) {
   SlotRef s[kMaxSlots]; int n = Slots(it, s);
   const int rt = g_rtOn ? it.rt : 0, back = rt && g_modelBack;
   if (back && (rt & RT_CAUGHT)) return 0;
-  if (!(back && (rt & RT_INEXACT)) && !In(w, KeyF(s[0]), KeyF(s[1]))) return 0;   // RT_INEXACT: in the window at the gate
+  if (!(back && (rt & RT_INEXACT)) && !HeldIn(it, w, KeyF(s[0]), KeyF(s[1]))) return 0;   // RT_INEXACT: in the window at the gate
   for (int i = 0; i < n; i++) {
     float d = s[i].axis ? dz : dx;
     if (s[i].isInt) *(volatile int*)(DWORD_PTR)s[i].addr += (int)d;
@@ -1052,7 +1067,7 @@ static int SnapItems(const Item* it, int lo, int hi, int only, Snap* out, int ca
       Snap& x = out[m++];
       x.addr = s[j].addr; x.old = RD(s[j].addr); x.id = it[i].id; x.holder = it[i].holder; x.isInt = s[j].isInt; x.off = s[j].off;
       x.want = x.old;
-      if (g_r.oneWay && !CamFixed(it[i].holder, it[i].a) && In(g_r.win[0], KeyF(s[0]), KeyF(s[1]))) x.want = WantOf(x.old, s[j].axis, s[j].isInt);
+      if (g_r.oneWay && !CamFixed(it[i].holder, it[i].a) && HeldIn(it[i], g_r.win[0], KeyF(s[0]), KeyF(s[1]))) x.want = WantOf(x.old, s[j].axis, s[j].isInt);
     }
   }
   return m;
@@ -1123,7 +1138,7 @@ static void Precheck(const Item* it, int n, const Win& w, float dx, float dz, in
   Win back = Moved(w, dx, dz);
   for (int i = 0; i < n; i++) {
     if (only >= 0 && it[i].holder != only) continue;
-    BYTE& mark = const_cast<Item*>(it)[i].rt; mark = 0;   // §8.8.40 marks (our lists, written only here and by RootOut)
+    BYTE& mark = const_cast<Item*>(it)[i].rt; mark &= g_ownOn ? RT_OWN_ALL : 0;   // §8.8.40 marks (our lists, written only here and by RootOut); §8.8.44 owner marks kept
     SlotRef s[kMaxSlots]; int k = Slots(it[i], s);
     if (!k) continue;
     float kx = KeyF(s[0]), kz = KeyF(s[1]);
@@ -1136,11 +1151,13 @@ static void Precheck(const Item* it, int n, const Win& w, float dx, float dz, in
     // G-661: a lot is dropped when its origin or any footprint corner leaves (the lot is one unit: counted once); the
     // world lot (WM+0xB0, bounds over the whole world) keeps the origin test only
     const bool lotDrop = it[i].holder == H_LOT && !(g_r.wm && it[i].p == RD(g_r.wm + 0xB0)) && LotCornerAny(it[i].p, [&](int x, int z) { return In(w, (float)x, (float)z) && !In(w, (float)x + dx, (float)z + dz); });
-    if (g_r.oneWay && it[i].holder != H_CAM && !shell && !r9 && ((In(w, kx, kz) && !In(w, Sh(kx, dx), Sh(kz, dz))) || lotDrop)) {
+    // §8.8.44: a holder of an object follows the object's anchor (dropped with it, or kept with it)
+    const bool leaves = (g_ownOn && (mark & RT_OWN)) ? (mark & RT_OWN_DROP) != 0 : In(w, kx, kz) && !In(w, Sh(kx, dx), Sh(kz, dz));
+    if (g_r.oneWay && it[i].holder != H_CAM && !shell && !r9 && (leaves || lotDrop)) {
       if (ParkedItem(it[i])) pr->parked++;   // §8.8.37: out of the world, leaves with the step
       else { pr->dropped++; if (!pr->firstDrop) pr->firstDrop = &it[i]; continue; }   // not shifted: paged out first, so no binade test
     }
-    if (!In(w, kx, kz)) {
+    if (!HeldIn(it[i], w, kx, kz)) {
       pr->outside++;
       if ((dx != 0.0f || dz != 0.0f) && !g_r.oneWay) if (In(back, kx, kz)) { pr->caught++; mark |= RT_CAUGHT; if (!pr->first) { pr->first = &it[i]; pr->firstOff = s[0].off; pr->firstV = kx; } }
       continue;
@@ -1168,7 +1185,7 @@ static int RootOut(Item* P, int n, const Win& w, float root, float dx, float dz)
   int out = 0;
   if (dx || dz) for (int i = 0; i < n; i++) {
     const float x = RF(P[i].p + 0x10), z = RF(P[i].p + 0x18);
-    if (!In(w, x, z)) continue;
+    if (!HeldIn(P[i], w, x, z)) continue;
     if (x + dx < 0 || x + dx > root || z + dz < 0 || z + dz > root) { out++; if (!g_r.oneWay) P[i].rt |= RT_ROOT; }
   }
   return out;
@@ -1179,6 +1196,54 @@ static int RtArm(const Pre& pr, int rootOut) {
   if (g_r.oneWay || !(pr.inexact || pr.caught || rootOut)) return 0;
   if (g_rtOom) return -1;
   qsort(g_rtOld, g_rtN, sizeof(RtOld), RtOldCmp); g_rtOn = 1;
+  return 0;
+}
+
+// §8.8.44 (I-022-153): an object whose holders straddle the window edge or the dropped column's line. One decision per
+// object, from its anchor (object +0x20 / +0x28): KEEP (in the window, stays in it: every holder shifts), DROP (in the
+// dropped column: every holder leaves with it, counted dropped or parked), OUT (outside the window: every holder stays,
+// moves with the window). Owner ids: physics shape +0x40 / +0x44 [verified, §8.8.37]; scene model SOM key +0x10 / +0x14
+// [inferred I-022-127]. A holder whose owner is not in the object list keeps its own key. One-way only; round trips
+// clear the marks (every holder comes back to its gate bits there).
+struct OwnStats { int holders, objects, keep, drop, out; };
+static u64 OwnerId(const Item& t) {
+  if (t.holder == H_SHAPE) return RD(t.p + 0x40) | (u64)RD(t.p + 0x44) << 32;
+  if (t.holder == H_MODEL) return t.id;
+  return 0;
+}
+static BYTE OwnState(const Win& w, float x, float z, float dx, float dz) {   // RT_OWN | IN | DROP from one anchor
+  if (!In(w, x, z)) return RT_OWN;
+  return (BYTE)(RT_OWN | RT_OWN_IN | (In(w, Sh(x, dx), Sh(z, dz)) ? 0 : RT_OWN_DROP));
+}
+// O = objects, H = holder lists (shapes, models); 0 = done, -1 = out of memory (no marks set)
+static int OwnerMarks(Item* O, int nO, Item* const* H, const int* nH, int nLists, const Win& w, float dx, float dz, bool oneWay, OwnStats* st) {
+  memset(st, 0, sizeof *st);
+  for (int i = 0; i < nO; i++) O[i].rt &= (BYTE)~RT_OWN_ALL;
+  for (int l = 0; l < nLists; l++) for (int i = 0; i < nH[l]; i++) H[l][i].rt &= (BYTE)~RT_OWN_ALL;
+  free(g_own); g_own = NULL; g_ownN = 0; g_ownOn = 0;
+  if (!oneWay || !nO) return 0;
+  u64* ix = (u64*)malloc((size_t)nO * 2 * sizeof(u64));   // (id, index) pairs sorted by id
+  if (!ix) return -1;
+  for (int i = 0; i < nO; i++) { ix[2 * i] = O[i].id; ix[2 * i + 1] = (u64)i; }
+  qsort(ix, nO, 2 * sizeof(u64), OwnIdCmp);
+  for (int l = 0; l < nLists; l++) for (int i = 0; i < nH[l]; i++) {
+    Item& h = H[l][i];
+    const u64 id = OwnerId(h); if (!id || (h.holder == H_MODEL && h.a == kModelBorn)) continue;   // born models are placed in the new frame already
+    const u64* f = (const u64*)bsearch(&id, ix, nO, 2 * sizeof(u64), OwnIdCmp);
+    if (!f) continue;
+    Item& o = O[(int)f[1]];
+    const BYTE a = OwnState(w, RF(o.p + 0x20), RF(o.p + 0x28), dx, dz);
+    float kx, kz;
+    if (h.holder == H_MODEL) { kx = Flt(h.ox); kz = Flt(h.oz); } else { kx = RF(h.p + 0x10); kz = RF(h.p + 0x18); }
+    h.rt |= a;
+    if (OwnState(w, kx, kz, dx, dz) != a) { st->holders++; o.rt |= RT_STRADDLE; }
+  }
+  for (int k = 0; k < nO; k++) { const Item& o = O[(int)ix[2 * k + 1]]; ix[2 * k + 1] = OwnState(w, RF(o.p + 0x20), RF(o.p + 0x28), dx, dz); }
+  g_own = ix; g_ownN = nO; g_ownOn = 1;   // kept for UH-7 / UH-8 in this gate
+  for (int i = 0; i < nO; i++) if (O[i].rt & RT_STRADDLE) {
+    const BYTE a = OwnState(w, RF(O[i].p + 0x20), RF(O[i].p + 0x28), dx, dz);
+    st->objects++; if (a & RT_OWN_DROP) st->drop++; else if (a & RT_OWN_IN) st->keep++; else st->out++;
+  }
   return 0;
 }
 
@@ -1683,7 +1748,7 @@ static long g_fakeInits, g_fakeClears; static DWORD g_fakeW;
 static void FakeClosedInit(DWORD W) { g_fakeInits++; g_fakeW = W; }
 static void FakeFpClear(DWORD W) { g_fakeClears++; g_fakeW = W; }
 static int FakeLockFail(DWORD) { return -2; }
-static void ResetRun() { memset(&g_r, 0, sizeof g_r); g_r.lastAtomic = -1; g_nSnap = 0; g_mis = 0; g_rtN = g_rtOom = g_rtOn = g_rtFwd = 0; }
+static void ResetRun() { g_ownOn = 0; free(g_own); g_own = NULL; g_ownN = 0; memset(&g_r, 0, sizeof g_r); g_r.lastAtomic = -1; g_nSnap = 0; g_mis = 0; g_rtN = g_rtOom = g_rtOn = g_rtFwd = 0; }
 
 static bool SelfCheck() {
   g_checks = g_fails = 0; g_firstFail = NULL;
@@ -1937,6 +2002,48 @@ static bool SelfCheck() {
       Chk(rtRefused && owOk && g_uhRounded == ur0 + 1 && g_uh.n == un0 + 2 && g_uh.v[un0].v1 == Bits((float)((double)uv[0] + 256.0)),
           "§8.8.43 UH: one-way rounds a route point (same bits as the other holders), a round trip still refuses uh-binade");
       g_uh.n = un0; g_uhRounded = ur0; }
+    // §8.8.44 (I-022-153) an object whose holders straddle the dropped column's line or the window edge: every holder
+    // follows the object's anchor (object +0x20 / +0x28; shape owner +0x40 / +0x44), one decision per object
+    { const DWORD s40 = RD(A(sh) + 0x40), s44 = RD(A(sh) + 0x44), ozz = RD(A(o) + 0x28);
+      const u64 oid0 = objItems[0].id; if (!oid0) objItems[0].id = 0x00C0FFEE12345678ull;
+      RD(A(sh) + 0x40) = (DWORD)objItems[0].id; RD(A(sh) + 0x44) = (DWORD)(objItems[0].id >> 32); RD(A(sh) + 0x48) = 0;
+      RF(A(o) + 0x28) = w.z0 + 5.0f; RF(A(sh) + 0x18) = w.z0 + 5.0f;
+      Item* const H[1] = { &shItems[1] }; const int nH[1] = { 1 }; OwnStats os; Pre q;
+      // KEEP: object stays in the window, its shape sits in the dropped column of a -256 step
+      RF(A(o) + 0x20) = w.x0 + 300.0f; RF(A(sh) + 0x10) = w.x0 + 100.0f;
+      OwnerMarks(&objItems[0], 1, H, nH, 1, w, -256.0f, 0, true, &os);
+      memset(&q, 0, sizeof q); Precheck(&objItems[0], 1, w, -256.0f, 0, -1, &q); Precheck(&shItems[1], 1, w, -256.0f, 0, -1, &q);
+      Chk(os.objects == 1 && os.holders == 1 && os.keep == 1 && os.drop == 0 && os.out == 0 && q.dropped == 0,
+          "§8.8.44 keep: the object's shape in the dropped column is not dropped, the object counted straddling once");
+      g_nSnap = 0; g_r.win[0] = w; g_r.d[0][0] = -256.0f; g_r.d[0][1] = 0; SnapTake(&shItems[1], 1, -1); g_r.d[0][0] = 0;
+      Chk(g_nSnap >= 1 && g_snap[0].want == Bits(w.x0 + 100.0f - 256.0f), "§8.8.44 keep: the snapshot wants the shape shifted with its object");
+      Chk(Apply(objItems[0], w, -256.0f, 0) == 1 && Apply(shItems[1], w, -256.0f, 0) == 1 && RF(A(o) + 0x20) == w.x0 + 44.0f && RF(A(sh) + 0x10) == w.x0 - 156.0f,
+          "§8.8.44 keep: object and shape both shift by the step (exact)");
+      g_nSnap = 0;
+      // DROP: object in the dropped column, its shape in the kept part: both counted dropped (paged or parked together)
+      RF(A(o) + 0x20) = w.x0 + 100.0f; RF(A(sh) + 0x10) = w.x0 + 300.0f;
+      OwnerMarks(&objItems[0], 1, H, nH, 1, w, -256.0f, 0, true, &os);
+      memset(&q, 0, sizeof q); Precheck(&objItems[0], 1, w, -256.0f, 0, -1, &q); Precheck(&shItems[1], 1, w, -256.0f, 0, -1, &q);
+      Chk(os.objects == 1 && os.drop == 1 && q.dropped == 2, "§8.8.44 drop: the kept-side shape of a dropped object is dropped with it");
+      // OUT: object outside the window (parked earlier), its shape inside: the shape stays with the object
+      RF(A(o) + 0x20) = w.x0 - 50.0f; RF(A(sh) + 0x10) = w.x0 + 300.0f;
+      OwnerMarks(&objItems[0], 1, H, nH, 1, w, -256.0f, 0, true, &os);
+      memset(&q, 0, sizeof q); Precheck(&objItems[0], 1, w, -256.0f, 0, -1, &q); Precheck(&shItems[1], 1, w, -256.0f, 0, -1, &q);
+      Chk(os.out == 1 && q.outside == 2 && q.dropped == 0 && Apply(shItems[1], w, -256.0f, 0) == 0 && RF(A(sh) + 0x10) == w.x0 + 300.0f,
+          "§8.8.44 out: a shape inside the window of an object outside it stays unshifted");
+      // no owner: a shape whose owner id is not listed keeps its own key
+      RD(A(sh) + 0x40) ^= 0x5A5A5A5A; OwnerMarks(&objItems[0], 1, H, nH, 1, w, -256.0f, 0, true, &os);
+      Chk(os.objects == 0 && (shItems[1].rt & RT_OWN) == 0, "§8.8.44 unknown owner: own key, no mark");
+      RD(A(sh) + 0x40) = (DWORD)objItems[0].id;
+      // round trip: marks cleared, +d then -d gives the gate bits back
+      RF(A(o) + 0x20) = w.x0 + 300.0f; RF(A(sh) + 0x10) = w.x0 + 100.0f; g_r.oneWay = 0;
+      OwnerMarks(&objItems[0], 1, H, nH, 1, w, -256.0f, 0, false, &os);
+      const DWORD b0 = RD(A(sh) + 0x10);
+      Apply(shItems[1], w, 256.0f, 0); Apply(shItems[1], Moved(w, 256.0f, 0), -256.0f, 0);
+      Chk(os.objects == 0 && (shItems[1].rt & RT_OWN_ALL) == 0 && (objItems[0].rt & RT_OWN_ALL) == 0 && RD(A(sh) + 0x10) == b0,
+          "§8.8.44 round trip: no owner marks, +d / -d gives the gate bits back");
+      g_r.oneWay = 1;
+      RD(A(sh) + 0x40) = s40; RD(A(sh) + 0x44) = s44; RD(A(o) + 0x28) = ozz; objItems[0].id = oid0; objItems[0].rt = shItems[1].rt = 0; }
     g_remove = sRm; RD(A(realm) + 4) = 0; g_detN = 0; _aligned_free(tree);
     RD(A(o) + 0x20) = o20; RD(A(o) + 0x28) = o28; RD(A(sh) + 0x10) = s10; RD(A(sh) + 0x18) = s18; RD(A(sh) + 0x48) = s48;
     ResetRun(); }
@@ -2879,6 +2986,8 @@ static int Session(int dx, int dz, int oneWay) {
   const double tS = g_now();
   memcpy(r.rt.tabCopy, (const void*)(DWORD_PTR)RD(R + 8), (size_t)w * h * 4);
   if (r.rt.idxN) memcpy(r.rt.idxCopy, (const void*)(DWORD_PTR)ib, (size_t)r.rt.idxN * 4);
+  OwnStats ows; { Item* const H[2] = { r.items[PS_P], r.items[PS_V] }; const int nH[2] = { r.items[PS_P] ? r.n[PS_P] : 0, r.items[PS_V] ? r.n[PS_V] : 0 };
+    if (OwnerMarks(r.items[PS_O], r.items[PS_O] ? r.n[PS_O] : 0, H, nH, 2, win, (float)dx, (float)dz, oneWay != 0, &ows) < 0) { Log("RESULT REFUSED out-of-memory: owner index (%d objects)", r.n[PS_O]); return -1; } }
   int full = 0;
   static const int kSnapOrder[6] = { PS_O, PS_P, PS_V, PS_T, PS_M, PS_L };
   for (int i = 0; i < 6; i++) full |= SnapTakePar(r.items[kSnapOrder[i]], r.n[kSnapOrder[i]], -1) < 0;
@@ -2905,6 +3014,7 @@ static int Session(int dx, int dz, int oneWay) {
     if (bad) { Log("RESULT REFUSED pond-buffer-range: %d ponds would leave int16 quarter metres (first 0x%08lX; safety net); nothing written", bad, first); return -1; } }
   if (oneWay) { char ln[640]; LotAudit(r.items[PS_L], r.n[PS_L], win, dx, dz, RD(wm + 0xB0), ln, sizeof ln); Log("%s", ln); }   // I-058-5 / I-058-6
   // UH (rebase-uh.inl): world-lot tree, its polygons, lot entries; planned and proved here, before any write
+  const long uhSt0 = g_uhStraddle;
   if (UhGate(rw, wm, R, win, (float)dx, (float)dz, oneWay, r.nDirs, r.items[PS_L], r.n[PS_L]) < 0) return -1;
   if (oneWay) {
     int stickers = 0; for (int i = 0; i < r.n[PS_T]; i++) stickers += r.items[PS_T][i].holder == H_ROAD && r.items[PS_T][i].a == 2;
@@ -2926,6 +3036,8 @@ static int Session(int dx, int dz, int oneWay) {
     char list[1536]; int un = Unmapped(otherBodies, ponds, stickers, list, sizeof list);
     g_proveBypass = 0;
     Log("precheck slide: dropped column items %d (parked objects' items leaving with the step %d, parked ids %d), unmapped holders %d%s%s", pr.dropped, pr.parked, g_nPark, un, un ? ": " : "", list);
+    Log("precheck slide owners: straddling objects %d (holders on the other side %d): kept with the window %d, dropped with the column %d, outside the window %d; routes and footprints over the window edge %ld; every holder follows its object's anchor",
+        ows.objects, ows.holders, ows.keep, ows.drop, ows.out, g_uhStraddle - uhSt0);
     if (pr.dropped) {
       const Item* d = pr.firstDrop;
       Log("RESULT REFUSED dropped-column-occupied: %d items, first %s id 0x%016I64X; nothing written", pr.dropped, kHolder[d->holder], d->id);

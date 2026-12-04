@@ -249,7 +249,7 @@ namespace Atlas
                     if (waitedFrom == 0 || now - waitedFrom > 60000000L) { Say("hub: waiting: household Sim in the dropped column of (" + dx + ", " + dz + "), checked again every tick"); waitedFrom = now; }
                     Simulator.Sleep(1);
                 }
-                if (step[0] != dx || step[1] != dz) { Say("hub: smaller step (" + step[0] + ", " + step[1] + ") of (" + dx + ", " + dz + "): the full step would drop a household Sim; the hub asks again after it"); dx = step[0]; dz = step[1]; }
+                if (step[0] != dx || step[1] != dz) { Say("hub: smaller step (" + step[0] + ", " + step[1] + ") of (" + dx + ", " + dz + "): the full step would drop a household Sim or cut a household lot; the hub asks again after it"); dx = step[0]; dz = step[1]; }
                 ParkSims(dx, dz);
                 ParkObjects(dx, dz);
                 string why = SlideRefusal(dx, dz, true);
@@ -454,6 +454,16 @@ namespace Atlas
                 if (o == null || o is Sim) continue;
                 try { if (ObjectAction(o) == SlideParkCore.ObjAction.Hold) { Vector3 p = o.Position; pts.Add(new float[] { p.x, p.z }); } }
                 catch (Exception) { }   // unreadable: left in place, the native precheck refuses if it is in the column
+            }
+            // §8.8.44: a lot a household-scope Sim stands on or lives on stays loaded as a whole lot: its footprint (clipped to
+            // the window) joins the points, so the step never cuts it; a throw is unknown scope: wait
+            List<Sim> hh = HouseholdSims();
+            if (hh == null) return null;
+            foreach (Lot lot in LotManager.AllLots)
+            {
+                if (lot == null || lot.IsWorldLot) continue;
+                try { if (HouseholdLot(lot, hh) != null) pts.AddRange(LotFootprint.HeldPoints(b, Footprint(lot))); }
+                catch (Exception) { return null; }
             }
             return SlideParkCore.Choose(b, pts, dx, dz);
         }

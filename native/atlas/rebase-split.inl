@@ -108,7 +108,7 @@ static DWORD ModelWant(const Item& it, int dir, int axis) {
 static void ModelCheck(int dir, int lo, int hi) {
   for (int i = lo; i < hi; i++) {
     const Item& it = g_r.items[PS_V][i];
-    if (it.a == kModelBorn || !In(g_r.win[0], Flt(it.ox), Flt(it.oz))) continue;
+    if (it.a == kModelBorn || !HeldIn(it, g_r.win[0], Flt(it.ox), Flt(it.oz))) continue;
     const DWORD wx = ModelWant(it, dir, 0), wz = ModelWant(it, dir, 1);
     if (RD(it.p + 0xB0) == wx && RD(it.p + 0xB8) == wz) continue;
     __declspec(align(16)) float m[16]; memcpy(m, (const void*)(DWORD_PTR)(it.p + 0x80), 64);
@@ -328,7 +328,7 @@ static void SplitViewTick(RunState& r, DWORD f) {
   else
     for (int i = k; i < n; i++) {
       const Item& it = v[i];
-      if (it.a == kModelBorn || !In(r.win[0], Flt(it.ox), Flt(it.oz))) continue;
+      if (it.a == kModelBorn || !HeldIn(it, r.win[0], Flt(it.ox), Flt(it.oz))) continue;
       const float x = Flt(it.ox), z = Flt(it.oz);
       if (DrawnAt(f, it, 0, 0) || DrawnAt(f, it, Sh(x, r.d[0][0]) - x, Sh(z, r.d[0][1]) - z)) { const Item t = v[i]; v[i] = v[k]; v[k++] = t; }
     }
@@ -388,7 +388,7 @@ static void __cdecl SplitCullSeen(DWORD f, int kind) {
       const RunState& r = g_r; const Item* v = r.items[PS_V]; const int n = v ? r.n[PS_V] : 0; LONG st = 0, un = 0;
       for (int i = 0; i < n; i++) {
         const Item& it = v[i];
-        if (it.a == kModelBorn || !In(r.win[0], Flt(it.ox), Flt(it.oz)) || RD(it.p + 0xB0) != it.ox || RD(it.p + 0xB8) != it.oz) continue;
+        if (it.a == kModelBorn || !HeldIn(it, r.win[0], Flt(it.ox), Flt(it.oz)) || RD(it.p + 0xB0) != it.ox || RD(it.p + 0xB8) != it.oz) continue;
         un++;
         if (DrawnAt(f, it, 0, 0)) st++;
       }
@@ -478,7 +478,7 @@ static void SplitStep() {
   if (r.nDirs == 1 && d0 == 0)
     for (int i = c0; i < (r.dir == 0 ? r.cursor : r.n[PS_V]); i++) {
       const Item& it = r.items[PS_V][i];
-      if (it.a == kModelBorn || !In(r.win[0], Flt(it.ox), Flt(it.oz))) continue;
+      if (it.a == kModelBorn || !HeldIn(it, r.win[0], Flt(it.ox), Flt(it.oz))) continue;
       const float ax = Flt(it.ox) - g_camX, az = Flt(it.oz) - g_camZ, dd = sqrtf(ax * ax + az * az);
       if (g_sc.rFrustum || g_noBlack ? i >= g_sc.rInView : dd >= kViewM) continue;   // SplitOrder put the in-view models first
       g_sc.viewLate++;

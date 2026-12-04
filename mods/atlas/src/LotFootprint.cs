@@ -30,6 +30,21 @@ namespace Atlas
 
         // the lot leaves with the step when any of its four corners (x0, z0), (x1 - 1, z0), (x0, z1 - 1), (x1 - 1, z1 - 1)
         // is in the dropped column (native LotCornerAny with the one-way test)
+        // docs/022 §8.8.44 (I-022-153): a lot that must stay loaded (household rule) is never cut by the step. Its held points
+        // are the four corners of its box clipped to the window (last metre inclusive, as Leaving): the dropped column is
+        // the window minus a box, so the clipped box keeps clear of it exactly when these four corners do. The hub adds them
+        // to the household points and takes the largest step that drops none of them, or waits. Empty when the lot lies
+        // outside the window (nothing of it moves).
+        public static List<float[]> HeldPoints(float[] w, int[] b)
+        {
+            List<float[]> p = new List<float[]>();
+            float x0 = System.Math.Max(b[0], w[0]), z0 = System.Math.Max(b[1], w[2]);
+            float x1 = System.Math.Min(b[2] - 1, w[1] - 1), z1 = System.Math.Min(b[3] - 1, w[3] - 1);
+            if (x0 > x1 || z0 > z1) return p;
+            p.Add(new float[] { x0, z0 }); p.Add(new float[] { x1, z0 }); p.Add(new float[] { x0, z1 }); p.Add(new float[] { x1, z1 });
+            return p;
+        }
+
         public static bool Leaving(float[] w, int[] b, int dx, int dz)
         {
             int x1 = b[2] - 1, z1 = b[3] - 1;
