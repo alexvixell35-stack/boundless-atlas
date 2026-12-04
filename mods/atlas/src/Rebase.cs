@@ -83,7 +83,14 @@ namespace Atlas
         // §8.8.29 case 6 (15+): op 0 reads a parked object's scene models and physics shapes before its move out of the
         // world, 1 after it with the step: found | there << 8 | shapes written << 16 | models pending EA's posted move << 24, < 0 refused
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int ParkFollow(int op, ulong id, int dx, int dz);
+        // §8.8.45 (19+): has a static field's type initializer run, without running it (RebaseWalk.InitOp): op 0 state of
+        // f's class (1 ran, 0 not run, -1 unknown), 1 clear the watch, 2 watch f's class (index), 3 first watched index >= i
+        // whose state is no longer "not run" (-1 none)
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int StaticInit(int op, FieldInfo f, int i);
     }
+
+    // §8.8.45 the init reader's live check: nothing else touches this class, so its type initializer runs only at the check
+    static class RebaseInitProbe { internal static object sProbe; static RebaseInitProbe() { sProbe = new object(); } }
 
     public class RebaseTask : Task
     {
@@ -309,6 +316,8 @@ namespace Atlas
                         if (RootPrint() == print && pre.Validate()) { block = null; break; }
                         Say("pass Rd precheck: the heap changed between slices (try " + tries + "), census again");
                     }
+                    // §8.8.45: the types whose initializer had not run at the census are watched until the slide
+                    if (block == null && !pre.Watch()) block = pre.Block();
                     if (block != null) return Refuse("one-way-unmapped-script: " + block);
                     // the drain and the walk took ticks: a household Sim may have walked into the dropped column meanwhile
                     ParkSims(dx, dz);   // a non-household Sim that walked in meanwhile (no yield: Destroy is EA's own, in this tick)
@@ -325,6 +334,15 @@ namespace Atlas
                         string late = pre.Block();
                         if (late != null) return Refuse("one-way-unmapped-script: " + late + " (Rd tick)");
                     }
+                    {
+                        // §8.8.45: a type initializer that ran since the census (on this thread: the only one that runs
+                        // script) filled its statics in the old frame: read them now, with the census rows; still no yield
+                        long i0 = ClockUs();
+                        pre.Inits();
+                        if (delta) sTickUs += ClockUs() - i0;
+                        string lateInit = pre.Block();
+                        if (lateInit != null) return Refuse("one-way-unmapped-script: " + lateInit + " (type initializers since the census)");
+                    }
                     r = RebaseNative.Slide(dx, dz, 0);
                     // the shift rows move right after the native PASS, before this task yields
                     if (r == 1)
@@ -336,6 +354,7 @@ namespace Atlas
                         if (delta) { sTickUs += tIn - a0; sRdLine = RdTickLine(pre); }
                         tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + derived + ", " + PageInEntered(dx, dz) + ", " + RestoreParked(dx, dz) + ", " + (RestoreParkedObjects(dx, dz) ?? "parked objects: none");
                         if (moved != pre.Recorded || pre.Errors > 0 || bad > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", errors " + pre.Errors + ", " + derived + " (native side already moved: session damaged)"); }
+                        if (InitsInSlide(pre, dx, dz) > 0) r = 0;
                     }
                 }
                 else
@@ -1010,6 +1029,47 @@ namespace Atlas
             List<object> all = Roots();
             return AtlasNative.Has(AtlasNative.kRebase) && (int)RebaseNative.Window(10) != 0 ? RebaseWalk.RegistryRoots(all) : all;
         }
+        // §8.8.45 the race guard: a type initializer that ran inside the native slide (only this thread runs script: the
+        // ts3native Mono worker runs only jobs this thread hands it and the gate refuses while it is busy, finalizers run on
+        // this thread, docs/022 §8.8.45) could hold either frame. None is expected; one with a position in the window is a
+        // mismatch (session damaged, as any other), one without is logged. Returns the positions found.
+        static int InitsInSlide(RebaseWalk pre, int dx, int dz)
+        {
+            List<Type> late = pre.InitsLate();
+            string why = pre.Block();
+            if (late.Count == 0 && why == null) return 0;
+            int n = why != null ? 1 : 0;
+            if (late.Count > 0)
+            {
+                RebaseWalk lw = Walk(dx, dz, 0, "type initializers run inside the slide", false, new List<object>(), late, false);
+                n += lw.Count(RebaseWalk.Kind.Shift) + lw.Count(RebaseWalk.Kind.Unclassified) + lw.Count(RebaseWalk.Kind.Refuse) + lw.UnreadFields;
+            }
+            Say((n > 0 ? "MISMATCH" : "Rd") + " statics: type initializers run inside the slide " + late.Count + (late.Count > 0 ? " (first " + late[0].FullName + ")" : "") + ", positions " + n
+                + (why != null ? ", " + why : "") + (n > 0 ? " (native side already moved: session damaged)" : ""));
+            return n;
+        }
+
+        // §8.8.45 the native init reader (rebase 19+), trusted only after its live check on RebaseInitProbe (once per
+        // process): 0 before its initializer, 1 after. Missing or failed: no reader, statics behind initializers that can
+        // reach a position count unread (refuse), as before
+        static int sInitOk;   // 0 not checked, 1 passed, -1 failed or missing
+        static int StaticInitCall(int op, FieldInfo f, int i) { return AtlasNative.Has(AtlasNative.kRebase) ? RebaseNative.StaticInit(op, f, i) : -1; }
+        static RebaseWalk.InitOp InitReader()
+        {
+            if (sInitOk == 0)
+            {
+                sInitOk = -1;
+                if (AtlasNative.Has(AtlasNative.kRebase) && RebaseNative.Version() >= 19)
+                {
+                    FieldInfo f = typeof(RebaseInitProbe).GetField("sProbe", BindingFlags.Static | BindingFlags.NonPublic);
+                    int before = f != null ? RebaseNative.StaticInit(0, f, 0) : -9, after = -9;
+                    if (f != null) { f.GetValue(null); after = RebaseNative.StaticInit(0, f, 0); }   // the reflection read runs its initializer
+                    sInitOk = before == 0 && after == 1 ? 1 : -1;
+                    Say("Rd statics: native init reader " + (sInitOk > 0 ? "PASS" : "FAIL (statics behind type initializers stay unread)") + " on its probe class: before its initializer " + before + ", after " + after);
+                }
+            }
+            return sInitOk > 0 ? new RebaseWalk.InitOp(StaticInitCall) : null;
+        }
         static RebaseWalk Walk(int dx, int dz, int mode, string what) { return Walk(dx, dz, mode, what, false); }
         static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record) { return Walk(dx, dz, mode, what, record, Roots(), StaticTypes(), false); }
         static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record, List<object> roots, List<Type> statics, bool prune)
@@ -1019,7 +1079,7 @@ namespace Atlas
             bool dry = what == "dry run";
             w.X0 = b[0]; w.X1 = b[1]; w.Z0 = b[2]; w.Z1 = b[3]; w.Dx = dx; w.Dz = dz; w.Mode = mode;
             w.Record = record; w.BudgetMs = dry || !sBlackNow ? kSliceMs : kBlackSliceMs; w.MaxTotalMs = dry ? 120000 : 60000;
-            w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); }; w.Prune = prune; w.KeepRoots = sDeltaKeep;
+            w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); }; w.Prune = prune; w.KeepRoots = sDeltaKeep; w.Init = InitReader();
             if (sDeltaKeep && !sBlackNow) Slack(w);
             if (record) w.Parking = delegate(object r) { return WillPark(r, b, dx, dz); };   // the one-way precheck: entities parked right before the slide
             WorldFrame(w);

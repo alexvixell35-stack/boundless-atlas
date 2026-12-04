@@ -4,8 +4,9 @@
 // offline self-check (tools/selftest/rebasewalk) runs it on fake types.
 //
 // Roots: the objects the caller passes (live GameObjects), then the statics of the types it passes. A static of a type
-// with a type initializer is not read (reading it runs the initializer): it is counted as unread and keeps one-way
-// slides refused. From a root the walk follows every reference field, array element, delegate target and boxed value;
+// with a type initializer (§8.8.45): skipped when its declared type cannot reach a position (CanReach, metadata only);
+// else the native init bit (Init) decides: ran = read as any static, not run = still its zero default, nothing to shift
+// (counted uninitialized, watched until the slide); no reader or an unknown state = unread, keeps one-way slides refused. From a root the walk follows every reference field, array element, delegate target and boxed value;
 // structs are walked in place (up to 4 deep) and written back through their container. Visited objects are kept by
 // reference identity. Bound: MaxObjects (a walk that hits it is truncated and refuses a slide).
 //
@@ -130,8 +131,15 @@ namespace Atlas
         public delegate long Clock();                    // microseconds
         public Clock NowUs;                              // null: Environment.TickCount (10-16 ms steps); the game passes EA's StopWatch
         public readonly Dictionary<string, Kind> Table = new Dictionary<string, Kind>();
+        // §8.8.45 statics behind a type initializer: the native StaticInit (rebase 19+). op 0: has f's class run its type
+        // initializer (1 ran, 0 not run, -1 unknown), never running it; 1 clear the watch; 2 watch f's class (index, < 0
+        // failed); 3 first watched index >= i whose state is no longer "not run" (-1 none, < -1 unreadable). Null: no reader, every static
+        // behind an initializer that can reach a position counts unread (refuses), as before.
+        public delegate int InitOp(int op, FieldInfo f, int i);
+        public InitOp Init;
         // results
         public int Objects, Roots, StaticTypes, StaticFields, UnreadTypes, UnreadFields, Fields, InWindow, Moved, Skipped, Mismatches, Errors, DepthCut;
+        public int SkippedStatics, UninitFields, UninitTypes, LateInits;   // §8.8.45: skipped by type, initializer not run, read after the census
         int mDepth = -1;   // depth of the object being visited; roots and statics are pushed at depth 0
         // §8.8.31 / §8.8.37: true for a root this slide parks (a non-household Sim or a world-lot object in the dropped
         // column, parked right before the native slide). Its dropped-column hits are counted as Parked, not Dropped: they
@@ -505,13 +513,16 @@ namespace Atlas
             Set(l, box);
         }
 
-        void Statics(Type t)
+        void Statics(Type t) { Statics(t, false); }
+        // ran: the caller saw the type initializer run (Inits), read without asking again
+        void Statics(Type t, bool ran)
         {
             if (t == null || t.ContainsGenericParameters) return;
             FieldInfo[] fs;
             try { fs = t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly); }
             catch (Exception) { Errors++; return; }
-            bool any = false, init = t.TypeInitializer != null, unread = false;
+            bool any = false, init = t.TypeInitializer != null && !ran, unread = false, uninit = false;
+            int state = -2;   // the class's initializer state, asked once per type (-2 not asked yet)
             foreach (FieldInfo f in fs)
             {
                 if (f.IsLiteral) continue;
@@ -521,11 +532,16 @@ namespace Atlas
                 string key = t.FullName + "." + f.Name;
                 if (init)
                 {
-                    // reading would run the type initializer: never read; a classified leave key does not count
+                    // reading would run the type initializer if it has not run: a classified leave key does not count, a
+                    // type that cannot reach a position needs no read (metadata only, nothing initialised), else ask the
+                    // native init bit: not run = still the zero default, nothing to shift (its first reader computes it
+                    // after the slide); ran = read as any static; unknown = unread (refuses)
                     Kind k;
                     if (Table.TryGetValue(key, out k) && k == Kind.Leave) continue;
-                    UnreadFields++; unread = true;
-                    continue;
+                    if (!CanReach(ft)) { SkippedStatics++; continue; }
+                    if (state == -2) { state = -1; if (Init != null) try { state = Init(0, f, 0); } catch (Exception) { state = -1; } }
+                    if (state == 0) { UninitFields++; if (!uninit) { uninit = true; mUninit.Add(t); mUninitF.Add(f); } continue; }
+                    if (state != 1) { UnreadFields++; unread = true; continue; }
                 }
                 StaticFields++;
                 object v;
@@ -535,7 +551,69 @@ namespace Atlas
             }
             if (any) StaticTypes++;
             if (unread) UnreadTypes++;
+            if (uninit) UninitTypes++;
         }
+
+        // ---- §8.8.45 type initializers that run after the census ----
+        // A type whose initializer had not run at the census can run it in a later tick (its first use on the sim thread),
+        // before the slide: its statics then hold values of the old frame. Watch hands every such type to the native
+        // watch (after the census of a one-way slide); Inits, in the slide tick right before the native slide, reads the
+        // statics of every watched type whose initializer ran since (one native scan, then a walk of only those);
+        // InitsLate, right after the slide, lists the types whose initializer ran inside the slide itself.
+        readonly List<Type> mUninit = new List<Type>();
+        readonly List<FieldInfo> mUninitF = new List<FieldInfo>();
+        bool[] mInitDone;
+        public int Watched { get { return mInitDone != null ? mInitDone.Length : 0; } }
+        public bool Watch()
+        {
+            mInitDone = null;
+            if (mUninit.Count == 0) return true;
+            if (Init == null) { mLate = "statics behind type initializers not watched: no reader"; return false; }
+            try
+            {
+                Init(1, null, 0);
+                for (int i = 0; i < mUninitF.Count; i++)
+                {
+                    if (Init(2, mUninitF[i], 0) != i) { mLate = "statics behind type initializers not watched: " + mUninit[i].FullName; return false; }
+                    if ((i & 255) == 255 && !Pause()) { mLate = "statics watch truncated"; return false; }
+                }
+            }
+            catch (Exception) { mLate = "statics behind type initializers not watched: reader threw"; return false; }
+            mInitDone = new bool[mUninit.Count];
+            return true;
+        }
+        // the watched types whose state changed since the census (marked done; null entry = state unknown: blocks)
+        List<Type> Ran()
+        {
+            List<Type> l = new List<Type>();
+            if (mInitDone == null) return l;
+            try
+            {
+                int i = Init(3, null, 0);
+                for (; i >= 0 && i < mInitDone.Length; i = Init(3, null, i + 1))
+                {
+                    if (mInitDone[i]) continue;
+                    if (Init(0, mUninitF[i], 0) != 1) { if (mLate == null) mLate = "type initializer state unknown after the census: " + mUninit[i].FullName; continue; }
+                    mInitDone[i] = true; l.Add(mUninit[i]);
+                }
+                if (i < -1 && mLate == null) mLate = "type initializer watch unreadable";
+            }
+            catch (Exception) { if (mLate == null) mLate = "type initializer watch threw"; }
+            return l;
+        }
+        // right before the native slide: read the statics of types whose initializer ran since the census (in one go)
+        public int Inits()
+        {
+            List<Type> l = Ran();
+            if (l.Count == 0) return 0;
+            int b = BudgetMs, total = MaxTotalMs; BudgetMs = -1; MaxTotalMs = int.MaxValue;
+            foreach (Type t in l) { Statics(t, true); Drain(); }
+            BudgetMs = b; MaxTotalMs = total;
+            LateInits += l.Count;
+            return l.Count;
+        }
+        // right after the native slide: the types whose initializer ran between Inits and now
+        public List<Type> InitsLate() { return Ran(); }
 
         // ---- registry (§8.8.29) ----
 
@@ -636,8 +714,8 @@ namespace Atlas
             foreach (object o in all) if (o != null && CanReach(o.GetType())) l.Add(o);
             return l;
         }
-        // the static types it visits: a static field that can reach a position, or one behind a type initializer (counted
-        // unread by the walk, as in the full walk)
+        // the static types it visits: a static field that can reach a position (behind a type initializer too: §8.8.45, a
+        // field that cannot reach is skipped by the full walk as well)
         public static List<Type> RegistryStatics(IEnumerable<Type> all)
         {
             Index(null);
@@ -648,12 +726,11 @@ namespace Atlas
                 if (t == null || t.ContainsGenericParameters) continue;
                 FieldInfo[] fs;
                 try { fs = t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly); } catch (Exception) { l.Add(t); continue; }
-                bool init = t.TypeInitializer != null;
                 foreach (FieldInfo f in fs)
                 {
                     Type ft = f.FieldType;
                     if (f.IsLiteral || ft.IsPrimitive || ft.IsEnum || ft == typeof(string) || ft.IsPointer) continue;
-                    if (init || CanReach(ft)) { l.Add(t); break; }
+                    if (CanReach(ft)) { l.Add(t); break; }
                 }
             }
             return l;
@@ -678,6 +755,7 @@ namespace Atlas
             foreach (string k in b.Rows.Keys) if (!a.Rows.ContainsKey(k)) return "row " + k + " only in the second walk";
             if (a.mRec.Count != b.mRec.Count) return "recorded " + a.mRec.Count + " vs " + b.mRec.Count;
             if (a.UnreadFields != b.UnreadFields) return "unread statics " + a.UnreadFields + " vs " + b.UnreadFields;
+            if (a.UninitFields != b.UninitFields) return "uninitialized statics " + a.UninitFields + " vs " + b.UninitFields;
             return null;
         }
 
@@ -760,6 +838,7 @@ namespace Atlas
         public string Line()
         {
             return "objects " + Objects + " (roots " + Roots + ", statics read " + StaticFields + " in " + StaticTypes + " types, unread " + UnreadFields + " in " + UnreadTypes
+                + " types, skipped by type " + SkippedStatics + ", uninitialized " + UninitFields + " in " + UninitTypes + (LateInits > 0 ? " types, initialized after the census " + LateInits : "")
                 + " types), fields " + Fields + ", in the window " + InWindow + " (shift " + Count(Kind.Shift) + ", leave " + Count(Kind.Leave) + ", derived " + Count(Kind.Derived) + ", refuse " + Count(Kind.Refuse)
                 + ", unclassified " + Count(Kind.Unclassified) + " in " + Keys(Kind.Unclassified) + " fields), moved " + Moved + ", skipped " + Skipped + ", mismatches " + Mismatches
                 + ", errors " + Errors + (DepthCut > 0 ? ", depth cut " + DepthCut : "") + (Truncated ? ", TRUNCATED" : "") + ", " + Ms + " ms in " + Slices + " slices (max " + MaxSliceMs + " ms)"
