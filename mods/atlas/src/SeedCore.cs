@@ -286,14 +286,21 @@ namespace Atlas
         // householdLot: home or property of the active household, or the active household unknown (unknown = household).
         // eaHousehold: EA holds a household on the lot (promoted, EA's own or moved in while the mod was absent).
         // idCollides: an EA Sim (description or mini record) carries one of the ids G plans here: unknown origin, left alone.
-        public static int SlotAction(bool residential, bool householdLot, bool eaHousehold, bool idCollides)
+        // shell: [Regions] SeedShell=1 and the lot is one of EA's habitable shells (Lot.HasVirtualResidentialSlots). EA's
+        // own story progression places a household in such a lot whatever lives there: no capacity, a filled slot only
+        // lowers the lot's weight [verified, Household.FindSuitableVirtualHome]. So a shell stays a slot (G-247).
+        public static int SlotAction(bool residential, bool householdLot, bool eaHousehold, bool idCollides, bool shell)
         {
             if (householdLot) return kSkipHousehold;
             if (!residential) return kSkipNotResidential;
-            if (eaHousehold) return kSkipEa;
+            if (!SlotOpen(eaHousehold, shell)) return kSkipEa;
             if (idCollides) return kSkipCollide;
             return kGen;
         }
+
+        // a lot the generator may fill: none of EA's households holds it, or it is a shell, where a generated household
+        // moves in beside the others as EA's virtual residents do
+        public static bool SlotOpen(bool eaHousehold, bool shell) { return !eaHousehold || shell; }
 
         // ---- the sidecar: <Documents>\Electronic Arts\The Sims 3\ts3native\atlas\<save key>.seed.jsonl ----
         // A subset of the docs/343 layout: header, one W block per world (seed, pg, stamp ticks + description count, the

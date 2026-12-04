@@ -54,6 +54,8 @@ namespace Atlas
 
         public static int LiveCount { get { return sLive.Count; } }
         public static bool IsTransient(Household h) { return h != null && sLive.ContainsKey(h.HouseholdId); }
+        // a transient household of ours lives on that lot (a virtual move-in leaves Lot.Household as it was)
+        internal static bool HoldsLot(ulong lot) { foreach (Live l in sLive.Values) if (l.Lot == lot) return true; return false; }
 
         // ---- create ----
 
@@ -62,7 +64,8 @@ namespace Atlas
         {
             h = null;
             if (!SeedLooks.Ready) return "no looks pool (" + SeedLooks.Status() + ")";
-            if (lot == null || lot.Household != null) return "lot taken";
+            bool shell = SeedSims.Shell(lot);   // SeedShell=1: EA's shell lot, a virtual move-in beside whoever lives there
+            if (lot == null || !SeedCore.SlotOpen(lot.Household != null, shell) || HoldsLot(lot.LotId)) return "lot taken";
             if (spec.Members.Count == 0) return "no members";
             List<SimOutfit> every = new List<SimOutfit>();
             foreach (SeedCore.Member m in spec.Members)
@@ -113,7 +116,8 @@ namespace Atlas
                     catch (Exception) { ok = false; }
                     if (!ok) cCareerMiss++;
                 }
-                lot.MoveIn(x);
+                if (shell) { lot.VirtualMoveIn(x); lot.PlaceInNPCDoor(x); }   // EA's two calls in Household.FindSuitableVirtualHome
+                else lot.MoveIn(x);
                 if (live) foreach (SimDescription d in made) d.Instantiate(lot);
                 Live l = new Live(); l.H = x; l.Spec = spec; l.Lot = lot.LotId; l.Seed = seed; l.Pg = spec.Pg;
                 sLive[x.HouseholdId] = l;
@@ -311,6 +315,7 @@ namespace Atlas
                 try { d.ClearOutfits(true); } catch (Exception) { }
             }
             try { if (h.LotHome != null) h.MoveOut(); } catch (Exception) { }
+            try { if (h.VirtualLotHome != null) h.VirtualLotHome.VirtualMoveOut(h); } catch (Exception) { }   // frees its NPC door too
             foreach (Sim s in new List<Sim>(h.AllActors)) try { s.Destroy(); } catch (Exception) { }
             foreach (SimDescription d in ds)
             {

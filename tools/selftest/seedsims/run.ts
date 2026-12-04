@@ -36,6 +36,9 @@ const mutants: [string, string, string, string][] = [
   ['SeedCore.cs', 'kFileVersion = 2, kFileMin = 1;', 'kFileVersion = 2, kFileMin = 2;', 'version-1 readers locked out'],
   ['SeedRules.cs', 'return (id & 1UL) != 0 && madeThisSession; }', 'return (id & 1UL) != 0; }', 'any odd id is stripped'],
   ['SeedRules.cs', 'return (id & 1UL) != 0 && madeThisSession; }', 'return madeThisSession; }', 'an even id is stripped'],
+  ['SeedCore.cs', 'return !eaHousehold || shell; }', 'return !eaHousehold; }', 'a shell with an EA household is no slot (SeedShell does nothing)'],
+  ['SeedCore.cs', 'return !eaHousehold || shell; }', 'return true; }', 'an ordinary lot with an EA household is a slot'],
+  ['SeedCore.cs', 'if (!SlotOpen(eaHousehold, shell)) return kSkipEa;', 'if (!SlotOpen(eaHousehold, false)) return kSkipEa;', 'the slot rule ignores the shell'],
 ];
 const srcDir = join(ROOT, 'mods', 'atlas', 'src');
 let caught = 0;

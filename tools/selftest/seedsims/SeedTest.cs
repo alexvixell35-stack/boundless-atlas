@@ -252,12 +252,19 @@ static class SeedTest
     static void Repair()
     {
         // household first: the household's lot is never a slot, whatever else holds; unknown scope is passed as household
-        Check(SeedCore.SlotAction(true, true, false, false) == SeedCore.kSkipHousehold, "household lot skipped");
-        Check(SeedCore.SlotAction(false, true, true, true) == SeedCore.kSkipHousehold, "household wins over every other reason");
-        Check(SeedCore.SlotAction(false, false, false, false) == SeedCore.kSkipNotResidential, "community lot skipped");
-        Check(SeedCore.SlotAction(true, false, true, false) == SeedCore.kSkipEa, "EA household on the lot (promoted or moved in without the mod): left to EA");
-        Check(SeedCore.SlotAction(true, false, false, true) == SeedCore.kSkipCollide, "EA Sim with one of our ids: unknown origin, never regenerated or removed");
-        Check(SeedCore.SlotAction(true, false, false, false) == SeedCore.kGen, "empty residential lot: generated");
+        Check(SeedCore.SlotAction(true, true, false, false, false) == SeedCore.kSkipHousehold, "household lot skipped");
+        Check(SeedCore.SlotAction(false, true, true, true, true) == SeedCore.kSkipHousehold, "household wins over every other reason");
+        Check(SeedCore.SlotAction(false, false, false, false, false) == SeedCore.kSkipNotResidential, "community lot skipped");
+        Check(SeedCore.SlotAction(true, false, true, false, false) == SeedCore.kSkipEa, "EA household on the lot (promoted or moved in without the mod): left to EA");
+        Check(SeedCore.SlotAction(true, false, false, true, false) == SeedCore.kSkipCollide, "EA Sim with one of our ids: unknown origin, never regenerated or removed");
+        Check(SeedCore.SlotAction(true, false, false, false, false) == SeedCore.kGen, "empty residential lot: generated");
+        // SeedShell=1 (G-247): EA places households in a shell lot whatever lives there, so it stays a slot
+        Check(SeedCore.SlotAction(true, false, true, false, true) == SeedCore.kGen, "shell with an EA household: still a slot, as EA uses it");
+        Check(SeedCore.SlotAction(true, false, false, false, true) == SeedCore.kGen, "shell without an EA household: a slot");
+        Check(SeedCore.SlotAction(true, true, true, false, true) == SeedCore.kSkipHousehold, "the household's own shell is never a slot");
+        Check(SeedCore.SlotAction(true, false, true, true, true) == SeedCore.kSkipCollide, "shell with one of our ids on an EA Sim: left alone");
+        Check(SeedCore.SlotAction(false, false, true, false, true) == SeedCore.kSkipNotResidential, "a shell flag on a lot that is not residential makes no slot");
+        Check(SeedCore.SlotOpen(false, false) && SeedCore.SlotOpen(false, true) && SeedCore.SlotOpen(true, true) && !SeedCore.SlotOpen(true, false), "open: no EA household, or a shell");
         // there is no remove action: every outcome either generates on an empty lot or leaves the lot to EA
         Check(SeedCore.kSlotName.Length == 5, "five outcomes, none removes");
         // planned ids cover every living member, so the collision test sees all of them

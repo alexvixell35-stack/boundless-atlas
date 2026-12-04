@@ -95,6 +95,39 @@ Native seed version 2 (`native/atlas/seedsims.cpp`) reads the three switches bac
   lost), travel save (France and back). Not covered yet: autosave, save-as under a new name with a transient
   household, a no-mod load of a save with a promoted household that had Sim objects (G-548).
 
+## 4a. Shell lots as EA uses them (2026-12-04, `[Regions] SeedShell=0`, offline, no game run; G-247, owner question 6)
+
+**Vanilla, read in the Steam 1.67 decompile [verified].**
+
+| Question | EA's code | Answer |
+|---|---|---|
+| What is a habitable shell | `Lot.HasVirtualResidentialSlots`: a residential lot whose saved flag `mHasVirtualResidentialSlots` is set (at least one `PublicRoomMarker` on the lot); `LotManager.AllHabitableShellLots` lists them | an apartment building |
+| How a new household gets one | story action `CreateHousehold.Execute`: instantiate the household (maybe a pet), then `Household.FindSuitableVirtualHome()`. Only a townie household (no home lot), only shells; no shell: return. A weighted draw: per shell a penalty of 1 per filled virtual slot (`VirtualSlotsFilled` = virtual households + virtual single Sims) plus a penalty for the distance between the shell's rank and the household's rank by funds; weight = largest penalty - own penalty + 1. Then `Lot.VirtualMoveIn(household)` and `Lot.PlaceInNPCDoor(household)` | a virtual resident, never the unit's own household (`Lot.Household`) |
+| Capacity | `VirtualMoveIn` appends to `mVirtualSlotHouseholds` with no test. `PlaceInNPCDoor` takes a free NPC door at random and does nothing when none is left | none |
+| Does EA stop using a full shell | the weight is never below 1 | no: a fuller shell is only less likely |
+| Births, adoptions | story actions `AddSim` / `AddPet` pick a household that `CanAddSpeciesToHousehold` and call `household.Add`. The lot holds households, not members | the household grows where it lives; no new home |
+| Leaving | `Lot.VirtualMoveOut(household)`: out of the list, `ClearNPCDoor`, mailbox; `Household.MoveOut()` calls it for a household without a home lot | - |
+
+**The seed rule before:** a residential lot is a slot while `Lot.Household` is null, and the generated household moves in
+with `Lot.MoveIn` (the lot's own household). For a shell that is not what EA does: virtual residents were not looked
+at (right, by the table), but a shell with a household in its unit was no slot, and the generated household took the
+unit itself.
+
+**With `SeedShell=1`:** a shell counts as a slot exactly while EA would still place a household there, which is always.
+- `SeedCore.SlotAction(..., shell)`: a habitable shell is a slot also while EA holds a household in it (`SlotOpen`).
+  Still never a slot: a lot of the active household (home or property), a lot where an EA Sim carries a planned id.
+- `SeedHouse.Create`: on a shell `VirtualMoveIn` + `PlaceInNPCDoor`, EA's two calls; elsewhere `MoveIn` as before. One
+  generated household per shell (the slot is the lot id); a shell that already holds one of ours is taken (`HoldsLot`).
+- Evict: `VirtualMoveOut` (frees the door) beside `MoveOut`.
+- Line at load: `atlas:seed shell lots are slots as EA uses them (SeedShell=1): ...`.
+
+Default 0, because the slot list changes in a world with occupied shells and with it the population hash. With 0
+nothing changes. Not done: more than one generated household per shell (EA has no limit; the slot list is keyed by lot).
+
+Checks: `tools/selftest/seedsims` 54,603 checks (6 new), 14 / 14 mutants (3 new). Game check (not written): on
+Bridgeport with `SeedShell=1`, `Shadow` on a high-rise with an EA household: `created`, the household's `VirtualLotHome`
+is the lot, `Lot.Household` unchanged, `VirtualSlotsFilled` one higher; evict: one lower, the door free again.
+
 ## 5. Household rule
 
 - The shadow lot is a slot (never the household's home or property, never with the active household unknown) and at

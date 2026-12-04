@@ -55,6 +55,8 @@ namespace Atlas
         public const string kVersion = "0.2.1-seed3";
         public const float kFarBand = 200f;  // m: docs/322 middle band; past it from every household Sim and the camera = far
         static int sShadow, sSave, sBake;   // P3, P4, P2 bake switches as read back (-1 = asi without them)
+        static int sShell;                  // SeedShell as read back: 1 = EA's shell lots are slots with a virtual move-in (docs/048, G-247)
+        internal static bool Shell(Lot l) { return sShell == 1 && l != null && l.HasVirtualResidentialSlots; }
         static List<ulong> sSlots = new List<ulong>(), sBorn = new List<ulong>();
         static int cShadow, cFindMiss;
         static int sState;          // 0 not tried, 1 on, -1 off
@@ -89,6 +91,7 @@ namespace Atlas
             {
                 sw = SeedNative.Switch("SeedSims"); sVerbose = SeedNative.Switch("Verbose"); native = SeedNative.Switch("Version");
                 sShadow = SeedNative.Switch("SeedShadow"); sSave = SeedNative.Switch("SeedSave"); sBake = SeedNative.Switch("SeedLooksBake");
+                sShell = SeedNative.Switch("SeedShell");
             }
             catch (Exception) { return false; }  // asi without seedsims.cpp, or SeedSims=0: nothing registered
             if (sw != 1) return false;
@@ -106,6 +109,7 @@ namespace Atlas
             sState = 1;
             Say("atlas:seed on " + kVersion + " (SeedSims=1, Verbose=" + sVerbose + "), native " + native + ", pg newest " + SeedCore.kPgNewest
                 + ", self-check PASS, save bracket " + sBracket + ", looksBake=" + sBake + " shadow=" + sShadow + " save=" + sSave);
+            if (sShell == 1) Say("atlas:seed shell lots are slots as EA uses them (SeedShell=1): virtual move-in beside EA's residents, no capacity");
             return true;
         }
 
@@ -254,7 +258,7 @@ namespace Atlas
             foreach (ulong id in sSlots)
             {
                 Lot l = LotManager.GetLot(id);
-                if (l == null || l.Household != null) continue;
+                if (l == null || !SeedCore.SlotOpen(l.Household != null, Shell(l)) || SeedHouse.HoldsLot(id)) continue;
                 float dx = l.Position.x - home.x, dz = l.Position.z - home.z;
                 lots.Add(id); dist.Add((float)Math.Sqrt(dx * dx + dz * dz));
             }
@@ -341,9 +345,9 @@ namespace Atlas
             {
                 if (lot == null || lot.IsWorldLot) continue;
                 bool collide = false;
-                bool residential = lot.IsResidentialLot, household = mine.ContainsKey(lot.LotId) || lot.Household == hh, eaHh = lot.Household != null;
-                if (!household && residential && !eaHh) foreach (ulong id in SeedCore.PlannedIds(seed, lot.LotId, t, pg)) if (ea.ContainsKey(id)) collide = true;
-                switch (SeedCore.SlotAction(residential, household, eaHh, collide))
+                bool residential = lot.IsResidentialLot, household = mine.ContainsKey(lot.LotId) || lot.Household == hh, eaHh = lot.Household != null, shell = Shell(lot);
+                if (!household && residential && SeedCore.SlotOpen(eaHh, shell)) foreach (ulong id in SeedCore.PlannedIds(seed, lot.LotId, t, pg)) if (ea.ContainsKey(id)) collide = true;
+                switch (SeedCore.SlotAction(residential, household, eaHh, collide, shell))
                 {
                     case SeedCore.kGen: c.Lots.Add(lot.LotId); break;
                     case SeedCore.kSkipHousehold: c.Household++; break;
