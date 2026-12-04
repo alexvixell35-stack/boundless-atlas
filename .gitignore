@@ -40,3 +40,6 @@ probe-out/
 # Agent worktrees
 .claude/worktrees/
 __pycache__/
+
+# generated log-format manifest (tools/log-formats.ts): build output, never committed
+log-formats.json

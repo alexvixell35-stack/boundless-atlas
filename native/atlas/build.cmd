@@ -12,4 +12,6 @@ if not defined PCH (echo node pagecore-hash.ts failed & exit /b 1)
 call "%VSDIR%\VC\Auxiliary\Build\vcvars32.bat" >nul || exit /b 1
 cd /d "%~dp0"
 cl /nologo /LD /O2 /MT /W4 /WX /D_CRT_SECURE_NO_WARNINGS /DATLAS_PAGECORE_HASH=%PCH% /Fo"%OUT%\\" /Fe"%OUT%\atlas.asi" atlas.cpp pagedlots.cpp world8192.cpp rings.cpp freeze.cpp rebase.cpp oop.cpp seedsims.cpp physrebuild.cpp terrainpager.cpp paintpager.cpp heightpager.cpp fardesc.cpp longroute.cpp houseboat.cpp multiwindow.cpp /link /DLL kernel32.lib advapi32.lib || exit /b 1
+rem log-format manifest next to the asi (tools/log-formats.ts): the build fails when extraction fails, so a log line the queues cannot check never ships silently
+node "%~dp0..\..\tools\log-formats.ts" --out "%OUT%\log-formats.json" || (echo log-formats extraction failed & exit /b 1)
 echo built %OUT%\atlas.asi (page core %PCH%)

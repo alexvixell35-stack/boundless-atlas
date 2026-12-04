@@ -1,17 +1,19 @@
 // Stage an Atlas build into the s3 repo's game-copy/<name>: copy atlas.asi, atlas.package, atlas.ini, drop intermediates, self-check, print sha256.
 //   node tools/stage-build.ts <name> [--from <atlas worktree>] [--to <dir under a game-copy folder>] [--no-asi] [--no-package] [--no-selfcheck]
+//   --no-diff skips the log-format diff; --against <manifest or ref:<git ref>> sets the old side (default: newest other staged build, else ref:origin/main); --strict fails on a broken queue log rule; --unmatched also lists rules no format matches
 //   node tools/stage-build.ts --self-check     path-safety refusals and the copy list, on temp dirs
 // Replaces the inline bash (cd, rm on $VAR/*.obj, $(...)) that Claude Code's Bash check blocks with a permission prompt.
 // Target default: <s3 root>/game-copy/<name> (S3M_ROOT, else ../sims-3-modernization), where the harness queues pin builds. Deletes only files named *.obj *.lib *.exp directly inside the resolved target.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { extract, fsSrc, loadManifest, report } from './log-formats.ts';
 import { tmpdir } from 'node:os';
 import { dirname, join, parse, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert';
 
-export type Opts = { name?: string; from?: string; to?: string; asi: boolean; pkg: boolean; selfcheck: boolean };
+export type Opts = { name?: string; from?: string; to?: string; asi: boolean; pkg: boolean; selfcheck: boolean; diff?: boolean; strict?: boolean; unmatched?: boolean; against?: string };
 export const JUNK = /\.(obj|lib|exp)$/i;
 
 export function parseArgs(argv: string[]): Opts {
@@ -24,6 +26,10 @@ export function parseArgs(argv: string[]): Opts {
     else if (a === '--no-asi') o.asi = false;
     else if (a === '--no-package') o.pkg = false;
     else if (a === '--no-selfcheck') o.selfcheck = false;
+    else if (a === '--no-diff') o.diff = false;
+    else if (a === '--strict') o.strict = true;
+    else if (a === '--unmatched') o.unmatched = true;
+    else if (a === '--against') o.against = val();
     else if (a.startsWith('--')) throw new Error(`unknown option ${a}`);
     else if (o.name === undefined) o.name = a;
     else throw new Error(`unexpected argument ${a}`);
@@ -79,6 +85,28 @@ export function stage(o: Opts, from: string, target: string): string[] {
   return removed;
 }
 
+// log-format manifest (tools/log-formats.ts): the one the build wrote next to atlas.asi / atlas.package, else extracted now from `from`.
+// Throws when extraction fails: a staged build always carries one.
+export function stageManifest(from: string, target: string): string {
+  const dest = join(target, 'log-formats.json');
+  const built = [join(from, 'native', 'atlas', 'out', 'log-formats.json'), join(from, 'mods', 'atlas', 'out', 'log-formats.json')].find(existsSync);
+  if (built) copyFileSync(built, dest);
+  else writeFileSync(dest, JSON.stringify(extract(fsSrc(from)), null, 1) + '\n');
+  return dest;
+}
+
+// the previous staged build's manifest (newest other game-copy/<name>/log-formats.json), else origin/main's source
+export function previousManifest(target: string, from: string, against?: string): string {
+  if (against) return against;
+  const gc = dirname(target);
+  let best: { p: string; t: number } | undefined;
+  if (existsSync(gc)) for (const e of readdirSync(gc, { withFileTypes: true })) {
+    const p = join(gc, e.name, 'log-formats.json');
+    if (e.isDirectory() && join(gc, e.name) !== target && existsSync(p) && (!best || statSync(p).mtimeMs > best.t)) best = { p, t: statSync(p).mtimeMs };
+  }
+  return best ? best.p : 'ref:origin/main';
+}
+
 const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex');
 
 function selfCheck(): void {
@@ -111,6 +139,15 @@ function selfCheck(): void {
     assert.deepStrictEqual(removed.sort(), ['old.LIB', 'old.exp', 'old.obj']);
     assert.deepStrictEqual(readdirSync(ok).sort(), ['atlas.asi', 'atlas.ini', 'atlas.package', 'keep.log', 'keep.pdb', 'sub.obj']);
     assert.strictEqual(readFileSync(join(ok, 'atlas.asi'), 'utf8'), 'asi');
+    // the log-format manifest the build wrote is copied; the previous manifest is the newest other staged one, else origin/main
+    writeFileSync(join(src, 'native/atlas/out/log-formats.json'), '{"formats":[]}');
+    assert.strictEqual(readFileSync(stageManifest(src, ok), 'utf8'), '{"formats":[]}');
+    const gc = join(t, 'game-copy'), older = join(gc, 'older');
+    mkdirSync(older, { recursive: true }); writeFileSync(join(older, 'log-formats.json'), '{}');
+    assert.strictEqual(previousManifest(ok, src), join(older, 'log-formats.json'));
+    assert.strictEqual(previousManifest(ok, src, 'ref:x'), 'ref:x');
+    rmSync(older, { recursive: true });
+    assert.strictEqual(previousManifest(ok, src), 'ref:origin/main');
     rmSync(join(src, 'mods'), { recursive: true });
     assert.throws(() => stage(parseArgs(['b1']), src, ok), /missing build output/);
     console.log('stage-build: PASS (self-check)');
@@ -135,6 +172,16 @@ function main(argv: string[]): number {
       }
     }
     for (const f of ['atlas.asi', 'atlas.package']) { const p = join(target, f); if (existsSync(p)) console.log(`${sha(p)}  ${f}`); }
+    const manifest = stageManifest(from, target);
+    console.log(`${sha(manifest)}  log-formats.json`);
+    if (o.diff !== false) {
+      // prints what the new log formats change against the previous staged build and the queue rules that break; only --strict blocks
+      const prev = previousManifest(target, from, o.against);
+      try {
+        const r = report(loadManifest(prev, from), loadManifest(manifest, from), { s3: s3Root(join(dirname(fileURLToPath(import.meta.url)), '..')), days: 7, all: false, unmatched: o.unmatched });
+        if (o.strict && r.broken.length) { console.log(`STRICT: ${r.broken.length} queue log rule(s) break with this build (vs ${prev})`); bad = true; }
+      } catch (e: any) { console.log(`log-format diff skipped: ${e.message}`); }
+    }
     return bad ? 1 : 0;
   } catch (e: any) { console.error(`stage-build: ${e.message}`); return 1; }
 }

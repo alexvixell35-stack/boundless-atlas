@@ -148,6 +148,11 @@ points) follows its object's anchor, counted on `precheck slide owners:`; househ
 hold the hub's step (smaller step or wait), never cut. Offline only. Next: the owners line in s3 `atlas-oneway-binade-1204`
 (pond re-entry, Sunset Valley edge) and I-022-154 / I-022-155 there.
 
+0x. Log-format manifest built 2026-12-04 (`tools/log-formats.ts`, handoff `docs/handoff/log-formats-manifest-1204.md`): every atlas.log
+format extracted from source to `log-formats.json` next to atlas.asi and atlas.package (build fails if extraction fails); `stage-build.ts`
+copies it and prints added / removed / changed formats plus the s3 queue log rules that break (`--strict` blocks). A new native log
+wrapper must be added to `WRAPPERS` in the tool. s3 `preflight.ts` reads the manifest first, binary strings as fallback.
+
 0v. Multi-window MW-1 + MW-3 built 2026-12-04, after the 12-10 release in priority (docs/069, branch
 `feature/mw-slots-tracker-1204`, `[MultiWindow] Track=0`, test-only `TestTier=0`, native group 15): slot packer and
 location tracker, logging only. Self-tests 65/65 + native 6/6, not run. Next (after the release): the docs/069 §3 live
