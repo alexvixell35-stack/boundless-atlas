@@ -711,6 +711,8 @@ static void D6SelfCheck() {
   g_scriptGate = -1; g_state = kOopStoodDown;
   ck(D6Wait(5000, 10, 60000, &took) == -1 && took == 0 && lines("the gate was decided meanwhile") >= 1, "a verdict forced by the world load ends it at once");
   g_state = st0; g_scriptGate = sg0;
+  // no SelfCheckScope here: oop.cpp also builds without atlas.cpp (ATLAS_OOP_TEST, no AtlasLogV); the two globals the check forces are read back instead
+  ck(g_state == st0 && g_scriptGate == sg0, "self-check leaves g_state and g_scriptGate as they were");
   Log("oop D6 self-check: %s (%d checks, %d failed)", fails ? "FAIL" : "PASS", checks, fails);
 }
 #pragma comment(linker, "/EXPORT:AtlasSelfCheckOopD6=_AtlasSelfCheckOopD6@16")

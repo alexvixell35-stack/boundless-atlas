@@ -34,6 +34,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "atlas_mem.h"
+#include "selfscope.h"
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -538,6 +539,9 @@ static BYTE s_written[8]; static int s_writtenN; static void* s_writtenTo;
 static DWORD __cdecl FakeWrite(void* stream, DWORD value) { s_writtenTo = stream; s_written[s_writtenN++ & 7] = (BYTE)value; return 1; }
 
 static bool SelfCheck() {
+  SelfCheckScope sc("w8192");   // routing / paint hooks, reader pointers and counters the checks drive (selfscope.h)
+  SC_KEEP(sc, g_quiet); SC_KEEP(sc, g_caw); SC_KEEP(sc, g_ppRouteWorld); SC_KEEP(sc, g_ppWorldMgr); SC_KEEP(sc, g_readByte); SC_KEEP(sc, g_writeByte); SC_KEEP(sc, g_paintFail1); SC_KEEP(sc, g_paintFail2);
+  SC_DRIVEN(sc, g_rtRebuilt); SC_DRIVEN(sc, g_rtHigh); SC_DRIVEN(sc, g_rtFallback); SC_DRIVEN(sc, g_rtW); SC_DRIVEN(sc, g_rtH); SC_DRIVEN(sc, g_ptWideRead); SC_DRIVEN(sc, g_ptReadFail); SC_DRIVEN(sc, g_ptMaxIdx); SC_DRIVEN(sc, g_ptWideWritten); SC_DRIVEN(sc, g_ptTagV3); SC_DRIVEN(sc, g_ptTagV4); SC_DRIVEN(sc, g_ptTagSmallGraph); SC_DRIVEN(sc, g_ptTagPlayerSave); SC_DRIVEN(sc, g_ptNarrowRead);
   g_checks = g_fails = 0; g_firstFail = NULL;
   int how = 0;
   // 1. formula, docs/010 J1: every chunk of a 256 x 256 graph, portal in the same chunk and in each of its 8 neighbours
@@ -710,6 +714,7 @@ static bool SelfCheck() {
   g_readByte = savedRead; g_writeByte = savedWrite;
   g_ptWideRead = p0[0]; g_ptReadFail = p0[1]; g_ptMaxIdx = p0[2]; g_ptWideWritten = p0[3]; g_ptTagV3 = p0[4]; g_ptTagV4 = p0[5]; g_ptTagSmallGraph = p0[6]; g_ptTagPlayerSave = p0[7]; g_ptNarrowRead = pn0;
 
+  { const int lk = sc.Finish(); Chk(!lk, sc.first ? sc.first : "w8192 self-check leaves live state as the ini set it"); }
   Log("w8192 self-check: %s (%d checks, %d failed)", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
   return !g_fails;
 }

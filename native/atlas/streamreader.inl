@@ -154,6 +154,8 @@ static int SrInitSelfCheck(int* checks) {
 // copies; with a file name on the command line also that package's script stream, logged as size and CRC-32 so that
 // tools/stream-reader-check.ts can compare it with its own decoder. Returns the failed count.
 static int SrSelfCheck(const char* file) {
+  SelfCheckScope sc("reader");   // the stream bytes and the class-init tallies the checks drive (selfscope.h)
+  SC_KEEP(sc, g_srBytes); SC_KEEP(sc, g_srLen); SC_KEEP(sc, g_srDropped); SC_KEEP(sc, g_srInitYes); SC_KEEP(sc, g_srInitNo); SC_KEEP(sc, g_srInitUnknown); SC_KEEP(sc, g_srInitFaults);
   int fails = 0, checks = 0;
   static const BYTE kVec[] = { 0x10, 0xFB, 0x00, 0x00, 0x0A, 0xE0, 'a', 'b', 'c', 'a', 0x08, 0x02, 0xFD, 'X' };
   DWORD got = 0; BYTE* o = RefPack(kVec, sizeof kVec, &got);
@@ -172,6 +174,7 @@ static int SrSelfCheck(const char* file) {
     Log("atlas:reader self-check-file lot=0x0000000000000000 %s: code %d, %u bytes, crc 0x%08X", path, r, g_srLen, r ? 0 : Crc32(g_srBytes, g_srLen));
     free(f); free(g_srBytes); g_srBytes = NULL; g_srLen = 0;
   }
+  checks++; if (sc.Finish()) fails++;
   Log("atlas:reader self-check lot=0x0000000000000000 %d checks, %d failed: %s", checks, fails, fails ? "FAIL" : "PASS");
   return fails;
 }

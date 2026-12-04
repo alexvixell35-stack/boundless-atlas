@@ -43,6 +43,7 @@
 #include <string.h>
 #include "atlas_mem.h"
 #include "atlas_icall.h"
+#include "selfscope.h"
 
 // 0.<minor>.<patch>, no feature tag (docs/031 §5.2): main bumps <patch> once per merged branch. Each feature keeps
 // its own integer, all printed on the start line; queues read back the feature integer plus "atlas 0\.3\.\d+".
@@ -636,4 +637,43 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD why, LPVOID) {
   t = AtlasIcBoot(AtlasNativeBoot);
   if (t) CloseHandle(t);
   return TRUE;
+}
+
+// ---- meta self-check of the self-checks (selfscope.h): rundll32 atlas.asi,AtlasSelfCheckScope [fast] ----
+// 1. the guard itself: a strict global left changed is reported by name and put back, a driven one is put back quietly, an
+//    untouched one stays quiet. 2. every self-check export of this asi runs in this one process (each one opens its own
+//    SelfCheckScope over the live state it may touch, the ini's values at its start); the shared tally must stay at 0
+//    leaks, else the first leaked global is named. "fast" skips the rebase self-check (about four minutes with its ini runs).
+static const char* const kMetaExports[] = { "AtlasSelfCheck", "AtlasSelfCheck8192", "AtlasSelfCheckConfigProbe", "AtlasSelfCheckHouseboat",
+  "AtlasSelfCheckOopD2", "AtlasSelfCheckOopD6", "AtlasSelfCheckPhysics", "AtlasSelfCheckReady", "AtlasSelfCheckRings", "AtlasSelfCheckSceneBox",
+  "AtlasBornSelfCheck", "AtlasLoaderASelfCheck", "AtlasReaderSelfCheck", "AtlasSelfCheckMultiWindow", "AtlasRebaseSelfCheck" };
+#pragma comment(linker, "/EXPORT:AtlasSelfCheckScope=_AtlasSelfCheckScope@16")
+extern "C" void CALLBACK AtlasSelfCheckScope(HWND, HINSTANCE, LPSTR cmd, int) {
+  int checks = 0, fails = 0;
+  auto ck = [&](bool ok, const char* what) { checks++; if (!ok) { fails++; Log("atlas:selfscope meta FAIL %s", what); } };
+  const bool fast = cmd && strstr(cmd, "fast");
+  ScsTally& t = ScsGlobal();
+  { const ScsTally keep = t;   // the guard unit test records one deliberate leak: take it out again
+    int strictV = 7, drivenV = 3, quietV = 5;
+    { SelfCheckScope sc("meta"); SC_KEEP(sc, strictV); SC_DRIVEN(sc, drivenV); SC_KEEP(sc, quietV);
+      strictV = 8; drivenV = 4;
+      ck(sc.Finish() == 1 && sc.first && !strcmp(sc.first, "strictV"), "guard: a strict global left changed is reported by name");
+      ck(strictV == 7 && drivenV == 3 && quietV == 5, "guard: every changed global is put back"); }
+    { SelfCheckScope sc("meta"); SC_KEEP(sc, strictV); SC_DRIVEN(sc, drivenV); drivenV = 9;
+      ck(sc.Finish() == 0 && drivenV == 3, "guard: a driven counter is put back without a failure"); }
+    { SelfCheckScope sc("meta"); SC_KEEP(sc, strictV); strictV = 1; }   // destructor: restored on an early return too
+    ck(strictV == 7, "guard: the destructor restores when Finish was not called");
+    t = keep; }
+  int ran = 0;
+  for (int i = 0; i < (int)(sizeof kMetaExports / sizeof *kMetaExports); i++) {
+    if (fast && !strcmp(kMetaExports[i], "AtlasRebaseSelfCheck")) { Log("atlas:selfscope meta: %s skipped (fast)", kMetaExports[i]); continue; }
+    HMODULE me = NULL; GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)&AtlasSelfCheckScope, &me);
+    FARPROC f = GetProcAddress(me, kMetaExports[i]);
+    if (!f) { ck(false, kMetaExports[i]); continue; }
+    ((void (CALLBACK*)(HWND, HINSTANCE, LPSTR, int))f)(0, 0, (LPSTR)"", 0); ran++;
+  }
+  ck(ran >= 13, "every self-check export ran");
+  ck(t.leaks == 0, t.firstName ? t.firstName : "no self-check leaves live state changed");
+  Log("atlas:selfscope meta: %s (%d checks, %d failed; %d self-checks ran, %ld guarded globals, %ld driven restores, %ld leaks%s%s)", fails ? "FAIL" : "PASS", checks, fails, ran,
+      t.slots, t.driven, t.leaks, t.firstName ? ", first " : "", t.firstName ? t.firstName : "");
 }
