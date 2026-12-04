@@ -24,6 +24,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { roadProblems } from './caw/road-geom.ts';
+import { gateProblems, gridN, seamsOf, worldGateProblems } from './seam-roads.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const NODE = process.execPath;
@@ -193,7 +194,11 @@ async function slideSet(o: { root: string; staging: boolean; carry: string; work
     if (m && existsSync(world) && statSync(mf).mtimeMs < statSync(world).mtimeMs) throw new Error(`${mf} is older than ${world}: move the old set aside (its folder ${dirname(mf)} and ${wr.NAMES.worldsDir(resolve(o.root))}\${SLIDE.set}*.world), then run slide-set again`);
     const stale = m ? m.regions.filter((r: { routing: string; closed?: boolean }) => r.routing === 'stale' && !r.closed) : [];
     // a job from an older planner whose roads CAW would refuse (tools/caw/road-geom.ts) is planned again
-    const step = slideStep({ job: existsSync(jobFile) && roadProblems(JSON.parse(readFileSync(jobFile, 'utf8')).runs).length === 0, cawPass: jobPassed(lastJobDir(SLIDE.job)), world: existsSync(world), manifest: !!m, stale: stale.length,
+    // ... or whose gate roads miss their junction's ports (seam-roads.ts G1; the 10:38 job of 2026-12-04 ended them at the centre)
+    const jobOk = existsSync(jobFile) && ((j) => roadProblems(j.runs).length === 0 && j.runs.every((r: { steps: Record<string, unknown>[] }) => gateProblems(r.steps, seamsOf(gridN(4096, 2))).problems.length === 0))(JSON.parse(readFileSync(jobFile, 'utf8')));
+    // only a roads run newer than the job counts: an older run laid an older plan (a re-planned job is run again)
+    const cawDir = lastJobDir(SLIDE.job), cawNew = !!cawDir && jobOk && existsSync(join(cawDir, 'result.json')) && statSync(join(cawDir, 'result.json')).mtimeMs > statSync(jobFile).mtimeMs;
+    const step = slideStep({ job: jobOk, cawPass: cawNew && jobPassed(cawDir), world: existsSync(world), manifest: !!m, stale: stale.length,
       // only a routing run after this split counts: an older run's routed-<file> copies are of an older set
       routedPass: !!m && jobPassed(lastJobDir(routingId)) && statSync(join(lastJobDir(routingId)!, 'result.json')).mtimeMs > statSync(mf).mtimeMs, strip: !!m && existsSync(join(dirname(mf), `${SLIDE.set}.strip.package`)) });
     console.log(`[${new Date().toLocaleTimeString()}] slide-set step: ${step}`);
@@ -222,7 +227,15 @@ async function slideSet(o: { root: string; staging: boolean; carry: string; work
       console.log(`CAW job ${f} (${step === 'caw-roads' ? 'terrain + lots + roads + whole-world routing, hours' : `${stale.length} regions, about 5 min each`}). Next, on a quiet machine:\n  node tools/caw/caw-run.ts ${f}${vars}\nthen run slide-set again.`);
       return;
     } else if (step === 'pack') packJob(lastJobDir(SLIDE.job)!, world);
-    else if (step === 'split') console.log(run('world-stitch.ts', ['split', world, '--set', SLIDE.set, '--root', resolve(o.root), ...(o.staging ? ['--staging'] : [])], 'split'));
+    else if (step === 'split') {
+      // gates first (split never overwrites, so a set split without its gate must be moved aside by hand): every seam junction joined on both sides
+      const d = wr.readRegion(readFileSync(world)), g = d.roads ? worldGateProblems(d.roads, seamsOf(gridN(d.S, 2))) : { gates: 0, problems: [] };
+      console.log(`gate check ${world}: ${g.gates} gate(s), ${g.problems.length} problem(s)`);
+      if (!g.gates || g.problems.length) throw new Error(`gate check: ${g.gates ? g.problems.join('; ') : 'no junction on a seam'}; move ${world} aside and plan again (node tools/seam-roads.ts check <world> for detail)`);
+      console.log(run('world-stitch.ts', ['split', world, '--set', SLIDE.set, '--root', resolve(o.root), ...(o.staging ? ['--staging'] : [])], 'split'));
+      const gates = wr.readManifest(mf).seams.reduce((a: number, x: { gates: unknown[] }) => a + x.gates.length, 0);
+      if (gates < 1) throw new Error(`split: ${mf} has 0 gates (the world had ${g.gates})`);
+    }
     else if (step === 'finish') {
       if (finished) throw new Error(`regions still stale after finish: ${stale.map((r: { file: string }) => r.file).join(', ')}`);
       console.log(run('caw/region-chain.ts', ['finish', mf, '--routed', lastJobDir(routingId)!], 'finish')); finished = true;

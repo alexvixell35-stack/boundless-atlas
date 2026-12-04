@@ -24,7 +24,7 @@
 //     | undo {undoLimit?: -1..100, strokes?: 0..200} (terrain undo memory, docs/047 CW-1: limitNative = the native heightmap's
 //       limit read back, deltaMB = private memory the strokes added) | sea {level} | camera {x, y, z, tx, ty, tz} | quadrants {step?} (heights per world quadrant) | seam {axis, at, from?, to?, d?}
 //     | call {target: world|form|terrain, method, a0?, a1?...} | wait {s} | screenshot {path} | close
-//     | road {path: "x,z;x,z;...", seg?: 32, junction?: start|end|both, junctionRot?, sidewalk?: 0|1} (CAW's road tool path;
+//     | road {path: "x,z;x,z;...", seg?: 32, junction?: start|end|both, junctionRot?, snap?: start|end|both (that end must snap), sidewalk?: 0|1} (CAW's road tool path;
 //       detail pieces, joined, snapped, roads, junctions) | routing {force?} (Rebuild Routing Data; a save also rebuilds when routing is
 //       dirty; refused on a world over 4096 m, docs/047 §1.4) | layer {name?} | packages {dir} (register a folder of .package files)
 //     | standin {instance: OBJK hex, group?, x, z, y?, name?} (docs/041 far stand-in placed by CAW's object creator; posX/posZ read
@@ -170,7 +170,7 @@ export function validateJob(j: Job): string[] {
     if (s.op === 'road' && !/^-?[\d.]+,-?[\d.]+(;-?[\d.]+,-?[\d.]+)+$/.test(String(s.path))) e.push(`run ${ri + 1} step ${si + 1} (road): path "x,z;x,z;..." with two points at least`);
     const whole = (k: string, lo: number, hi: number) => s[k] !== undefined && !(Number.isInteger(s[k]) && (s[k] as number) >= lo && (s[k] as number) <= hi) && e.push(`run ${ri + 1} step ${si + 1} (${s.op}): ${k} must be a whole number ${lo}..${hi}`);
     if (s.op === 'undo') { whole('undoLimit', -1, 100); whole('strokes', 0, 200); }
-    if (s.op === 'road' && s.junction !== undefined && !['start', 'end', 'both'].includes(String(s.junction))) e.push(`run ${ri + 1} step ${si + 1} (road): junction start|end|both`);
+    for (const k of ['junction', 'snap']) if (s.op === 'road' && s[k] !== undefined && !['start', 'end', 'both'].includes(String(s[k]))) e.push(`run ${ri + 1} step ${si + 1} (road): ${k} start|end|both`);
   }));
   // a road piece CAW refuses stops the job halfway (slide-4096-roads 2026-12-04: step 337 of 822): check every one before CAW starts
   e.push(...roadProblems(j.runs));

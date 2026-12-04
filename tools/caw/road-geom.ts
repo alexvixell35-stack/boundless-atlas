@@ -12,6 +12,18 @@ import assert from 'node:assert/strict';
 
 export type V2 = [number, number];
 export const HALF = { road: 6, footpath: 1 } as const;
+// A junction's four ports (docs/032 §1.2): HALF m from its centre (6 m road, 1 m footpath), at the junction's rotation rot
+// (radians; heading (sin rot, cos rot) in x, z) + 90, 0, -90, 180 degrees for slots 0..3; a port's normal points outward and
+// a snapped road leaves along it [verified, counted: 633 road and 148 footpath junction links of the CAW-saved
+// slide-4096-roads-20261204-103803 world end 6.00 / 1.00 m out at those angles, +-0.1 degree]. CAW snaps a road end to an
+// empty port within SNAP_M of it (Sims3Common.dll 0x10142170, under WorldTerrainWrap_CanSnapRoadObjectToAnyEmptyPort
+// 0x10996240, passes 1.0 as the search radius for every road kind) [verified, disassembly]; a road ended at the centre is
+// 6 m from every port and never snaps (the AtlasSlide4096 gate, 2026-12-04).
+export const SNAP_M = 1;
+export const portsOf = (x: number, z: number, rot: number, footpath = false): { p: V2; n: V2 }[] => [Math.PI / 2, 0, -Math.PI / 2, Math.PI].map(t => {
+  const n: V2 = [Math.sin(rot + t), Math.cos(rot + t)], r = footpath ? HALF.footpath : HALF.road;
+  return { p: [x + r * n[0], z + r * n[1]], n };
+});
 // Point spacing of a laid road. The host puts a piece's handles at 40 % of the previous piece and 60 % of this one, so a
 // bend is spread over about 0.4 x STEP: 4 m points made 5.8 m kinks out of 20-degree turns (CAW refuses under 6 m).
 export const STEP = 12;
@@ -155,6 +167,10 @@ export function selfCheck() {
   assert.ok(side.every(q => q[0] <= 100 + 1e-9), 'a faired gate half crossed its seam');
   assert.equal(resample([[0, 0], [9, 0]]).length, 3); // 0, 4, 9 (8 merged)
   assert.deepEqual(roadProblems([{ steps: [{ op: 'road', path: path.map(q => q.join(',')).join(';') }, { op: 'road', path: '0,0;0,40;40,40' }] }]).map(s => s.slice(0, 24)), ['run 1 step 1 (road): pie', 'run 1 step 2 (road): pie']);
+  // ports: slot 1 ahead, slot 0 to the right (+x at rot 0), slot 3 behind; footpath ports 1 m out
+  const P0 = portsOf(0, 0, 0).map(q => q.p.map(v => +v.toFixed(6) + 0));
+  assert.deepEqual(P0, [[6, 0], [0, 6], [-6, 0], [0, -6]]);
+  assert.deepEqual(portsOf(10, 10, Math.PI / 2, true)[1].p.map(v => +v.toFixed(6)), [11, 10]);
   console.log(`road-geom self-check: PASS (refused piece 5 found, hairpin faired in ${f.rounds} rounds, corner in ${corner.rounds})`);
 }
 

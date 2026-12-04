@@ -42,8 +42,26 @@ reads the road back.
 are routing output: CAW makes them when it rebuilds routing; there is no separate waypoint tool [verified: no
 waypoint command in CAW's managed code, only the "Lot Center Waypoints" terrain type string].
 
-Open [inferred]: spline length limits (32 m pieces are within what a mouse user makes), whether a junction's port
-lies within the snap range of a road end placed at its centre, junction rotation convention.
+Open [inferred]: spline length limits (32 m pieces are within what a mouse user makes).
+
+### 1.2 Where a road end joins a junction (2026-12-04)
+
+- **Snap radius 1 m** [verified, disassembly]: `WorldTerrainWrap_CanSnapRoadObjectToAnyEmptyPort` (0x10996240) calls
+  0x10142170, which reads the spline's port position (vtable +0x28) and, per road kind (switch on vtable +0x0C, four
+  cases), calls the port search (0x10141FF0 for roads, 0x101420B0 for footpaths) with radius `fld1` = 1.0; the search
+  asks every intersection first (list +0x78 / +0x9C), then every other spline (vtable +0x20 per object). Direction plays
+  no part in the snap test; the host (like the tool) then moves k2 15 m out along the port normal.
+- **Ports** [verified, counted in the CAW-saved `slide-4096-roads-20261204-103803` world]: 633 road-junction links all
+  end 6.00 m (+-0.01) from the centre, 148 footpath-junction links 1.00 m; slot 0 at the junction rotation + 90 degrees,
+  slot 1 at + 0, slot 2 at - 90, slot 3 at 180 (heading (sin, cos) in x, z, +-0.1 degree); the piece leaves outward
+  along that direction (handle 15 m, median). `tools/caw/road-geom.ts portsOf` / `SNAP_M`.
+- Counted against the job's planned ends: 361 roads with both ends within 0.01 m of a port snapped both; one-end snaps
+  had the snapped end within 0.49 m and the other at 0.79 m or more [verified, counted]. So a road ended at a junction's
+  centre (6 m from every port) never snaps: the AtlasSlide4096 gate of 2026-12-04 (docs/067 §1.1).
+- The host's `road` step takes `snap: start|end|both` (that end must snap, else the step fails; default the `junction`
+  ends). Job `gate-snap-2048` proves the port snap on a flat world [not run yet].
+- `info`'s `roads` / `junctions` read 0 on every step of that run although the saved world holds 3,229 pieces and 335
+  junctions [verified]: the texture-set counters do not see these roads; do not use them as an expectation.
 
 ### 1.1 Why CAW refuses a piece (2026-12-04, first road run) [verified, disassembly]
 
@@ -177,6 +195,8 @@ For MR-2 a split output exists in the scratch folder of this session (`AtlasFlat
 | V-032-3 | Physics root `0x10ABF334` has one reader, `fld` at `0x10477547` | full-image scan for the address | verified |
 | V-032-4 | The size list at RVA `0x17E70` is 256..2048 in the copy's `CAW.exe` | self-check on the mapped image | verified |
 | V-032-5 | CAW refuses a road piece only when its own surface quads (half width 6 m road, 1 m footpath) overlap each other | disassembly of `Sims3Common.dll` 0x10146BB0, 0x1013E810, 0x1013F120 (§1.1) | verified |
+| V-032-6 | CAW snaps a road end to an empty port within 1.0 m; direction is not tested | disassembly 0x10996240, 0x10142170, 0x10141FF0 (§1.2) | verified |
+| V-032-7 | Junction ports sit 6 m (road) / 1 m (footpath) from the centre at rotation + 90 / 0 / -90 / 180 degrees for slots 0..3 | 781 links counted in a CAW-saved world (§1.2) | verified |
 | I-032-6 | The four knots are a cubic Bezier | one refused and four accepted pieces of the first run match | inferred |
 | I-032-1 | Snapping a road's first piece (port 0) to a junction works like the tool's last-piece snap | symmetry of the API; not run | inferred |
 | I-032-2 | Saver map class = reader map class (tile count at `+0x18`) | same owner field `[+0xC]`, reader compare | inferred |

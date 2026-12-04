@@ -62,14 +62,29 @@ The job and its heightmap are written (2026-12-04, again with the walk corridors
 
 ### 1.1 Gates (seam-roads `--gates`)
 
-A road connector is cut where it crosses the seam: road A ends exactly on the seam line and makes the junction there
-(`road ... junction: end`), road B is laid towards the same point so its end snaps to the junction's free port (the
-tool's own end snap, docs/032). Neither road has a piece across the seam, so the split puts the junction in both regions
-and pairs it as a gate. A corridor that would cross seam lines more than once is refused and the next pair is tried;
-a source chain across a seam line is left out (counted in the report). Self-check: synthetic flat terrain, gate at
-exactly x = 512, no leg across [verified, `seam-roads.ts --self-check`]. That CAW places the junction exactly at the
-given point is [inferred]: step 4's split log and the manifest's gate count are the check (a nudged junction shows as
-"0 gates" or a split refusal for a piece across the seam).
+A road connector is cut where it crosses the seam into a gate: a `junction` op centred exactly on the seam point,
+turned along the crossing leg, then road A ending on the junction's port 3 (6 m back, side A) and road B on its port 1
+(6 m ahead, side B), both with `snap: end` (the host fails the step when that end does not snap). CAW snaps a road end
+only within 1 m of a port, ports 6 m from the centre (docs/032 §1.2) [verified]. The first version ended both roads at
+the centre (road A made the junction with `junction: end`): 6 m from every port, neither snapped, and the 10:38 world
+of 2026-12-04 split with 0 gates [verified: `seam-roads.ts check` on that world: gate at 3169.22, 2048 with 0 links].
+Neither road has a piece across the seam, so the split puts the junction in both regions and pairs it as a gate. A
+corridor that would cross seam lines more than once, or cross more than 60 degrees off square (the ports would lie on
+the line), is refused and the next pair is tried; a source chain across a seam line is left out (counted in the
+report). Checks: `seam-roads.ts plan` refuses a job whose gates fail rule G1 (every gate has one road on a port on each
+side, coming in along the port normal, required to snap; no road across a seam); `seam-roads.ts check <job | world>`
+runs G1 on a job or on a saved world's network; `slide-set` plans again when the job on disk fails G1, counts a roads
+run only when it is newer than the job, runs the world check before the split and stops when the split reports 0 gates.
+CAW proof: job `gate-snap-2048` (flat 2048 m, the planned gate angle, a centre-ended control, ~5 min) [not run yet].
+
+**Walk corridors (S4).** In the 10:38 world the two x = 2048 south corridors (z 614, 1434) are dry dikes 29.6 m high
+whose ends at +-150 m lie in the sea (sea 28.07 m): they link no land [verified: flood over dry cells, step <= 0.45 m
+per m: no dry component reaches 300 m into both sides anywhere on that seam]. The planner now ends a corridor on the
+first point 150-600 m out with 32 m of dry land beyond it (z 614: refused, no dry land within 600 m on side B; z 1434:
+689 m from dry to dry) and reports whether a dry walk link exists after carving: still NO at z 1434 (the dry component
+reaches 474 m east but only 204 m west, cut off by banks steeper than 0.45 m per m) [verified, offline plan
+2026-12-04]. So that seam stays closed to walkers until a corridor reaches flatter land; the road gate is the set's one
+land crossing.
 
 ## 2. What the set exercises
 
@@ -123,14 +138,14 @@ Lots that really touch a seam need a CAW lot placed on purpose (a later package,
 1. **Entered-column routing is count 0** after the Rt rotation until EA's whole-graph rebuild runs (PLAN.md row
    `routing-rebuild-pending`, unowned): Sims cannot route in an entered column until then. Release risk.
 2. **Household Sims are never dropped** by a slide; unknown scope counts as household (AGENTS.md).
-3. Two land crossings (§3): the gate road on (1,0) / (1,1) and the walk corridors on (0,0) / (1,0); walking across the two
-   water seams is not testable on this set. The corridors' 29.6 m fills (45-degree banks) are [inferred] walkable until
-   the walk job crosses one.
+3. One land crossing: the gate road on (1,0) / (1,1). The walk corridors on (0,0) / (1,0) link no dry land (§1.1, walk
+   corridors) [verified offline]; walking across the water seams is not testable on this set.
 4. The road re-lay (822 CAW steps) has not run to the end. The first run (2026-12-04) stopped at step 337: CAW refused
    piece 5 of the gate road (docs/032 §1.1, laid through the source piece's handles). Since then `seam-roads.ts` lays
    every road along its curve and smooths bends CAW would refuse (rule R2), `caw-run.ts` refuses a job with such a piece
    before CAW starts, and `slide-set` plans again when the job on disk fails that check. The check is an emulation of
-   CAW's test (Bezier reading [inferred]). The junction-on-seam placement is [inferred] until step 4 shows the gate.
+   CAW's test (Bezier reading [inferred]). The 10:38 run passed but its gate roads ended at the junction centre and never
+   snapped (0 gates); fixed by ending them on the ports (§1.1).
 5. The interim set staged 2026-12-04 under `<atlas>/game-copy/slide-stage` is split from roadless WN2 (0 gates,
    routing stale) with a strip package (sha256 `742de57e0811e7c6e7b24328ff827b726a32bf64e0c19b4d93b372bdcd44b4c5`,
    48.9 MB, 576 cells); `world-stitch check`: all four regions ok. It must be moved aside before slide-set's split.

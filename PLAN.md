@@ -107,8 +107,12 @@ needs the Rd walk time in its `cost:` line. Switches:
   `cost:` and `cost classes:` lines. Pinned to the latest asi / mod set; repinned as the items below land. RUN FIRST: the
   set build (CAW road + routing jobs, docs/067). 2026-12-04: roads job PASS (827 steps), pack 459 lots, split 2 x 2 done
   in staging (split now takes CAW's road kind 100 with 0 road types, docs/004 §3.7); next the per-region routing CAW job.
-  Open: the road gate at (3169.22, 2048) has no links (neither gate road joined its junction; the host's snap check
-  counted the start end's snap), so the split found 0 gates; the host now fails a junction end that does not snap.
+  The road gate at (3169.22, 2048) had no links: both gate roads ended at the junction centre, 6 m from every port, and
+  CAW snaps only within 1 m of a port (docs/032 §1.2 [verified]). Fixed on `bugfix/gate-port-snap-1204`: the gate is a
+  junction op plus two roads ending on ports 3 / 1 with `snap: end`; `seam-roads.ts check` (G1) flags the old job and
+  world; slide-set replans, reruns the roads job, checks gates before the split. Walk corridors on x = 2048 south link
+  no dry land (docs/067 §1.1): the set has one land crossing. Next: CAW job `gate-snap-2048` (~5 min), then the full
+  slide-set rebuild with `--run-caw` on a quiet machine.
 - **Open slide items** (owner = branch or lane):
 
 | Item | Refusal / gap | Owner |
