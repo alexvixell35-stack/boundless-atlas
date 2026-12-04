@@ -149,9 +149,17 @@ needs the Rd walk time in its `cost:` line. Switches:
 | Model-hash writer `0x863580` (only caller `0x865480`) | S, unproven | `feature/slide-real-fixes-1204` (or its successor) |
 | Page shift live check (I-022-107) | - | the gate, job P1 page shift |
 | Set: two land crossings between regions: road gate at 3169, 2048 on z = 2048, and walk corridors on the x = 2048 south seam at (2048, 614) and (2048, 1434) (fill 29.6 m; 30 m limit for this set only, Rodney 2026-12-04); two water seams; no lot within 90 m of a seam (docs/067) | walk across the 2 water seams untestable; the corridors' fill is unproven in game | walk job crosses (2048, 614) after a +x slide; set rebuild runs after tonight's chain |
+| Slide driver: the window follows the selected Sim (docs/022 §8.8.54): `[Rebase] AutoSlide=0`, `AutoSlideEdgeM=384`, one 256 m cell per slide (the step StripPrebuild builds ahead), household Sims hold the window (interim answer to G-207), set edges from the shift and the native dry run, off without WindowRestore; rebase 30 (read-backs only). Also fixed: parked Sims come back after a refused slide, born-empty lots leave as shells in the script half too, self-check scope table 256 -> 512 | a real game never slid (command only) | built offline: `feature/slide-next-1204`; jobs J1-J8 in docs/handoff/slide-next-1204.md |
+| **Blocker:** an entered column has no lots (no lot shell is made for a region other than the loaded world; docs/050 S3, G-695) and no routing (row `routing-rebuild-pending` above) | the window slides over land a Sim cannot use | unowned; docs/handoff/slide-next-1204.md items 2, 3 |
+| **Blocker:** two or more loaded ordinary lots in the leaving strip refuse the slide (P1 holds one page) | `leaving-strip-lots-over-pager` | unowned: re-cloud on demand (docs/071 order item 2), G-696 |
 | Set build: CAW roads job (822 steps, never run, ~2.5-5 h untimed) + per-region routing; junction exactly on the seam unproven in CAW | RUN FIRST | the set lane (this branch); runs from a checkout with `caw-copy/` |
 
 ## Next tasks
+
+0y. Slide driver and three fixes built 2026-12-04 (docs/022 §8.8.54, branch `feature/slide-next-1204`, offline only): the
+full list of what the slide still lacks, with status and the jobs to queue, is docs/handoff/slide-next-1204.md. Next:
+re-cloud the leaving strip's loaded lots (G-696), lot shells and routing of an entered column (G-695), bridges in the
+window restore (G-623), then jobs J1-J8.
 
 0u. Straddling objects and lots built 2026-12-04 (docs/022 §8.8.44, branch `bugfix/straddle-objects-1204`, `RB_VERSION` 18, no
 switch: inside `rebase slide` only; closes I-022-153): every holder (shapes, scene models, UH-7 route points, UH-8 footprint
