@@ -5392,3 +5392,58 @@ now counts round-trip roundings too).
 **Checks.** Self-check: a route point at 0.00541703403 under -32 goes out to `(float)((double)v - 32)` and comes back to
 its gate bits through `UhApplyBody(0)` / `(1)`; a fake fog map record does the same through `UhFogShift` both ways, x copy
 +0x1C included. Mutation: the old `if (!g_r.oneWay) uh-binade` line back fails both checks.
+
+### 8.8.54 The slide driver: the window follows the selected Sim (2026-12-04, branch `feature/slide-next-1204`; built, self-checked offline, no game run)
+
+Until now a slide ran only from the `rebase slide dx dz` command (tests and the harness). The trigger of §8.1 ("the
+window follows the selected Sim") had no code, so a real game never slid [verified: `RebaseNative.Slide` had no caller
+outside `Rebase.Execute` and `SlideCheck`].
+
+- **Switch:** `[Rebase] AutoSlide=0` (default off) and `AutoSlideEdgeM=384`. Native rebase 30 adds read-backs only
+  (`Window` 29 AutoSlide, 30 the distance, 31 window restore in, 32 the set-edge answer): no hook, no new address, no
+  pass changed.
+- **Rule** (`mods/atlas/src/SlideDriveCore.cs`, pure; binder `Rebase.DriveTick`, each tick of the rebase task): the
+  selected Sim's place (the hull, on a houseboat) against the window box. Within the trigger of an edge it wants one
+  256 m cell on that axis, toward the centre: the step `[Rebase] StripPrebuild` builds ahead (§8.8.41 picks +-256 m
+  when a viewer is within 512 m of an edge), so its strip is a hit; the default trigger of 384 m leaves the prebuild
+  128 m of travel. A Sim still inside the trigger after the step is asked again, the same way. The trigger is capped
+  at half the window less one cell, so a step never leaves the Sim inside the opposite trigger (no back and forth).
+  Both axes wanted: the nearer edge first, one axis per slide (R-9 builds one strip per step). The driver then queues the command a test runs; every hub and native rule decides as
+  before. Nobody selected, or a place that cannot be read: the window stays.
+- **Household, and the interim answer to G-207:** in window mode there is no per-region `.nhd`, so the freeze of §6 has
+  no store for a household Sim outside the window. Built here: nobody is left behind. A household, selected or
+  unknown-scope Sim (or a lot or held object of theirs) in the column the step would drop holds the window (the hub's
+  `HouseholdStep` gives less than a cell): `drive: held by the household`, a notice to the player after 10 s, a new
+  look once a second. So a household can spread over at most the window less one cell and the trigger; farther apart needs a second window (docs/049). No household Sim is moved, parked or frozen.
+- **Set edges:** the low edge is known without asking: R-9 has no source below 0 (`r9-source-range`), so the window
+  shift never goes above 0 (`ClipLow`). The high edge is asked once per new column: before a step into a part of the
+  set the window has not stood in this session, the driver runs the native dry run (`Slide(dx, dz, 1)`, nothing
+  written, before the hub parks or pages anything) and reads `Window(32)`: 1 when the R-9 gate found no source for the
+  entered strip (`r9-no-source`, `r9-source-range`, `r9-grid-source`). That direction stays closed until the window
+  has moved on that axis: `drive: set edge: ...`.
+- **Save safety:** the driver never asks while a save or a trip runs, in Edit Town, outside live mode, on a damaged
+  session, while an entered strip is still being built, or with `WindowRestore` off (a save made after a slide would be
+  marked damaged at its load). A command of the driver never waits in the hub for a household Sim (a waiting command
+  keeps `Rebase.Busy` up and with it every page-in): the hub refuses and the driver asks again.
+- **Refusals:** any result but `RESULT PASS` backs that direction off 10 s, doubled each time, 10 min at most; the
+  back-off ends when the Sim leaves the trigger. After a slide every direction waits 2 s.
+- **Fix found on the way:** Sims parked for a slide that was then refused stayed out of the world until the next slide
+  that ran (only parked objects came back). `RunQueued` now restores both.
+- **Lines** (`atlas:rebase drive: ...`): `AutoSlide on, trigger N m from a window edge, window restore in|OFF`;
+  `the selected Sim at (x, z) is within N m of the window edge: asks 'rebase slide dx dz'`; `slid; window shift (sx,
+  sz), slides P of A asked`; `'rebase slide dx dz' did not run (RESULT ...); asks again in N s at the earliest`; `held
+  by the household: ...`; `set edge: no world to enter with a step of (dx, dz) at window shift S (dry run code C)`;
+  `not asking: <why>` / `may ask again`.
+
+**Checks.** `node tools/selftest/slidedrive/run.ts`: 60 checks (trigger and step over every viewer place for three
+window sizes and six triggers: one cell, inside, toward the centre, never back; corners; the low edge; back-off,
+settle, set edge, hold; a walk east and back across a 4096 m set: eight one-cell slides each way, the set edge asked once).
+Mutations fail as they should (no cell cap; set edge forgotten on idle; low clip off). Rebase self-check 1042 (4 new:
+the R-9 gate sets and clears the set-edge answer). slidepark 33 (2 new: a record parked for a slide that did not run
+is due at once).
+
+**Claims.** I-022-157 the rebase task ticks in live mode and `Sim.ActiveActor.Position` is the place to follow also in
+a vehicle or a rabbit hole [inferred]. I-022-158 the dry run before a new column costs one list and precheck pass
+[inferred; the live line gives the hub's own cost]. I-022-159 a missing or damaged strip pack reads as the set's edge
+on every side, so the window never slides [inferred from `R9Gate`; safe]. I-022-160 with the window held by the
+household the selected Sim meets EA's own world edge and cannot route past it [inferred].

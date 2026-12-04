@@ -196,6 +196,7 @@ static const int kR9Cap = 512;
 struct R9State { int n, built, cols, rows; DWORD owner, td; int found, need, lots, shells; R9Cell c[kR9Cap]; };
 static R9State g_r9;
 static const char* g_r9Why;
+static int g_r9NoWorld;             // the last R-9 gate that planned: 1 = the entered strip has no source (the set ends there); read by the slide driver (Window 32)
 
 // Slots that hold a wrapped cell after R-8 rotates by (sx, sz) cells: the source column or row left the grid.
 static int R9Plan(int cols, int rows, int dx, int dz, const int shift[2], R9State& st = g_r9) {   // st: StripPrebuild plans ahead
@@ -287,9 +288,11 @@ static int R9Gate(const Item* L, int nL, int dx, int dz, int oneWay) {
   StripPreDone(pre, 1);   // its scratch TerrainData regions go to g_r9g (R9GridPrep loads only what is missing)
   g_r9Ready++;
   Log("R-9 plan: step (%d, %d), entered %d cells, sources %d/%d, lots in the leaving strip 0 (paged shells %d): ready", dx, dz, s.n, s.found, s.need, s.shells);
+  g_r9NoWorld = 0;
   return 1;
 refused:
   g_r9Refused++;
+  g_r9NoWorld = !strcmp(g_r9Why, "r9-no-source") || !strcmp(g_r9Why, "r9-source-range") || !strcmp(g_r9Why, "r9-grid-source");
   Log("R-9 plan: step (%d, %d), entered %d cells (first source (%d, %d)), sources %d/%d, lots in the leaving strip %d (paged shells %d)", dx, dz, s.n,
       s.n ? s.c[0].sx : 0, s.n ? s.c[0].sz : 0, s.found, s.need, s.lots, s.shells);
   Log("R-9 REFUSED %s: entered strip not built, it stays unmapped; nothing written", g_r9Why);

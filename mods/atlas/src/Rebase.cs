@@ -151,7 +151,7 @@ namespace Atlas
             while (mRunning)
             {
                 bool lazy = false;
-                try { Rebase.RunQueued(); Rebase.RegistryTick(); lazy = Rebase.LazyRun(); }
+                try { Rebase.RunQueued(); Rebase.DriveTick(); Rebase.RegistryTick(); lazy = Rebase.LazyRun(); }
                 catch (Exception e) { Rebase.Say("RESULT FAIL command threw " + e.GetType().Name + ": " + e.Message); }
                 Simulator.Sleep(lazy ? 0u : 10u);   // §8.8.48: pending holders are looked at every tick
             }
@@ -209,7 +209,7 @@ namespace Atlas
             sBusy = true; sQueued = null;
             try { sResult = Execute(text); }
             catch (Exception e) { sResult = "RESULT FAIL " + e.GetType().Name + ": " + e.Message; Say(sResult); }
-            finally { sBusy = false; }
+            finally { sBusy = false; sAutoCmd = false; }
             // §8.8.37: objects parked for a slide that did not happen are still inside the window: back into the world
             if (sParkedObj.Count > 0) { string back = RestoreParkedObjects(0, 0); if (back != null) Say("hub: after '" + text + "': " + back); }
             // §8.8.31: the same for Sims parked for a slide that was then refused or failed: the actor was destroyed, so
@@ -274,11 +274,15 @@ namespace Atlas
                 int[] step = null; long waitedFrom = 0;
                 while ((step = HouseholdStep(dx, dz)) == null)
                 {
+                    // §8.8.54: the driver's command never waits here (a waiting command keeps Busy up, and with it every
+                    // page-in): the driver holds the window itself and asks again
+                    if (sAutoCmd) return Refuse("household-in-dropped-column (the driver asks again)");
                     if (!RebaseTask.Running) return Refuse("halted while waiting for the household to leave the dropped column");
                     long now = ClockUs();
                     if (waitedFrom == 0 || now - waitedFrom > 60000000L) { Say("hub: waiting: household Sim in the dropped column of (" + dx + ", " + dz + "), checked again every tick"); waitedFrom = now; }
                     Simulator.Sleep(1);
                 }
+                if (sAutoCmd && (step[0] != dx || step[1] != dz)) return Refuse("household-near-dropped-column: a household Sim moved since the driver asked (it asks again, in whole cells)");
                 if (step[0] != dx || step[1] != dz) { Say("hub: smaller step (" + step[0] + ", " + step[1] + ") of (" + dx + ", " + dz + "): the full step would drop a household Sim or cut a household lot; the hub asks again after it"); dx = step[0]; dz = step[1]; }
                 string tl = TaskLocalsWait(false);   // G-690 (§8.5): yielded script tasks holding a window position
                 if (tl != null) return Refuse(tl);
@@ -453,6 +457,101 @@ namespace Atlas
                 : r == -5 ? "RESULT REFUSED binade (code -5)" : "RESULT REFUSED code " + r;
             Say("hub: " + line + ", black layer off");
             return line;
+        }
+
+        // ---- §8.8.54 the slide driver ([Rebase] AutoSlide, default 0): the window follows the selected Sim ----
+        // Decisions in SlideDriveCore (pure, tools/selftest/slidedrive). It only asks: the command it queues is the
+        // 'rebase slide dx dz' a test runs, with every hub and native rule. Household, selected and unknown-scope Sims are
+        // never dropped, moved or frozen: one of them in the column the step would drop holds the window.
+        const int kAutoVersion = 30;   // Window 29..32 (older atlas.asi answers 0: the driver stays off)
+        static readonly SlideDriveCore.State sDrive = new SlideDriveCore.State();
+        static bool sAutoCmd;          // the command queued or running is the driver's
+        static int sDriveDir = -1;     // the direction of the driver's command in flight, -1 none
+        static string sDriveOff;
+        static bool sDriveSaid;
+
+        static bool SaveOrTravel()
+        {
+            try { return Sims3.Gameplay.GameStates.IsTravelling || Sims3.Gameplay.UI.Responder.Instance.OptionsModel.SaveGameInProgress; } catch (Exception) { return true; }
+        }
+
+        internal static void DriveTick()
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase) || RebaseNative.Version() < kAutoVersion || (int)RebaseNative.Window(29) != 1) return;
+            long now = ClockUs();
+            int edge = (int)RebaseNative.Window(30);
+            if (!sDriveSaid) { sDriveSaid = true; Say("drive: AutoSlide on, trigger " + edge + " m from a window edge, window restore " + ((int)RebaseNative.Window(31) == 1 ? "in" : "OFF: the driver stays off")); }
+            if (sDriveDir >= 0)
+            {
+                if (sQueued != null) return;   // our command has not run yet
+                bool pass = sResult != null && sResult.StartsWith("RESULT PASS");
+                if (pass) { sDrive.OnPassed(sDriveDir, now); Say("drive: slid; window shift (" + ShiftNow(0) + ", " + ShiftNow(1) + "), slides " + sDrive.Passed + " of " + sDrive.Asked + " asked"); }
+                else { long w = sDrive.OnRefused(sDriveDir, now); Say("drive: '" + sCommand + "' did not run (" + (sResult ?? "no result") + "); asks again in " + (w / 1000000L) + " s at the earliest"); }
+                sDriveDir = -1;
+            }
+            string off = SlideDriveCore.Off(Sims3.Gameplay.GameStates.IsLiveState, Sims3.Gameplay.GameStates.IsEditTownState, SaveOrTravel(), Busy, RebaseNative.Damaged() != 0,
+                (int)RebaseNative.Window(31) == 1, (int)RebaseNative.Window(17));
+            if (off != sDriveOff) { sDriveOff = off; Say("drive: " + (off == null ? "may ask again" : "not asking: " + off)); }
+            if (off != null) return;
+            float[] b = Box();
+            if (!(b[1] > b[0]) || !(b[3] > b[2])) return;
+            sDrive.Reached(0, ShiftNow(0)); sDrive.Reached(1, ShiftNow(1));
+            Sim sel = Sim.ActiveActor;
+            if (sel == null) return;   // nobody selected: the window stays
+            Vector3 p;
+            try
+            {
+                List<Vector3> v = new List<Vector3>(); v.Add(sel.Position);
+                HouseboatGuard.AddShown(sel, v);   // HB-0 (docs/057): on a houseboat the hull is where the Sim is shown
+                p = v[v.Count - 1];
+            }
+            catch (Exception) { return; }      // position unreadable: the window stays
+            int[] want = SlideDriveCore.Want(b, p.x, p.z, edge);
+            if (want == null) { sDrive.Idle(); return; }
+            int ax = want[0] != 0 ? 0 : 1, shift = ShiftNow(ax);
+            int step = SlideDriveCore.ClipLow(want[ax], shift);
+            if (step == 0) return;             // the set's low edge: the world ends here
+            int dir = SlideDriveCore.Dir(ax == 0 ? step : 0, ax == 1 ? step : 0);
+            if (!sDrive.MayAsk(dir, shift, now)) return;
+            // household: the largest whole-cell step that drops none of them, else the window holds
+            int[] hs = HouseholdStep(ax == 0 ? step : 0, ax == 1 ? step : 0);
+            int hstep = hs == null ? 0 : SlideDriveCore.WholeCells(hs[ax]);
+            if (hstep == 0)
+            {
+                int h = sDrive.Held(dir, now);
+                if (h == 1) Say("drive: held by the household: a household, selected or unknown-scope Sim (or a lot or object of theirs) is in the column a step of " + step + " m on " + (ax == 0 ? "x" : "z") + " would drop; the window stays, nobody is left behind");
+                if (h == 2)
+                {
+                    Say("drive: held by the household for " + (SlideDriveCore.kHoldTellUs / 1000000L) + " s: the player is told");
+                    try { StyledNotification.Show(new StyledNotification.Format("Boundless Atlas: the world cannot move on while members of your household are this far apart. Bring them closer together to go further.", StyledNotification.NotificationStyle.kSystemMessage)); }
+                    catch (Exception) { }
+                }
+                return;
+            }
+            sDrive.Unheld();
+            int dx = ax == 0 ? hstep : 0, dz = ax == 1 ? hstep : 0;
+            sDrive.OnAsked();
+            if (sDrive.NeedProbe(ax, shift + hstep))
+            {
+                // the set's high edge: the native dry run (nothing written, nothing parked or paged yet) plans the entered strip
+                int c = -1; bool noWorld = false;
+                sBusy = true;
+                try
+                {
+                    int d = Drain();
+                    if (d == 0) { c = RebaseNative.Slide(dx, dz, 1); noWorld = c != -11 && (int)RebaseNative.Window(32) == 1; }
+                }
+                finally { try { RebaseNative.Drain(0); } catch (Exception) { } sBusy = false; }
+                if (noWorld)
+                {
+                    sDrive.SetEdge(dir, shift);
+                    Say("drive: set edge: no world to enter with a step of (" + dx + ", " + dz + ") at window shift " + shift + " (dry run code " + c + "); the window stays until it has moved on that axis");
+                    return;
+                }
+            }
+            sDriveDir = dir;
+            sResult = null; sAutoCmd = true; sQueued = sCommand = "rebase slide " + dx + " " + dz;
+            Say("drive: the selected Sim at (" + (int)p.x + ", " + (int)p.z + ") is within " + edge + " m of the window edge: asks '" + sCommand + "'" + (hstep != want[ax] ? " (wanted " + want[ax] + ": cut by the set's low edge or the household)" : ""));
         }
 
         // G-690 (docs/022 §8.5): wait until no yielded script task holds a position in the window (native scan,
@@ -958,7 +1057,7 @@ namespace Atlas
         // ---- Rd: the script-held positions (P3: RebaseWalk, a bounded heap walk from the live objects and the statics) ----
 
         static List<Type> sStaticTypes;
-        internal static void ForgetTypes() { LazyDrop(); ForgetRegistry(); sParked.Clear(); sParkedObj.Clear(); sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
+        internal static void ForgetTypes() { sDrive.Clear(); sDriveDir = -1; sDriveOff = null; sDriveSaid = false; sAutoCmd = false; LazyDrop(); ForgetRegistry(); sParked.Clear(); sParkedObj.Clear(); sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
 
         // EA's microsecond StopWatch for the walk's slices (the game's System.dll has no Stopwatch); freed at Halt
         static StopWatch sClock;

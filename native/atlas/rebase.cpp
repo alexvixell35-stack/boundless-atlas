@@ -108,7 +108,7 @@
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
 #include <malloc.h>
 
-#define RB_VERSION 29   // 29: UH round trip (R1 1204u uh-binade): an inexact holder value goes out to the nearest float and back to its gate bits (UhVal v0, UH-5 fog gate record), no refusal; 28: G-693 a live height map (EA bulldoze leak) is unloaded through EA's own path before a whole-cell slide, height-field shapes keep it parked; 27: Rd classify (§8.8.51: 78 unclassified keys of known-cases rerun2, constant and offset rules, leaf skip, `Rd leaves` line; managed only); 26: RdDirty self-check scoped to its own write-watch block, with a concurrent writer thread (the in-game check failed on the live Mono heap); 25: pond lookup nodes follow their pond's flood seed (G-692: listed before the pond, Item.a = the pond; a pond over the dropped column's edge moves as one unit); 24: typed task locals (G-690: Vector3 locals, args, struct fields and boxes of yielded script tasks shift with the slide; an unknown frame layout waits, icall TaskLocals ops 4, 5, 200+); 23: RdLazy task gate (§8.8.49: the four ScriptHost_RunTask sites chained, icall TaskGate, Window 28); 22: locals of yielded script tasks (G-690, icall TaskLocals, [Rebase] TaskLocals); 21: G-687 pose roots shift in pass O, G-688 steering teleport notice after a one-way slide (docs/070); 20: Rd dirty pages (§8.8.46: GetWriteWatch union, icalls DirtyArm, DirtyRead, ObjSpan, StaticSpan, SimFrame; Window 25-27 RdDirty / RdLazy / RdIdle); 19: Rd statics behind type initializers (§8.8.45, icall StaticInit: the Mono init bit, read only, and the watch); 18: owner rule (§8.8.45: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
+#define RB_VERSION 30   // 30: slide driver read-backs (docs/022 §8.8.54): Window 29 AutoSlide, 30 AutoSlideEdgeM, 31 window restore in, 32 the last R-9 gate found no source for the entered strip (set edge); no hook, no pass changed; 29: UH round trip (R1 1204u uh-binade): an inexact holder value goes out to the nearest float and back to its gate bits (UhVal v0, UH-5 fog gate record), no refusal; 28: G-693 a live height map (EA bulldoze leak) is unloaded through EA's own path before a whole-cell slide, height-field shapes keep it parked; 27: Rd classify (§8.8.51: 78 unclassified keys of known-cases rerun2, constant and offset rules, leaf skip, `Rd leaves` line; managed only); 26: RdDirty self-check scoped to its own write-watch block, with a concurrent writer thread (the in-game check failed on the live Mono heap); 25: pond lookup nodes follow their pond's flood seed (G-692: listed before the pond, Item.a = the pond; a pond over the dropped column's edge moves as one unit); 24: typed task locals (G-690: Vector3 locals, args, struct fields and boxes of yielded script tasks shift with the slide; an unknown frame layout waits, icall TaskLocals ops 4, 5, 200+); 23: RdLazy task gate (§8.8.49: the four ScriptHost_RunTask sites chained, icall TaskGate, Window 28); 22: locals of yielded script tasks (G-690, icall TaskLocals, [Rebase] TaskLocals); 21: G-687 pose roots shift in pass O, G-688 steering teleport notice after a one-way slide (docs/070); 20: Rd dirty pages (§8.8.46: GetWriteWatch union, icalls DirtyArm, DirtyRead, ObjSpan, StaticSpan, SimFrame; Window 25-27 RdDirty / RdLazy / RdIdle); 19: Rd statics behind type initializers (§8.8.45, icall StaticInit: the Mono init bit, read only, and the watch); 18: owner rule (§8.8.45: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
 extern const int g_verRb = RB_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -172,6 +172,8 @@ static int g_ttActive;      // R-8 (rebase-tt.inl): terrain tables move this run
 static int g_ttShift[2];    // metres the terrain tables stand shifted (site H subtracts it); 0 at world load
 static int g_rdRegistry;    // [Rebase] RdRegistry (docs/022 §8.8.29): 0 full heap walk, 1 registry walk, 2 registry + full walk compared
 static int g_blackSkipMs;   // [Rebase] BlackLayerSkipMs (§8.8.29): 0 always black; N: no black layer when the last measured in-window part took < N ms
+static int g_autoSlide;     // [Rebase] AutoSlide (§8.8.54): 1 = the script half asks for a slide when the selected Sim nears a window edge
+static int g_autoEdgeM;     // [Rebase] AutoSlideEdgeM: that distance in metres
 static int g_parkTile;      // [Rebase] ParkTileLocal (§8.8.29): 1 = parked Sims and objects at rest as tile + local, objects moved to it at restore
 static int g_rdDelta;       // [Rebase] RdDelta (docs/022 §8.8.39): 1 = the slide tick re-checks only what changed since the sliced census (bounded tick)
 static int g_noBlack;       // [Rebase] NoBlackLayer (§8.8.29 item 5): 1 = no black layer on the normal path (SplitRender=1, HoldMain=0)
@@ -3749,7 +3751,7 @@ static void __cdecl IcLog(const void* line) { char s[512]; Str(line, s, sizeof s
 static int __cdecl IcDrain(int op) { int r = -99; __try { r = DrainImpl(op); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; } return r; }
 static int __cdecl IcRun(int dx, int dz) { return RunImpl(dx, dz, 0); }
 // check 1: dry run (lists and precheck, nothing written), -11 when the slide would run
-static int __cdecl IcSlide(int dx, int dz, int check) { return RunImpl(dx, dz, check ? 2 : 1); }
+static int __cdecl IcSlide(int dx, int dz, int check) { g_r9NoWorld = 0; return RunImpl(dx, dz, check ? 2 : 1); }   // Window 32 answers for this call only
 // the window box in metres (0 x0, 1 x1, 2 z0, 3 z1) for the script half's household and paging checks; 0 with no world
 static float __cdecl IcWindow(int i) {
   DWORD wm = RD(kWorldMgrPP), rw = RD(kRoutingWorldPP);
@@ -3767,6 +3769,10 @@ static float __cdecl IcWindow(int i) {
   if (i == 27) return (float)g_rdIdle;
   if (i == 28) return (float)g_rgState;   // §8.8.49 RdLazy task gate: 1 in, 0 not installed, < 0 refused
   if (i == 14) return (float)g_parkTile;
+  if (i == 29) return g_enabled && g_autoSlide ? 1.0f : 0.0f;   // §8.8.54 slide driver: AutoSlide, its trigger distance,
+  if (i == 30) return (float)g_autoEdgeM;                       // window restore in (a slid save can be loaded again),
+  if (i == 31) return (float)g_wrOn;                            // and whether the last slide call's R-9 gate found no
+  if (i == 32) return (float)g_r9NoWorld;                       // source for the entered strip (the set ends there)
   if (i == 13) return g_split && !g_holdMain ? 1.0f : 0.0f;   // the normal path: the black layer is the HoldMain path's only   // [Rebase] LotCells (docs/058 option C): the script half tests lot footprints
   if (i == 16) return (float)g_stripBg;      // [Rebase] StripBackground read-back
   if (i == 17) return (float)g_sbTileN;      // strip cells not terrain-ready right now (0 = none)
@@ -3869,6 +3875,8 @@ static DWORD WINAPI Boot(LPVOID) {
   g_rdLazy = (int)GetPrivateProfileIntW(L"Rebase", L"RdLazy", 0, ini) == 1;
   g_rdIdle = (int)GetPrivateProfileIntW(L"Rebase", L"RdIdle", 0, ini) == 1;
   g_parkTile = (int)GetPrivateProfileIntW(L"Rebase", L"ParkTileLocal", 0, ini) == 1;
+  g_autoSlide = (int)GetPrivateProfileIntW(L"Rebase", L"AutoSlide", 0, ini) == 1;
+  g_autoEdgeM = (int)GetPrivateProfileIntW(L"Rebase", L"AutoSlideEdgeM", 384, ini); if (g_autoEdgeM < 64 || g_autoEdgeM > 4096) g_autoEdgeM = 384;
   g_holdMain = (int)GetPrivateProfileIntW(L"Rebase", L"HoldMain", 0, ini) == 1;
   g_offload = (int)GetPrivateProfileIntW(L"Rebase", L"Offload", 0, ini);
   g_split = (int)GetPrivateProfileIntW(L"Rebase", L"SplitRender", 0, ini) == 1;
@@ -3972,6 +3980,7 @@ static DWORD WINAPI Boot(LPVOID) {
   const int frameHook = g_split || g_stripBg || g_vsOn ? SplitHookInstall() : 0;
   if (g_vsOn && !frameHook) { g_vsOn = 0; Log("ERROR VacatedScan: frame-begin site 0x%08lX not as expected: VacatedScan off", kFrameSite); }
   Log("VacatedScan=%d (G-691, docs/022 §8.3: the vacated-range scan after each one-way slide, SliceMs=%d slices on the frame-begin hook, at most %d)", g_vsOn, g_sliceMs, g_vsMaxSlices);
+  Log("AutoSlide=%d AutoSlideEdgeM=%d (docs/022 §8.8.54: the script half asks for a slide when the selected Sim is within that distance of a window edge; it stays off without WindowRestore=1)", g_autoSlide, g_autoEdgeM);
   if (g_stripBg && !frameHook) { g_stripBg = 0; Log("ERROR StripBackground: frame-begin site 0x%08lX not as expected: StripBackground off (strip built in the gate)", kFrameSite); }
   // §8.8.38: EA height queries at pending strip cells answer from scratch records (call-site hooks; one compare when idle)
   if (g_stripBg && !ShInstall()) { g_stripBg = 0; Log("ERROR StripBackground: height-query call sites not hooked: StripBackground off (strip built in the gate)"); }
@@ -4040,7 +4049,7 @@ static void RbScopeKeep(SelfCheckScope& sc) {
   SC_KEEP(sc, g_tlOn); SC_KEEP(sc, g_tlComplete); SC_KEEP(sc, g_tlSet); SC_KEEP(sc, g_tlId); SC_KEEP(sc, g_tlCap); SC_KEEP(sc, g_tlN); SC_KEEP(sc, g_tlDel); SC_KEEP(sc, g_tlFull);   // G-690
   SC_DRIVEN(sc, g_tlAdds); SC_DRIVEN(sc, g_tlDels); SC_DRIVEN(sc, g_tlScans); SC_DRIVEN(sc, g_tlHit); SC_DRIVEN(sc, g_tlHitN); SC_DRIVEN(sc, g_tlTasks); SC_DRIVEN(sc, g_tlFrames); SC_DRIVEN(sc, g_tlBad); SC_DRIVEN(sc, g_tlYielded);
   SC_DRIVEN(sc, g_tlSl); SC_DRIVEN(sc, g_tlSlN); SC_DRIVEN(sc, g_tlSlCap); SC_DRIVEN(sc, g_tlSlK); SC_DRIVEN(sc, g_tlSlTasks); SC_DRIVEN(sc, g_tlLook); SC_DRIVEN(sc, g_tlUnkHits); SC_DRIVEN(sc, g_tlBack);
-  SC_KEEP(sc, g_split); SC_KEEP(sc, g_holdFb); SC_KEEP(sc, g_forceFb); SC_KEEP(sc, g_r9Pack); SC_KEEP(sc, g_r9Proven); SC_KEEP(sc, g_rFromSim);
+  SC_KEEP(sc, g_split); SC_KEEP(sc, g_holdFb); SC_KEEP(sc, g_forceFb); SC_KEEP(sc, g_r9Pack); SC_KEEP(sc, g_r9Proven); SC_KEEP(sc, g_r9NoWorld); SC_KEEP(sc, g_rFromSim);
   SC_KEEP(sc, g_rFromSim0); SC_KEEP(sc, g_verbose); SC_KEEP(sc, g_quiet); SC_KEEP(sc, g_inferred); SC_KEEP(sc, g_now); SC_KEEP(sc, g_reinsert);
   SC_KEEP(sc, g_lotMoved); SC_KEEP(sc, g_lockEnter); SC_KEEP(sc, g_lockLeave); SC_KEEP(sc, g_beforeL); SC_KEEP(sc, g_afterL); SC_KEEP(sc, g_frame);
   SC_KEEP(sc, g_post); SC_KEEP(sc, g_sliceMs); SC_KEEP(sc, g_fallbackMs); SC_KEEP(sc, g_firstSliceMs); SC_KEEP(sc, g_modelWrite);

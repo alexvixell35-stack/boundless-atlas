@@ -98,12 +98,16 @@ static void SelfCheckR9() {
   R9Free(); g_r9ShellLot = 0;
   RD(li.p + 0x154) = 200; RD(li.p + 0x15C) = 300;   // G-661: straddles the strip line x 256, one corner pair in column 0
   Chk(R9Gate(&li, 1, -256, 0, 1) == -1 && !strcmp(g_r9Why, "r9-lot-in-leaving-strip") && g_r9.lots == 1, "r9 gate: a lot over the strip line counts once and refuses (shared footprint helper)");
-  RD(li.p + 0x154) = 256; Chk(R9Gate(&li, 1, -256, 0, 1) == 1 && g_r9.lots == 0, "r9 gate: a lot touching the strip line from the kept side stays"); R9Free();
+  RD(li.p + 0x154) = 256; g_r9NoWorld = 1; Chk(R9Gate(&li, 1, -256, 0, 1) == 1 && g_r9.lots == 0, "r9 gate: a lot touching the strip line from the kept side stays"); R9Free();
+  Chk(g_r9NoWorld == 0, "r9 gate: a ready plan says there is world to enter (slide driver, Window 32)");
   RD(li.p + 0x154) = 300; RD(li.p + 0x15C) = 340;
   g_r9ShapeOk = 0; Chk(R9Gate(&li, 1, -256, 0, 1) == -1 && !strcmp(g_r9Why, "r9-shape"), "r9 gate: an EA builder that does not match refuses"); g_r9ShapeOk = 1;
+  Chk(g_r9NoWorld == 0, "r9 gate: a refusal for another reason is not the set's edge");
   g_r9SrcMax = 1024; Chk(R9Gate(&li, 1, -256, 0, 1) == -1 && !strcmp(g_r9Why, "r9-no-source") && g_r9.found == 0, "r9 gate: entered keys with no database refuse (sources 0/12)"); g_r9SrcMax = 2048;
+  Chk(g_r9NoWorld == 1, "r9 gate: no source for the entered strip is the set's edge");
   g_r9GridTest = 0; Chk(R9Gate(&li, 1, -256, 0, 1) == -1 && !strcmp(g_r9Why, "r9-grid-source"), "r9 gate: no strip pack, no region files: r9-grid-source"); g_r9GridTest = 1;
   Chk(TtGateW(a, 256, 0, w, sh, n) == 0 && R9Gate(&li, 1, 256, 0, 1) == -1 && !strcmp(g_r9Why, "r9-source-range"), "r9 gate: an east step needs source x -256: refused");
+  Chk(g_r9NoWorld == 1, "r9 gate: a source below the set origin is the set's edge");
   { char list[1536]; TtGateW(a, -256, 0, w, sh, n); R9Gate(&li, 1, -256, 0, 1);
     Chk(Unmapped(0, 0, 0, list, sizeof list) > 0 && strstr(list, "terrain entered strip"), "r9 unmapped: the strip stays listed while the build is not proved live"); R9Free(); }
   // one-way west: slide, R-8 tables, R-9 strip build; the result must equal the world built at x 0
