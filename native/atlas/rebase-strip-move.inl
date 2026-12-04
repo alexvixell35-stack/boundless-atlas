@@ -50,6 +50,16 @@ static DWORD R9SrcDesc(const R9Grid& g, int gm, int sx, int sz) {
   const int lx = sx - g.rx * gm, lz = sz - g.rz * gm;
   return RD(RD(g.td + 0xBC) + 4 * ((lz >> 8) * (int)RD(g.td + 0xCC) + (lx >> 8)));
 }
+// forward +0x10 / +0x14 of an entered cell's record: the source's, moved to the slot. false without the grid half. Also
+// the scratch descriptors of the pending-strip height queries (rebase-strip-bg.inl ShBuild) take their frame from it.
+static bool R9GridXZ(const R9State& s, const R9Cell& e, float* f10, float* f14) {
+  if (!g_r9gN) return false;
+  const int gm = s.cols * 256; const R9Grid* g = R9GridOf(e.sx, e.sz, gm);
+  if (!g) return false;
+  const DWORD sd = R9SrcDesc(*g, gm, e.sx, e.sz);
+  *f10 = Sh(RF(sd + 0x10), (float)(e.x - (e.sx - g->rx * gm))); *f14 = Sh(RF(sd + 0x14), (float)(e.z - (e.sz - g->rz * gm)));
+  return true;
+}
 static void R9GridDesc(const R9State& s, const R9Cell& e, DWORD d) {
   if (!g_r9gN) return;
   const int gm = s.cols * 256, i = (int)(&e - s.c); const R9Grid* g = R9GridOf(e.sx, e.sz, gm);
@@ -58,7 +68,7 @@ static void R9GridDesc(const R9State& s, const R9Cell& e, DWORD d) {
   R9Swap(d + 0x3C, sd + 0x3C, 0x14); R9Swap(d + 0x50, sd + 0x50, 0x20);
   if (!g_r9Back) {
     g_r9d10[i] = RF(d + 0x10); g_r9d14[i] = RF(d + 0x14);
-    RF(d + 0x10) = Sh(RF(sd + 0x10), (float)(e.x - (e.sx - g->rx * gm))); RF(d + 0x14) = Sh(RF(sd + 0x14), (float)(e.z - (e.sz - g->rz * gm)));
+    R9GridXZ(s, e, (float*)(DWORD_PTR)(d + 0x10), (float*)(DWORD_PTR)(d + 0x14));
   } else { RF(d + 0x10) = Sh(g_r9d10[i], (float)(e.ox - e.x)); RF(d + 0x14) = Sh(g_r9d14[i], (float)(e.oz - e.z)); }   // R9One already moved it back
 }
 

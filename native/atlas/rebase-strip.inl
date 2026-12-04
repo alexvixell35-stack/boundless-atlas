@@ -42,8 +42,9 @@ static LONG g_r9Gates, g_r9Ready, g_r9Refused, g_r9Built, g_r9Undone;
 // frame-begin hook. g_sbRun: the background build owns g_r9 (no pass P list, no snapshot: nothing to re-point or roll
 // back). g_sbPending: 0 idle, 1 strip pending, 2 a slice running on the main thread.
 static int g_stripBg, g_sbRun;
+static int g_r9Prepped;   // StripBackground: the grid half already ran in StripPrep (before the scratch descriptors), so R9BuildSome skips it
 static volatile LONG g_sbPending;
-struct StripCost { double cells, meshes, kd, keys, roads, t0, tUp; int slices; };   // Strip cost: line, both modes
+struct StripCost { double cells, meshes, kd, keys, roads, t0, tUp; int slices; volatile LONG heights; };   // Strip cost: line, both modes; heights: EA height queries answered from the scratch while pending (rebase-strip-bg.inl)
 static StripCost g_sbc;
 static LONG g_sbFails, g_sbBuilt;
 static const int kR9TileCap = 512;   // = kR9Cap: one pending tile per entered cell at most
@@ -300,7 +301,7 @@ static int ProveGuard(const char** why) {
   if (!g_r9GridTest && (!R9RegionPath(0, 0, w) || GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES)) { *why = "the set's main world file is not installed"; return 0; }
   return 1;
 }
-static void R9Free() { R9GridFree(); R9TablesFree(); for (int i = 0; i < g_r9.n; i++) { if (g_r9Release) { g_r9Release(g_r9.c[i].res); g_r9Release(g_r9.c[i].ores); } g_r9.c[i].res = g_r9.c[i].ores = 0; } g_r9.n = 0; g_r9.built = 0; }
+static void R9Free() { g_r9Prepped = 0; R9GridFree(); R9TablesFree(); for (int i = 0; i < g_r9.n; i++) { if (g_r9Release) { g_r9Release(g_r9.c[i].res); g_r9Release(g_r9.c[i].ores); } g_r9.c[i].res = g_r9.c[i].ores = 0; } g_r9.n = 0; g_r9.built = 0; }
 
 // ---- build: one cell, EA's teardown then EA's load-time build at (x, z), source (sx, sz) ----
 static void R9ModelSwap(DWORD old, DWORD now) {
@@ -361,7 +362,7 @@ static int R9One(const R9State& s, R9Cell& e, int x, int z, int sx, int sz, DWOR
 // Cells [from, n) until the budget ends (at least one cell; budget < 0: all), the grid half first when from is 0.
 // Returns the next cell, -1 when the grid half refused (nothing built). The in-gate step and StripBackground share it.
 static int R9BuildSome(int from, double budgetMs, int* noShape) {
-  if (!from && R9GridLive()) {
+  if (!from && R9GridLive() && !g_r9Prepped) {
     const double t = g_now(); const char* w = R9GridPrep(g_r9); g_sbc.cells += g_now() - t;
     if (w) { Log("R-9 REFUSED %s: grid half not moved, no cell built (step FAIL, rollback)", w); return -1; }
   }

@@ -3669,13 +3669,38 @@ Readers outside Atlas's code, and why they do not read a half-built strip:
   in with each built cell [verified in code; EA's raycasts going through the physics world inferred from §8.8.19/20];
 - routing: the entered column's routing chunks are cleared and flooded at the slide (`ColumnClear`, as before) and
   terrain cells feed no routing at play time [inferred];
-- EA height queries `0xC2A570` / `0xC2A6D0` read a descriptor within one call (V-022-87); a sim-thread query at a strip
-  position while a slice rebuilds that descriptor would race. Nothing of ours reads there before ready; routes, autonomy
-  targets and placement into the strip are lane C's crossing gate (`[Rings] CrossGate`) through the seam below
-  [inferred, open until lane C merges];
+- EA height queries: answered from scratch records while a cell is pending, on any thread, independent of the crossing
+  gate (next subsection; closes I-022-143) [verified in code + self-check];
 - rendering: the wrapped cells' scene models stay until rebuilt (EA's frame update may restream them with their old
   source) under the cloud [inferred, render only];
 - an EA save with `WindowRestore` off (no `WindowSave` gate): EA's save writes no terrain cell [inferred, unproven].
+
+**Height queries at pending cells** (branch `bugfix/strip-height-queries-1204`, 2026-12-04; offline only, no game run).
+Every EA reader of a terrain record's mesh shape (+0x38) and frame (+0x20) [verified, capstone, Steam 1.67]: height
+`0xC2A570` (thiscall TD; x, z; ST0) and normal `0xC2A6D0` (TD; out*, x, z) index TD+0xBC themselves (floor, `>> 8`,
+bounds +0xCC / +0xD0) and ray-cast through +0x38 vt+0x10 from +0x20; the segment tests `0xB5FCF0` (from `0xC60EE0`)
+and `0xC6C810` (from the route planner's `0x658A00`) take the record from GetDescriptor `0xC2A470` and read only +0x20 /
++0x38. Call sites: 13 of `0xC2A570` (`0xAC344E`, `0xC61358`, `0xC613D2`, `0xC61533`, `0xC615CB`, `0xC6A48B`, `0xC6A50A`,
+`0xC6A729`, `0xC6A81A`, `0xC6A8AA`, `0xC87543`, `0xD423FA`, `0xD428D9`), 2 of `0xC2A6D0` (`0xC618F7`, `0xC6AC92`), and
+`0xB60028` / `0xC6C996` (`0xC2A470` in the two segment tests); no pointer to either query in the image; the other
+`0xC2A470` callers (paint, blend, lot passes, `0xC2C080`, `0xC2ADB0`) read no shape. None is in s3's or Apex's hook
+maps. Before the fix a query at a pending slot read the wrapped cell's record (the leaving terrain, or a miss) and,
+during R9One, a record whose shape was being swapped.
+With StripBackground=1 the 17 call sites are retargeted (all checked first; any mismatch turns StripBackground off,
+strip built in the gate). Idle cost: one compare (`g_shOn`) and a jump to the original (which still goes through s3's
+`[HeightCache]` / `[TerrainGrave]` detours). At the commit (`ShArm`) every strip slot is marked pending and a scratch TD
+is made (the live +0xBC table copied, +0x34, +0xCC / +0xD0). In the first slice, right after the grid half (the frame
+needs the source record), `ShBuild` makes one scratch record per entered cell: position, size, +0x10 / +0x14 exactly as
+R9One + R9GridDesc leave the live record (shared helper `R9GridXZ`), then EA's own `0xC2A840` on the scratch TD with the
+same held kd-tree resource and the same `{0, TD+0x34 * 0.5, 0, 0}`; its tree path reads only TD +0xBC / +0xCC / +0xD0.
+A query at a pending slot then runs EA's unchanged query on the scratch TD (or gets the scratch record), so it answers
+what the finished cell answers; each slice clears its built cells, which read live again. Before the first slice a
+non-main query (sim, route worker) waits for the scratch (the main thread keeps running frames; 30 s ceiling logged as
+ERROR); a main-thread query builds it inline (grid half + records, no cell). Scratch records are released (shape
+`0x682760`, kd-tree vt+4) at the next strip's gate or at world quit, so a query that took one never sees it freed. A
+failed strip keeps answering from its scratch. Household scope does not enter (terrain only; no Sim is touched).
+Threads: the sim thread and the route worker call `0xC2A570` (s3 docs/38, docs/91) [community-verified in s3]; the main
+thread is not excluded, and the hook needs no thread assumption.
 
 **Cloud seam.** Wired to lane C (PR #28, `[Rings] FogStages`): at the commit every distinct 2048 m fog tile of the strip is
 marked pending through `AtlasFogMarkTile(tx, tz, 1, -1, -1)` (rings.cpp), at the last slice done with the strip's terrain
@@ -3693,12 +3718,14 @@ out of the physics world at the commit; the strip is built after it`; commit `R-
 pending (not terrain-ready) until built by the frame-begin hook`; end `R-9: entered strip built in the background, N cells
 over K slices, without a shape 0`; holds `R-9 background: <next slide|p1 in|window save|striphash> held N ms until the
 entered strip was built`; world quit `R-9 background counters at world quit: built N, failed N, holds N (N ms), off the
-main thread N`. One cost line per strip build in both modes (cloud up 0 and 1 slice in the gate):
+main thread N, height queries answered while pending N (waited N, N ms)`; startup (hooks) `StripBackground: 17 of 17 EA
+height-query call sites hooked (...)`. One cost line per strip build in both modes (cloud up 0 and 1 slice in the gate):
 `Strip cost: column x C, terrain cells N ms, meshes N ms, kd-trees N ms, keys N ms, roads and sea N ms, total N ms over
-N slices, cloud up N ms (background 1, N cells, ok)`. Kinds: terrain cells = teardown, ctor, field copy, grid half;
+N slices, cloud up N ms, height queries answered while pending N (background 1, N cells, ok)`. Kinds: terrain cells = teardown, ctor, field copy, grid half;
 meshes = EA's descriptor build `0xC2A840` (mesh shape and kd-tree swap in one EA call, not split) and the stream step
-(scene model); kd-trees = the physics clone `0xC2A040` (KDTreeShape on the descriptor's kd-tree) and its add; keys = the
-R-7 entry (resources are held at the gate); roads and sea = `WrReenter` + `SeaStep`. Lots are not in it.
+(scene model) and the scratch records of the height queries; kd-trees = the physics clone `0xC2A040` (KDTreeShape on the descriptor's kd-tree) and its add; keys = the
+R-7 entry (resources are held at the gate); roads and sea = `WrReenter` + `SeaStep`. Lots are not in it. Queue regex:
+`Strip cost: column [xz] -?\d+, .* cloud up [\d.]+ ms, height queries answered while pending \d+ \(background 1, \d+ cells, ok\)`.
 
 **Self-check** (`rundll32 atlas.asi,AtlasRebaseSelfCheck`): PASS 824 (812 on main + 12). The -256 m one-way slide of
 §8.8.15 on a fresh fake world: the gate detaches only the four wrapped shapes (`RRRR`), the commit arms, one-cell slices
@@ -3707,15 +3734,32 @@ after the last; the result equals the in-gate build bit for bit (FNV over every 
 state, shape presence, every descriptor position and shape frame, every model translation, every R-7 source key); EA's
 order per cell is the gate's with the physics remove moved to the commit (no shape removed twice); the seam marks and
 clears one tile; the commit marks the one 2048 m fog tile pending and the last slice marks it done, once; no hold when
-nothing is pending.
+nothing is pending. Height queries (+11, PASS 862 on main dade9ba with this branch): with the hook off (mutation) every pending-cell query answers
+the leaving terrain; with it on, queries before any slice (a main-thread one builds the scratch inline, a second-thread
+one waits for it), after the old cell's teardown and after EA rebuilt the live record but before the cell's ctor, and the
+segment tests' record, all equal the finished value bit for bit (fake 0xC2A570 / 0xC2A470 that read every input the real
+ones read); the `Strip cost:` counter counts exactly those; scratch released at the next gate; a call site is patched only
+when it still calls the query. Replacing the scratch TD by the live one in `ShPick` (mutation run) fails 2 checks.
 
 Claims:
 - V-022-154 With StripBackground on, every EA call of the strip build runs on the main thread, after the commit, from
   the frame-begin hook (rebase-strip-bg.inl `StripTick`) [verified in code].
 - V-022-155 Every lot load of Atlas (P1, loader A, born) enters pagedlots.cpp `In()`; it holds for a pending strip
   [verified in code].
-- I-022-143 No EA reader outside Atlas reads a pending strip's cells except a sim-thread height query at a strip
-  position, which lane C's crossing gate keeps out; open until lane C merges and a game run shows no hold breach.
+- I-022-143 **Closed 2026-12-04** for the height queries (V-022-162..164): they no longer depend on lane C's crossing
+  gate. Still inferred for the other readers listed above (physics through the world, routing, rendering, an EA save with
+  `WindowRestore` off).
+- V-022-162 The EA readers of a terrain record's shape and frame are `0xC2A570`, `0xC2A6D0` (inline lookup) and the
+  segment tests `0xB5FCF0` / `0xC6C810` through `0xC2A470`; 17 call sites, no pointer reference [verified, capstone,
+  Steam 1.67].
+- V-022-163 With StripBackground=1 a query at a pending strip cell reads a scratch record built by EA's `0xC2A840` from
+  the same kd-tree, frame and TD quantisation as the finished record, from the commit to the cell's slice, on any thread
+  [verified in code + self-check with fakes]; that EA's real ray returns the same bits on both records is [inferred: same
+  code, same inputs], to confirm on a live strip slide (heights at strip points sampled pending vs built).
+- V-022-164 Idle cost of the hook: one compare and a jump (`ShStubH` / `ShStubN`), one compare and a call (`ShDesc`)
+  [verified in code].
+- I-022-149 Threads calling the queries: sim thread and route worker per s3 docs/38 [community-verified]; main-thread
+  callers not excluded (the main path builds the scratch inline) [inferred].
 - I-022-144 The scratch-TD region read is not proven safe off the main thread (EA readers and heap); kept on it.
 
 ### 8.8.40 Round trip at the world edge: written, not refused (2026-12-04, branch `bugfix/binade-shape-1204`; built, self-checked offline, no game run)
