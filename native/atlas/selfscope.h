@@ -25,7 +25,7 @@ struct ScsTally { LONG scopes, slots, leaks, driven; const char* firstWho; const
 inline ScsTally& ScsGlobal() { static ScsTally t; return t; }
 
 struct SelfCheckScope {
-  enum { kMax = 256 };
+  enum { kMax = 512 };   // rebase alone lists 258 (257 on main 2026-12-04 overflowed 256: g_r9d14 was not guarded and the meta check failed)
   struct Slot { const char* name; void* p; size_t n; BYTE* saved; bool strict; };
   const char* who; Slot s[kMax]; int n; const char* first;
   explicit SelfCheckScope(const char* w) : who(w), n(0), first(NULL) { InterlockedIncrement(&ScsGlobal().scopes); }
