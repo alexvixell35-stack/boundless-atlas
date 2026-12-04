@@ -3038,7 +3038,8 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
   priority (logged); NPC routes wait longer or replan. Household Sims are never teleported or moved by us.
 - **Prefetch.** Load and build the next tiles before anyone reaches the edge (camera / household distance to the edge),
   so the gate almost never holds anyone. Hold count and hold ms go on the `cost:` line.
-- **R-9 strip build in the background** under a cloud, not inside the gate; timed.
+- **R-9 strip build in the background** under a cloud, not inside the gate; timed. **Built 2026-12-04** (§8.8.38,
+  `[Rebase] StripBackground`, default 0; offline self-check only, no game run).
 - **Progressive fog (Rodney 12-04 refinement), per tile in stages:** (1) general fog: the tile is not ready;
   (2) terrain ready (heightmap, paint, water, roads, terrain routing): the ground unfogs, each lot footprint keeps a
   per-lot cloud; (3) lot ready: each lot unfogs on its own as it loads, its imposter may show under light haze before.
@@ -3463,6 +3464,91 @@ live check: park, save, load, the `window check: parked objects` line]. I-022-12
 the window (model, shape, footprint off) is read by nothing that needs it inside the world bounds [inferred; live check:
 slide, play a few minutes, slide back; no fault, the object back in place]. Not covered: script-held positions of a
 parked object (RebaseWalk still refuses a shift position in the dropped column).
+
+### 8.8.38 R-9 strip build in the background (branch `feature/strip-background-1204`, 2026-12-04; built, offline only, no game run)
+
+§8.8.29 item 5, handoff `docs/handoff/slide-speedups-1204.md` step 8. Switch `[Rebase] StripBackground=0` (default off;
+needs `StripBuild=1`, so `TerrainSlide=1`). Off: the strip is built in the gate as in §8.8.16. On:
+
+1. **Gate (main thread, the strip step job):** only `StripBgDetach`: the wrapped cells' physics shapes (cell +0x70) leave
+   the physics world (`0x686F50`, the call R9One makes first). Cheap; nothing else of the strip is touched before the
+   commit. A rollback after it puts the shapes back (`StripBgReattach`, in `RollbackBody` where `R9Undo` ran).
+2. **Commit (sim thread, still in the gate):** `StripBgArm` marks every entered cell's tile not terrain-ready and hands the
+   build to the frame-begin hook (the SplitRender hook site, installed for this switch too; without the hook the switch
+   goes off and the strip is built in the gate). `g_r9` (plan, held resources) stays alive past the run end.
+3. **After the commit (main thread, frame-begin hook):** `StripTick` runs `R9BuildSome` (the in-gate builder, now with a
+   cursor and a budget) for `SliceMs` per frame, grid half first, at least one cell per slice; after the last cell
+   `R9Finish` (the in-gate `R9Check`, held roads and ponds `WrReenter`, sea tiles `SeaStep`, the `R-9 hash strip` lines),
+   then the tiles are cleared and `g_r9` freed. A failed or faulting slice cannot roll back (the commit is done): the
+   session is marked damaged (saves blocked, every later command refused) and the tiles stay not terrain-ready.
+
+**What runs where** [verified in this code]: every step of a cell calls EA or writes live EA structures (renderer and
+physics remove / add, cell dtor / ctor, descriptor build `0xC2A840` with its kd-tree swap, stream step `0xC83D00`, clone
+`0xC2A040`, R-7 side table read by EA's key sites, the grid half's swaps in the live TD), so nothing moved to a worker:
+all of it runs on the main thread as in the gate (`StripTick` checks the thread; `off the main thread` counter). The only
+read-only part, the region world files read into the scratch TD, goes through EA's readers and EA's heap (§8.8.16 item 2)
+and is not proven safe off the main thread [inferred]; a worker for it is not built.
+
+**Readers of the strip's data, held until it is built** (`AtlasRebaseStripWait`, hold on the sim thread, the 30 s
+ceiling is a safety net for a main thread that stopped running frames, not a known case) [verified in code]:
+- the next slide (`Session`, before anything else; `RESULT REFUSED strip-pending` only at the ceiling);
+- every lot load: P1 page-in, loader A and born page-in all enter `In()` in pagedlots.cpp (one entry, checked);
+- the window save at the save gate (`WindowSave` op 0, before the pending sidecar line);
+- `rebase striphash`.
+
+Readers outside Atlas's code, and why they do not read a half-built strip:
+- physics (collisions, raycasts through the physics world): the wrapped shapes are out from the commit, the new ones go
+  in with each built cell [verified in code; EA's raycasts going through the physics world inferred from §8.8.19/20];
+- routing: the entered column's routing chunks are cleared and flooded at the slide (`ColumnClear`, as before) and
+  terrain cells feed no routing at play time [inferred];
+- EA height queries `0xC2A570` / `0xC2A6D0` read a descriptor within one call (V-022-87); a sim-thread query at a strip
+  position while a slice rebuilds that descriptor would race. Nothing of ours reads there before ready; routes, autonomy
+  targets and placement into the strip are lane C's crossing gate (`[Rings] CrossGate`) through the seam below
+  [inferred, open until lane C merges];
+- rendering: the wrapped cells' scene models stay until rebuilt (EA's frame update may restream them with their old
+  source) under the cloud [inferred, render only];
+- an EA save with `WindowRestore` off (no `WindowSave` gate): EA's save writes no terrain cell [inferred, unproven].
+
+**Cloud seam.** Wired to lane C (PR #28, `[Rings] FogStages`): at the commit every distinct 2048 m fog tile of the strip is
+marked pending through `AtlasFogMarkTile(tx, tz, 1, -1, -1)` (rings.cpp), at the last slice done with the strip's terrain
+ms (`routingMs` -1: the strip build does no routing work); the script half takes the marks when FogStages=1 and its
+crossing gate holds routes into the tile. The native readers use the finer 256 m cells: `StripPendingTile(tileId,
+pending)` (rebase-strip-bg.inl; tile id `(z << 16) | x` of the cell corner in window metres, the cells of `R9Plan`),
+`AtlasStripTilePending(x, z)` and the internal call `Atlas.RebaseNative::StripPending(float x, float z)` (1 = not
+terrain-ready; no managed declaration yet). Prefetch (`AtlasFogNextTerrain`) is not used: the strip exists only after a
+slide, there is nothing to build ahead. Read-backs: `RebaseNative.Window(16)` = StripBackground, `Window(17)` = strip
+cells not terrain-ready now.
+
+**Log lines (s3 queue).** Startup `StripBackground=1 (docs/022 §8.8.38: R-9 strip built after the commit in SliceMs=8
+slices on the frame-begin hook; its tiles not terrain-ready until the last slice)`; gate `R-9 background: N wrapped cells
+out of the physics world at the commit; the strip is built after it`; commit `R-9 background: N cells of column x C
+pending (not terrain-ready) until built by the frame-begin hook`; end `R-9: entered strip built in the background, N cells
+over K slices, without a shape 0`; holds `R-9 background: <next slide|p1 in|window save|striphash> held N ms until the
+entered strip was built`; world quit `R-9 background counters at world quit: built N, failed N, holds N (N ms), off the
+main thread N`. One cost line per strip build in both modes (cloud up 0 and 1 slice in the gate):
+`Strip cost: column x C, terrain cells N ms, meshes N ms, kd-trees N ms, keys N ms, roads and sea N ms, total N ms over
+N slices, cloud up N ms (background 1, N cells, ok)`. Kinds: terrain cells = teardown, ctor, field copy, grid half;
+meshes = EA's descriptor build `0xC2A840` (mesh shape and kd-tree swap in one EA call, not split) and the stream step
+(scene model); kd-trees = the physics clone `0xC2A040` (KDTreeShape on the descriptor's kd-tree) and its add; keys = the
+R-7 entry (resources are held at the gate); roads and sea = `WrReenter` + `SeaStep`. Lots are not in it.
+
+**Self-check** (`rundll32 atlas.asi,AtlasRebaseSelfCheck`): PASS 824 (812 on main + 12). The -256 m one-way slide of
+§8.8.15 on a fresh fake world: the gate detaches only the four wrapped shapes (`RRRR`), the commit arms, one-cell slices
+build it with no pass P list and no snapshot; the last strip tile reports not terrain-ready before every slice and ready
+after the last; the result equals the in-gate build bit for bit (FNV over every cell's place, size, rect, flag bytes,
+state, shape presence, every descriptor position and shape frame, every model translation, every R-7 source key); EA's
+order per cell is the gate's with the physics remove moved to the commit (no shape removed twice); the seam marks and
+clears one tile; the commit marks the one 2048 m fog tile pending and the last slice marks it done, once; no hold when
+nothing is pending.
+
+Claims:
+- V-022-154 With StripBackground on, every EA call of the strip build runs on the main thread, after the commit, from
+  the frame-begin hook (rebase-strip-bg.inl `StripTick`) [verified in code].
+- V-022-155 Every lot load of Atlas (P1, loader A, born) enters pagedlots.cpp `In()`; it holds for a pending strip
+  [verified in code].
+- I-022-143 No EA reader outside Atlas reads a pending strip's cells except a sim-thread height query at a strip
+  position, which lane C's crossing gate keeps out; open until lane C merges and a game run shows no hold breach.
+- I-022-144 The scratch-TD region read is not proven safe off the main thread (EA readers and heap); kept on it.
 
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 

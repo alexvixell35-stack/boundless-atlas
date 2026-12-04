@@ -207,7 +207,9 @@ static void SplitStep() {
   if (done) SplitEnd(g_sc.rMis ? "split R write did not land" : NULL);
 }
 // the frame-begin hook (main thread): nothing to do costs one load
+static void StripTick();   // rebase-strip-bg.inl: [Rebase] StripBackground slices on the same hook
 static void SplitTick() {
+  if (g_sbPending == 1) StripTick();
   if (!g_rq) return;
   if (!g_isMain()) { InterlockedIncrement(&g_rFromSim); return; }
   __try { SplitStep(); }

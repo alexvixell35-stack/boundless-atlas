@@ -40,6 +40,7 @@ void AtlasSaveBlock(int src, const char* why);        // rings.cpp: the save gua
 void AtlasPagedLot(u64 id, DWORD lot, int on);         // rings.cpp: lots whose imposter rebuild and save bake are held
 void AtlasRebaseShiftNow(int out[2]);                  // rebase-pageshift.inl: the window shift (metres) right now
 int AtlasRebasePageInBegin(int recX, int recZ);        //   around EA's lot load: shift the new objects by now - recorded
+int AtlasRebaseStripWait(const char* who);             // rebase-strip-bg.inl: hold until a background R-9 strip is built
 int AtlasRebasePageInEnd(int* inexact);
 
 // ---- log ----
@@ -583,6 +584,8 @@ static int In(u64 guid, const char* world, int mode) {
   if (g.stage) return -1;
   const char* busy = Busy(); if (busy) { Log("p1 in: REFUSED %s", busy); return -2; }
   if (AtlasOopPagingStopped(false)) return -7; // [PagedLots] Oop=1 and the store is not armed (logged there)
+  // [Rebase] StripBackground: no lot lands on terrain whose strip is still being built (P1, loader A and born page-in)
+  if (AtlasRebaseStripWait("p1 in") < 0) { Log("p1 in: REFUSED strip-pending (the R-9 background strip did not finish)"); return -2; }
   PageHeader h; wchar_t page[MAX_PATH];
   double tFile = Now(), tOpen = 0, tTable = 0, tLoad = 0, tNames = 0, tScene = 0, tEa = -1;
   const char* why = mode ? (LoaderAPage(&h, page, &tFile) ? NULL : "loader A has no checked page") : g_bornReq ? (BornPage(&h, page) ? NULL : "born source not usable") : LastPage(&h, page);

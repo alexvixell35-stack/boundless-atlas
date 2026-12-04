@@ -38,6 +38,18 @@ static int g_r9ShapeOk;             // every EA builder matched at start
 static int g_r9GridTest;            // self-check only: pretend the grid half is there (no region files, no grid moves)
 static int g_r9Proven;              // [Rebase] StripProve=1 (test only, the live comparison job): the strip leaves the unmapped list
 static LONG g_r9Gates, g_r9Ready, g_r9Refused, g_r9Built, g_r9Undone;
+// [Rebase] StripBackground (docs/022 §8.8.38; rebase-strip-bg.inl): the strip is built after the commit in slices on the
+// frame-begin hook. g_sbRun: the background build owns g_r9 (no pass P list, no snapshot: nothing to re-point or roll
+// back). g_sbPending: 0 idle, 1 strip pending, 2 a slice running on the main thread.
+static int g_stripBg, g_sbRun;
+static volatile LONG g_sbPending;
+struct StripCost { double cells, meshes, kd, keys, roads, t0, tUp; int slices; };   // Strip cost: line, both modes
+static StripCost g_sbc;
+static LONG g_sbFails, g_sbBuilt;
+static const int kR9TileCap = 512;   // = kR9Cap: one pending tile per entered cell at most
+static DWORD g_sbTiles[kR9TileCap];   // the cloud seam's pending tiles (rebase-strip-bg.inl)
+static volatile LONG g_sbTileN;
+static void (*g_fogMark)(int tx, int tz, int pending, int terrainMs, int routingMs);   // lane C's AtlasFogMarkTile (live), a fake in the self-check
 
 struct R9Fn { DWORD a; BYTE n; BYTE b[12]; const char* what; };
 static const R9Fn kR9Fn[] = {
@@ -178,7 +190,7 @@ static void R9DbLoad() {
 }
 
 // ---- plan ----
-struct R9Cell { int slot, x, z, sx, sz, ox, oz, osx, osz; DWORD res, ores, held; };   // held: the shape pass P's list points at
+struct R9Cell { int slot, x, z, sx, sz, ox, oz, osx, osz; DWORD res, ores, held, det; };   // held: the shape pass P's list points at; det: shape taken out of physics at the commit (StripBackground)
 static const int kR9Cap = 512;
 struct R9State { int n, built, cols, rows; DWORD owner, td; int found, need, lots, shells; R9Cell c[kR9Cap]; };
 static R9State g_r9;
@@ -301,11 +313,16 @@ static void R9ModelSwap(DWORD old, DWORD now) {
 static void R9Remap(DWORD old, DWORD now);   // rebase-strip-step.inl: pass P items and snapshot slots follow a new shape
 // returns 1 when the new cell has a physics shape (EA's clone gave one), 0 otherwise
 static int R9One(const R9State& s, R9Cell& e, int x, int z, int sx, int sz, DWORD res) {
+  // Strip cost: cells = teardown, ctor, field copy, grid half; meshes = EA's descriptor build 0xC2A840 (mesh shape and
+  // kd-tree swap, one EA call) and the stream step (scene model 0xC7FA70); kd-trees = the physics clone 0xC2A040 and its add
+  // (KDTreeShape on the descriptor's kd-tree); keys = the R-7 entry
+  double t = g_now(), u;
   const int slot = e.slot;
   const DWORD c = RD(RD(s.owner + 0xB0) + 4 * slot), d = RD(s.td + 0xAC) + 0x70 * slot, oldModel = RD(c + 0x6C);
   if (!e.held) e.held = RD(c + 0x70);
   if (oldModel && g_r9ModelRemove) g_r9ModelRemove(oldModel);
-  if (RD(c + 0x70)) g_r9ShapeRemove(RD(c + 0x70));
+  if (RD(c + 0x70) && RD(c + 0x70) != e.det) g_r9ShapeRemove(RD(c + 0x70));   // det: already out of physics (StripBackground)
+  e.det = 0;
   g_r9Dtor(c);
   // descriptor: position fields to the slot (R-8's adds, exact on whole cells), then EA's kd-trees and shape
   const int ddx = x - (int)RD(d), ddz = z - (int)RD(d + 4);
@@ -313,7 +330,9 @@ static int R9One(const R9State& s, R9Cell& e, int x, int z, int sx, int sz, DWOR
   RF(d + 0x10) = Sh(RF(d + 0x10), (float)ddx); RF(d + 0x14) = Sh(RF(d + 0x14), (float)ddz);
   RF(d + 0x20) = Sh(RF(d + 0x20), (float)ddx); RF(d + 0x28) = Sh(RF(d + 0x28), (float)ddz);
   R9GridDesc(s, e, d);   // the grid half: the source's paint header record (no-op without it)
+  u = g_now(); g_sbc.cells += u - t; t = u;
   g_r9DescBuild(s.td, x, z, res);
+  u = g_now(); g_sbc.meshes += u - t; t = u;
   // cell: 0xC86170, then the 0xC815E0 loop body from the descriptor
   g_r9Ctor(c);
   const DWORD w = RD(d + 8), h = RD(d + 0xC), fl = RD(s.owner + 0x14);
@@ -322,27 +341,41 @@ static int R9One(const R9State& s, R9Cell& e, int x, int z, int sx, int sz, DWOR
   RD(c + 0x40) = (DWORD)x; RD(c + 0x44) = (DWORD)z; RD(c + 0x48) = w + (DWORD)x; RD(c + 0x4C) = h + (DWORD)z;
   *(BYTE*)(DWORD_PTR)(c + 0x50) = (BYTE)(RD(fl + 0x1B4) == 0); *(BYTE*)(DWORD_PTR)(c + 0x51) = *(BYTE*)(DWORD_PTR)(c + 0x52) = *(BYTE*)(DWORD_PTR)(c + 0x53) = 1;
   *(BYTE*)(DWORD_PTR)(c + 0x57) = 0; *(BYTE*)(DWORD_PTR)(c + 0x54) = (BYTE)(RD(fl + 0x1B4) == 0); RD(c + 0x5C) = 0;
+  u = g_now(); g_sbc.cells += u - t; t = u;
   // R-7: the key sites read the new place's source key while the cell holds (x, z)
   R7Ent* r7 = R7Find(c); if (!r7 && R7Add(c, sx, sz)) r7 = R7Find(c);
   if (r7) { r7->sx = sx; r7->sz = sz; r7->nx = x; r7->nz = z; }
+  u = g_now(); g_sbc.keys += u - t; t = u;
   // 0xC85270 live body for this cell: stream step, then the shape clone into the physics world
   g_r9Stream(s.owner, c);
+  u = g_now(); g_sbc.meshes += u - t; t = u;
   DWORD* sp = (DWORD*)(DWORD_PTR)(c + 0x70);
   g_r9Clone(s.td, (int)RD(c + 0xC), (int)RD(c + 0x10), sp);
   if (*sp) g_r9ShapeAdd(*sp);
+  u = g_now(); g_sbc.kd += u - t; t = u;
   R9ModelSwap(oldModel, RD(c + 0x6C));
   if (!*sp) return 0;   // the lists keep pointing at the freed shape: the caller fails the step (undo remaps again)
   R9Remap(e.held, *sp); e.held = *sp;
   return 1;
 }
+// Cells [from, n) until the budget ends (at least one cell; budget < 0: all), the grid half first when from is 0.
+// Returns the next cell, -1 when the grid half refused (nothing built). The in-gate step and StripBackground share it.
+static int R9BuildSome(int from, double budgetMs, int* noShape) {
+  if (!from && R9GridLive()) {
+    const double t = g_now(); const char* w = R9GridPrep(g_r9); g_sbc.cells += g_now() - t;
+    if (w) { Log("R-9 REFUSED %s: grid half not moved, no cell built (step FAIL, rollback)", w); return -1; }
+  }
+  const double t0 = g_now(); int i = from;
+  while (i < g_r9.n) {
+    R9Cell& e = g_r9.c[i]; *noShape += !R9One(g_r9, e, e.x, e.z, e.sx, e.sz, e.res); g_r9.built = ++i;
+    if (budgetMs >= 0 && g_now() - t0 >= budgetMs) break;
+  }
+  return i;
+}
 // All entered cells; resources were held at the gate. 1 done.
 static int R9Build() {
   int noShape = 0;
-  if (R9GridLive()) {
-    const char* w = R9GridPrep(g_r9);
-    if (w) { Log("R-9 REFUSED %s: grid half not moved, no cell built (step FAIL, rollback)", w); return 0; }
-  }
-  for (int i = 0; i < g_r9.n; i++) { R9Cell& e = g_r9.c[i]; noShape += !R9One(g_r9, e, e.x, e.z, e.sx, e.sz, e.res); g_r9.built = i + 1; }
+  if (R9BuildSome(0, -1.0, &noShape) < 0) return 0;
   g_r9Built++;
   Log("R-9: entered strip built, %d cells (EA's teardown 0xC85F10 and load-time build 0xC86170 / 0xC83D00 / 0xC2A040 / 0xC2A840), without a shape %d", g_r9.n, noShape);
   return noShape ? 0 : 1;

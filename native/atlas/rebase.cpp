@@ -1142,6 +1142,7 @@ static int VerifyPar(int holderMask, int* slots) {
 }
 
 #include "rebase-strip-step.inl"
+static int StripBgDetach(); static int StripBgReattach(); static void StripBgQuit();   // rebase-strip-bg.inl ([Rebase] StripBackground)
 
 // ---- rollback: every snapshot value written back, then EA's follow-ups (a FAIL, a fault, a lock timeout, the ceiling) ----
 
@@ -1152,7 +1153,7 @@ static int RollbackBody() {
   // R-9 first: the cells that wrapped in, rebuilt EA's way at their place after R-8's add (main thread), with pass P and
   // the snapshot re-pointed at their new shapes; then the snapshot, R-8 and the rest as for any run
   WrReenterUndo();   // window restore: held roads and ponds that came back in the strip step are held again
-  const int r9Back = g_r9.built ? R9Undo() : 1;
+  const int r9Back = g_r9.built ? R9Undo() : StripBgReattach();   // StripBackground: only detached at the gate
   // scene models go back through EA's writer below (it skips a matrix equal to the one stored)
   for (int i = 0; i < g_nSnap; i++) if (g_snap[i].holder != H_MODEL && RD(g_snap[i].addr) != g_snap[i].old) { RD(g_snap[i].addr) = g_snap[i].old; wrote++; }
   for (int i = 0; i < r.n[PS_T]; i++) if (r.items[PS_T][i].holder == H_CELL) R7Moved(r.items[PS_T][i].p);   // R-7: the side table follows
@@ -2163,7 +2164,7 @@ static int (*g_post)() = Post;
 static void RunSliceGuarded(double budget, const char* where) {
   if (g_r.stripStep) {   // R-9: one step, main thread only (MainOnlyPending keeps it off the sim thread)
     double t = g_now();
-    __try { g_r.stripOk = R9Step(); }
+    __try { g_r.stripOk = g_r.stripStep == 2 ? StripBgDetach() : R9Step(); }   // 2: StripBackground (built after the commit)
     __except (Fault(where, GetExceptionInformation())) { InterlockedExchange(&g_r.fault, 1); }
     double ms = g_now() - t; g_r.slices++;
     if (ms > g_sliceWorst) { g_sliceWorst = ms; g_sliceWorstPass = -1; }
@@ -2384,6 +2385,7 @@ static int DrainImpl(int op) {
     if (g_r7On) { R7Counters("world quit"); R7Reset("world quit"); }
     TtCounters("world quit");
     R9Counters("world quit");
+    StripBgQuit();
     R9DbDrop("world quit");
     TtReset("world quit");
     UhFrameClear("world quit"); UhCounters("world quit");
@@ -2424,6 +2426,7 @@ static void FreeRun() {
 
 static int R9SplitShapes(RunState& r, const Win& win, float dx, float dz);   // G-621, below
 #include "rebase-split.inl"
+#include "rebase-strip-bg.inl"   // [Rebase] StripBackground: the R-9 strip after the commit, on the frame-begin hook
 #include "rebase-wr.inl"
 #include "rebase-wr-check.inl"
 #include "rebase-sea.inl"
@@ -2454,6 +2457,7 @@ static Cost g_cost;
 // 1 pass, 0 fail, < 0 refused (nothing written), -99 fault (world may be damaged)
 // oneWay: 0 identity or round trip, 1 slide, 2 slide dry run (stops after the precheck)
 static int Session(int dx, int dz, int oneWay) {
+  if (AtlasRebaseStripWait("next slide") < 0) { Log("RESULT REFUSED strip-pending: the last run's background strip did not finish in %.0f ms (main thread not running frames)", kCeilingMs); return -6; }
   if (SplitWaitIdle() < 0) { Log("RESULT REFUSED split-r-pending: the last run's R-set did not finish in %.0f ms (main thread not running frames)", kCeilingMs); return -6; }
   GkFree();   // §8.8.32: erase records live for one run
   RunState& r = g_r; memset(&r, 0, sizeof r); r.lastAtomic = -1; g_mis = 0; g_nSnap = 0; r.oneWay = oneWay;
@@ -2686,11 +2690,14 @@ static int Session(int dx, int dz, int oneWay) {
   if (g_fcReset) Log("FindClosest: %ld marks, %ld cached search areas marked stale (FindClosestReset=1)", g_fcCalls, g_fcBlocks);
   Log("G-519: %ld closed-list rebuilds with footprint-hash clears, %ld skipped (W 0x%08X)", g_redoCalls, g_redoSkips, r.rt.W);
   const char* mode = oneWay ? "slide" : r.nDirs == 2 ? "roundtrip" : "identity";
-  // R-9: the entered strip, one main-thread step after Verify; any failure is a FAIL with the rollback below
+  // R-9: the entered strip, one main-thread step after Verify; any failure is a FAIL with the rollback below.
+  // StripBackground: the step only detaches the wrapped cells' shapes; the build is armed after the commit (armBg)
+  bool armBg = false;
   if (ran && !mis && drops == drops0 && !r.workerWoke && oneWay && g_r9.n > 0) {
     if (r.nPFull) r.n[PS_P] = r.nPFull;   // G-621: the leaving shapes back in the list for R9Remap / R9Check
-    r.stripStep = 1; r.done = 0; r.stripOk = 0;
+    r.stripStep = g_stripBg ? 2 : 1; r.done = 0; r.stripOk = 0;
     const int ds = Drive();
+    armBg = r.stripStep == 2 && ds == 0 && !r.fault && !r.abortWhy && r.stripOk;
     r.stripStep = 0;
     if (ds != 0 || r.fault || r.abortWhy || !r.stripOk) {
       if (!r.abortWhy && !r.fault) r.abortWhy = ds == 2 ? "r9-strip-ceiling" : "r9-strip-build";
@@ -2714,6 +2721,7 @@ static int Session(int dx, int dz, int oneWay) {
       SeamCommit(); GkFree(); g_shift[0] += dx; g_shift[1] += dz; g_epoch++; g_fp = FpOf(R, w * h); g_fpSet = 1;
       RouteMarkChanged(rw);   // R is rotated: EA's next save must carry it
       Log("window: shift (%d, %d), epoch %ld, seam stash %d records (taken %ld, restored %ld, dropped %ld)", g_shift[0], g_shift[1], g_epoch, g_nSeam, g_seamTaken, g_seamRestored, g_seamDropped);
+      if (armBg) StripBgArm(dx, dz);
     }
     if (g_split && g_holdFb && g_damaged) { Log("RESULT FAIL %s step (%d, %d): S-set slid, R-set %s (damaged; do not save)", mode, dx, dz, fb < 0 ? "stalled" : "damaged"); return -99; }
     Log("RESULT PASS %s step (%d, %d) slots %d%s", mode, dx, dz, slots, !g_split ? "" : g_holdFb ? " (S-set; R-set done on the main thread)" : " (S-set; R-set handed to the main thread)");
@@ -2803,7 +2811,7 @@ static int RunImpl(int dx, int dz, int oneWay) {
     g_split = split0; g_holdMain = hold0;
     T1(aPauseClear, kClock, 8);
     if (!g_rq) FreeRun();   // split: g_r belongs to the main thread's R-set until its end (SplitEnd frees it)
-    R9Free();
+    if (!g_sbRun) R9Free();   // StripBackground: g_r9 belongs to the background build until its last slice
     InterlockedExchange(&g_busy, 0);
   }
   if (g_r7On) R7Counters("run end");
@@ -3025,6 +3033,8 @@ static float __cdecl IcWindow(int i) {
   if (i == 12) return (float)g_noBlack;
   if (i == 14) return (float)g_parkTile;
   if (i == 13) return g_split && !g_holdMain ? 1.0f : 0.0f;   // the normal path: the black layer is the HoldMain path's only   // [Rebase] LotCells (docs/058 option C): the script half tests lot footprints
+  if (i == 16) return (float)g_stripBg;      // [Rebase] StripBackground read-back
+  if (i == 17) return (float)g_sbTileN;      // strip cells not terrain-ready right now (0 = none)
   if (!wm || !rw || i < 0 || i > 3) return 0.0f;
   int w = (int)RD(rw + 0x54), h = (int)RD(rw + 0x58);
   float ox = RF(wm + 0xB4), oz = RF(wm + 0xB8);
@@ -3037,10 +3047,13 @@ static int __cdecl IcDamaged() { return (int)g_damaged; }
 static int __cdecl IcWindowSave(int op, const void* key, u64 ticks, const void* wit) { char k[32], w[48]; Str(key, k, sizeof k); Str(wit, w, sizeof w); int r = 9; __try { r = WindowSaveImpl(op, k, ticks, w); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; } return r; }
 // R-9 reference half of the live comparison: read-only hashes of the loaded world's cells (rebase-strip-move.inl)
 static int __cdecl IcStripHash(int x0, int z0, int x1, int z1, int ox, int oz) {
+  if (AtlasRebaseStripWait("striphash") < 0) { Log("R-9 striphash: strip still pending"); return -8; }
   int r = -9; __try { r = R9HashRef(R7OwnerLive(RD(kWorldMgrPP)), x0, z0, x1, z1, ox, oz); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; }
   Log("R-9 striphash [%d, %d) x [%d, %d) minus (%d, %d): %d", x0, x1, z0, z1, ox, oz, r);
   return r;
 }
+// the cloud seam for the script half (lane C's fog and crossing gate): 1 = (x, z) is on a strip tile not terrain-ready
+static int __cdecl IcStripPending(float x, float z) { return AtlasStripTilePending(x, z) ? 1 : 0; }
 static int __cdecl IcWindowCheck(const void* key, u64 ticks, const void* wit) { char k[32], w[48]; Str(key, k, sizeof k); Str(wit, w, sizeof w); int r = 9; __try { r = WindowCheckImpl(k, ticks, w); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; } return r; }
 // window restore, test only (WindowRestore=1 and StripProve=1): the next window save writes this shift (rebase-wr.inl)
 // §8.8.37: op 0 clear the parked ids, 1 add id (count, -1 full), 2 the count the loaded save's sidecar named, 3 that
@@ -3078,6 +3091,7 @@ static DWORD WINAPI Boot(LPVOID) {
   g_cellKeys = (int)GetPrivateProfileIntW(L"Rebase", L"CellKeys", 0, ini) == 1;
   g_terrainSlide = (int)GetPrivateProfileIntW(L"Rebase", L"TerrainSlide", 0, ini) == 1;
   g_stripBuild = (int)GetPrivateProfileIntW(L"Rebase", L"StripBuild", 0, ini) == 1;
+  g_stripBg = (int)GetPrivateProfileIntW(L"Rebase", L"StripBackground", 0, ini) == 1;
   g_lotCells = (int)GetPrivateProfileIntW(L"Rebase", L"LotCells", 0, ini) == 1;
   g_rdRegistry = (int)GetPrivateProfileIntW(L"Rebase", L"RdRegistry", 0, ini); if (g_rdRegistry < 0 || g_rdRegistry > 2) g_rdRegistry = 0;
   g_blackSkipMs = (int)GetPrivateProfileIntW(L"Rebase", L"BlackLayerSkipMs", 0, ini); if (g_blackSkipMs < 0 || g_blackSkipMs > 1000) g_blackSkipMs = 0;
@@ -3142,6 +3156,8 @@ static DWORD WINAPI Boot(LPVOID) {
     Log("LotCells=%d (docs/058: script R-9 pre-page by the lot footprint; the one-way test always tests it)", g_lotCells);
     Log("R-8: TerrainSlide=%d (terrain tables move on whole-cell steps; one-way slides stay refused: entered strip)", g_terrainSlide);
     R9Start();
+    g_fogMark = AtlasFogMarkTile;   // the cloud seam: the strip's 2048 m fog tiles (lane C, rings.cpp)
+    if (g_stripBg && !g_stripBuild) { Log("R-9 background off: StripBackground=1 needs StripBuild=1"); g_stripBg = 0; }
     R7Install();
     UhBoot(ini, Readable);
     WrBoot(ini);
@@ -3154,13 +3170,18 @@ static DWORD WINAPI Boot(LPVOID) {
     { "Atlas.RebaseNative::Window", (const void*)IcWindow }, { "Atlas.RebaseNative::WindowSave", (const void*)IcWindowSave },
     { "Atlas.RebaseNative::WindowCheck", (const void*)IcWindowCheck }, { "Atlas.RebaseNative::StripHash", (const void*)IcStripHash },
     { "Atlas.RebaseNative::WindowPlant", (const void*)IcWindowPlant },
-    { "Atlas.RebaseNative::Parked", (const void*)IcParked } };
+    { "Atlas.RebaseNative::Parked", (const void*)IcParked },
+    { "Atlas.RebaseNative::StripPending", (const void*)IcStripPending } };
   const int nIc = (int)(sizeof kIcs / sizeof kIcs[0]);
   if (!AtlasIcallsAdd(kIcGroupRebase, "rebase", kIcs, nIc)) { Log("SKIP internal calls not registered"); return 0; }
   g_enabled = 1;
   // split: the frame-begin hook; without it the S-set alone would leave the render copy behind, so SplitRender stays off
   // (a safety net for an unknown build: the exact bytes are checked)
-  if (g_split && !SplitHookInstall()) { g_split = 0; Log("ERROR SplitRender: frame-begin site 0x%08lX not as expected: SplitRender off", kFrameSite); }
+  // StripBackground uses the same hook (its slices); without it the strip is built in the gate as before
+  const int frameHook = g_split || g_stripBg ? SplitHookInstall() : 0;
+  if (g_stripBg && !frameHook) { g_stripBg = 0; Log("ERROR StripBackground: frame-begin site 0x%08lX not as expected: StripBackground off (strip built in the gate)", kFrameSite); }
+  Log("StripBackground=%d (docs/022 §8.8.38: R-9 strip built after the commit in SliceMs=%d slices on the frame-begin hook; its tiles not terrain-ready until the last slice)", g_stripBg, g_sliceMs);
+  if (g_split && !frameHook) { g_split = 0; Log("ERROR SplitRender: frame-begin site 0x%08lX not as expected: SplitRender off", kFrameSite); }
   else if (g_split) Log("SplitRender: frame-begin hook at 0x%08lX, R-set budget %d ms per frame", kFrameSite, g_splitBudgetMs);
   Log("shape: %d/%d, entries behind a ts3native detour:%s", ok, kShapeN + 1, g_detoured[0] ? g_detoured : " none");
   Log("on (Enable=1, SliceMs=%d, FallbackMs=%d, Verbose=%d), version %d, shape %d/%d, %d internal calls registered", g_sliceMs, g_fallbackMs, g_verbose,
