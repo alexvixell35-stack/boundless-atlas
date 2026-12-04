@@ -188,7 +188,7 @@ namespace Atlas
         {
             if (sPkgSaid) return;
             sPkgSaid = true;
-            AtlasNative.Say("atlas:script pkg=" + BuildId.Pkg + " (script half " + PagedLots.kScriptBuild + ")");
+            AtlasNative.Say("atlas:script pkg=" + BuildId.Pkg + " (script half " + PagedLots.kScriptBuild + "), commit " + BuildId.Commit);
         }
 
         internal static bool sLoadRan;  // our load-finished handler ran in this world
