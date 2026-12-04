@@ -92,8 +92,9 @@ slide work goes in now; 8192 later is mainly a world upgrade plus minor fixes an
 
 - **Dates:** slide code complete Mon 12-07; gate Tue 12-08 to Wed 12-09; release Thu 12-10 (Rodney's go; no release before).
 - **Set:** `AtlasSlide4096` (docs/067), split 2 x 2 from the locally built WN2 4096 world (`tools/world-build.ts`), with
-  seam roads, per-region routing and the R-9 strip package. Built locally by each contributor; no world file is committed
-  or shipped.
+  seam roads, per-region routing and the R-9 strip package. Two land crossings: the road gate at (3169, 2048) and walk
+  corridors on the x = 2048 south seam at (2048, 614) and (2048, 1434) (30 m fill, this set only). Built locally by each
+  contributor; no world file is committed or shipped.
 - **Gate:** s3 queue `atlas-4096-sliding-release-1204` (s3 branch `feature/atlas-4096-sliding-release-1204`), correctness
   only: load + config probe; identity rebase; one-way slides in all four directions with a walk across region edges;
   save -> reload of a slid save -> window restore; P1 page-out -> slide -> page-in (page shift); travel and lot seams;
@@ -103,24 +104,24 @@ needs the Rd walk time in its `cost:` line. Switches:
   `[Rebase] SplitRender=1, HoldMain=0, HoldFallback=1, Offload=4` plus the slide switches. Every job needs its RESULT PASS,
   `cost:` and `cost classes:` lines. Pinned to the latest asi / mod set; repinned as the items below land. RUN FIRST: the
   set build (CAW road + routing jobs, docs/067).
-- **Open slide items** (owner = branch; "unowned" needs a lane before Mon 12-07):
+- **Open slide items** (owner = branch or lane):
 
 | Item | Refusal / gap | Owner |
 |---|---|---|
 | Parking: non-household Sims and outside-lot objects of the dropped column (docs/022 §8.8.27) | `dropped-column-occupied` (-9) | `feature/slide-known-cases-1204` (built in progress, unmerged) |
 | Grid keys in the dropped column: erase EA's shoreline / blocked-node entries | `grid-keys-in-dropped-column` (-13) | `feature/slide-known-cases-1204` (in progress) |
-| Routing rebuild: EA's whole-graph rebuild before the gate; the entered column has routing count 0 after Rt until it runs | `routing-rebuild-pending` (-12) | unowned (handoff item 4; next for the known-cases lane [inferred]) |
-| Unmapped holders: list `kUnmapped` holders and map each | `one-way-unmapped` (-10) | unowned (handoff item 5) |
-| R-7 cells: read the cell owner in the gate (`EnumCells`) | `r7-no-owner` | unowned (handoff item 6) |
+| Routing rebuild: EA's whole-graph rebuild before the gate; the entered column has routing count 0 after Rt until it runs | `routing-rebuild-pending` (-12) | `feature/slide-real-fixes-1204` (or its successor) |
+| Unmapped holders: list `kUnmapped` holders and map each, including the pond lookup holder (+0x8C..+0x9C / +0xB8) seen live | `one-way-unmapped` (-10); with `StripProve=0` (release config, kept) one-way slides wait for this fix | `feature/slide-real-fixes-1204` (or its successor) |
+| R-7 cells: read the cell owner in the gate (`EnumCells`) | `r7-no-owner` | `feature/slide-real-fixes-1204` (or its successor) |
 | Script-half Rd fields, inside the window | Rd pass | done: PR #19 (main ef140f3) |
-| **Blocker:** Rd shift-class values outside the window. The Rd pass moves managed position fields only for objects inside the live window. Values held outside it (lots and parking spots in unloaded regions, far-store data) are not moved by a slide. Design needed: shift on page-in / load from the recorded slide epoch (as PR #18 does for P1 pages), or a world-absolute vs window-relative convention | wrong positions after a one-way slide | Rd follow-up lane, branch `feature/rd-epoch-shift-1204` (not started; needs its agent today) |
+| **Blocker:** Rd shift-class values outside the window. The Rd pass moves managed position fields only for objects inside the live window; values held outside it (lots and parking spots in unloaded regions, far-store data) are not moved by a slide. Design (changed 12-04): tile-local storage: content at rest holds coordinates relative to its tile and gets the tile origin applied at load; clouds replace the black screen; a crossing into a tile is allowed only after the tile is ready | wrong positions after a one-way slide | the lazy / fog lane (active) |
 | Rd walk time: worst case ~60 s behind the black screen, never measured in game | - | the gate: every slide job requires the Rd walk time in the `cost:` line |
 | No long black screen (docs/022 §8.8.29): Rd registry walk `[Rebase] RdRegistry` (0 off, 1 registry, 2 registry + full compared) and `BlackLayerSkipMs` + `Rd cost:` line built; tile-local storage model written (only live-outside item: script positions of I-022-108); Rodney 12-04: no black layer on the normal path, clouds on every not-ready tile, crossing gate at tile edges (household > 10 s = top priority), prefetch, R-9 strip build under a cloud: designed, not built | black layer, I-022-108 | `feature/lazy-slide-fog-1204` (part built; handoff docs/handoffs/lazy-slide-fog-1204.md) |
 | HoldFallback: HoldMain as SplitRender's automatic fallback | split R failure | `feature/rebase-holdfallback-1204` (built in progress, unmerged) |
-| Effects (UH-6) and fog / scene maps (UH-5) classification, camera proxy +0x650 | S, unproven | unowned (static RE) |
-| Model-hash writer `0x863580` (only caller `0x865480`) | S, unproven | unowned (static RE) |
+| Effects (UH-6) and fog / scene maps (UH-5) classification, camera proxy +0x650 | S, unproven | `feature/slide-real-fixes-1204` (or its successor) |
+| Model-hash writer `0x863580` (only caller `0x865480`) | S, unproven | `feature/slide-real-fixes-1204` (or its successor) |
 | Page shift live check (I-022-107) | - | the gate, job P1 page shift |
-| Set: only one land crossing between regions (road gate at 3169, 2048 on z = 2048); x = 2048 south seam closed (walk corridor needs 30 m fill, limit 20); two water seams; no lot within 90 m of a seam (docs/067) | walk across 3 of 4 region seams untestable | decision for Rodney: allow a 30 m fill corridor on the closed seam, or accept |
+| Set: two land crossings between regions: road gate at 3169, 2048 on z = 2048, and walk corridors on the x = 2048 south seam at (2048, 614) and (2048, 1434) (fill 29.6 m; 30 m limit for this set only, Rodney 2026-12-04); two water seams; no lot within 90 m of a seam (docs/067) | walk across the 2 water seams untestable; the corridors' fill is unproven in game | walk job crosses (2048, 614) after a +x slide; set rebuild runs after tonight's chain |
 | Set build: CAW roads job (822 steps, never run, ~2.5-5 h untimed) + per-region routing; junction exactly on the seam unproven in CAW | RUN FIRST | the set lane (this branch); runs from a checkout with `caw-copy/` |
 
 ## Next tasks

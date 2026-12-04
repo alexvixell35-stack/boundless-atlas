@@ -18,9 +18,10 @@ limits. Tags: **[verified]** = shown on our own files or by a tool run named her
   exist in a CAW-built Atlas world.
 - **No lot touches a seam** [verified]: 0 of 459 lots lie within 64 m of any seam; the nearest is 90 m away. The
   stitch's 96 m seam band dropped or kept lots clear of the seams. "Lots at seams" jobs use the nearest lots (§4).
-- **One land crossing only** [verified, plan]: of the four seams, one gets a road connector and its gate
-  (z = 2048, x 2048..4096, gate at 3169.22, 2048.00); two are water seams; x = 2048, z 0..2048 is closed (no road
-  pair, walk corridors refused for a 30 m fill).
+- **Two land crossings** [verified, plan]: of the four seams, one gets a road connector and its gate
+  (z = 2048, x 2048..4096, gate at 3169.22, 2048.00); x = 2048, z 0..2048 gets two walk corridors across the seam at
+  (2048, 614) and (2048, 1434) (no road pair; each fills 29.6 m, allowed for this set only: Rodney 2026-12-04,
+  `--walk-fill-max 30`, default 20 m); two are water seams.
 - **Release risk:** routing in an entered column is count 0 after the Rt rotation until EA's whole-graph rebuild runs
   (PLAN.md, `routing-rebuild-pending`, unowned). Household Sims are never dropped.
 - No world file, carry, job output or strip package is committed or shipped: they hold EA and community content and
@@ -34,7 +35,7 @@ checkout's `probe-out/caw/` and `slide-set` reads them there). Set `S3M_ROOT` to
 | # | Step | What runs | CAW | Time |
 |---|---|---|---|---|
 | 0 | stitch carry | `node tools/world-build.ts stitch` (once; skip when `game-copy/world-build/carry` exists) | no | minutes |
-| 1 | plan | `seam-roads.ts plan <carry> --sea <from report.txt> --template stitched-4096-wn2 --id slide-4096-roads --gates`: carved heightmap, report, CAW job | no | 10 s [verified] |
+| 1 | plan | `seam-roads.ts plan <carry> --sea <from report.txt> --template stitched-4096-wn2 --id slide-4096-roads --gates --walk-fill-max 30`: carved heightmap, report, CAW job | no | 10 s [verified] |
 | 2 | roads job | `node tools/caw/caw-run.ts <work>/slide-4096-roads.json --var carry=<carry>` (printed by slide-set) | **yes** | WN2 build 1.5-2 h plus 822 road and junction steps: about 2.5-5 h [inferred; no timed road job yet, job timeout 360 min] |
 | 3 | pack | our injected lot copies moved aside (459 lots expected), `world-pack.ts pack` to `<work>/AtlasSlide4096_4096.world` | no | minutes |
 | 4 | split | `world-stitch.ts split <world> --set AtlasSlide4096 --root <root> [--staging]` | no | 6 s [verified on WN2] |
@@ -49,9 +50,14 @@ refused with the paths to move aside by hand. Only a routing run newer than the 
 copies are never installed over the new set. Whole-world routing in step 2 is not kept: the split writes routing R
 empty in every region [verified on WN2], so step 5 rebuilds it per region (2048 m, 4,096 chunks, exact, docs/047).
 
-**RUN FIRST (CAW, quiet machine, no game):**
-`node tools/caw/caw-run.ts <atlas>/game-copy/slide-build/slide-4096-roads.json --var carry=<atlas>/game-copy/world-build/carry`.
-The job and its heightmap are written (2026-12-04): `slide-4096-roads.json` (validates with `--dry-run`),
+**RUN FIRST, unattended (Rodney 2026-12-04: after the night's s3 chain, never beside a game run):** from the checkout
+with `caw-copy/`, `S3M_ROOT=<s3 checkout> node tools/world-build.ts slide-set --run-caw --staging --root <s3>/game-copy/worlds/p0/sets/AtlasSlide4096`.
+`--run-caw` runs steps 2 to 8 in one go, CAW jobs included, straight into the stage folder the s3 gate's `atlasSet.prebuilt`
+reads. Before the build it waits until every s3 chain live at its start has ended and s3 `track.ts status` shows no job,
+game or queue, then holds s3's `probe-out/queue/chain-run.lock` (the lock `chain.ts` takes before each queue) until it
+exits, so no chain starts a game queue meanwhile; before each CAW start it checks again (a game started by hand). A CAW
+job that fails, or runs and is still asked for, stops it. A `queue.ts` started by hand ignores the lock [inferred risk].
+The job and its heightmap are written (2026-12-04, again with the walk corridors): `slide-4096-roads.json` (validates with `--dry-run`),
 `stitched-4096-roads.png`, `seam-roads-report.txt`.
 
 ### 1.1 Gates (seam-roads `--gates`)
@@ -73,19 +79,19 @@ given point is [inferred]: step 4's split log and the manifest's gate count are 
 | Window restore | Save after a slide, reload: the window must come back where it was (sidecar state only) |
 | Lots at seams | §4 candidates, both sides of each seam, plus the lot nearest the (2048, 2048) corner |
 | Roads joining at a gate | The connector on z = 2048, x 2048..4096: drive and walk from region (1,0) into (1,1) through the gate junction |
-| Walk across region edges | Only the gate road and its sidewalks are a land crossing; the other seams are water or closed (§3) |
+| Walk across region edges | The gate road and its sidewalks, and the two walk corridors on x = 2048, z 0..2048 at z 614 and 1434 (§3); the other seams are water |
 
 ## 3. Seams (plan on the WN2 carry, 2026-12-04) [verified, tool run]
 
 | Seam | Regions | Plan result | Gates |
 |---|---|---|---|
-| x = 2048, z 0..2048 | (0,0) / (1,0) | closed: no road pair, two walk corridors refused (fill 30 m, limit 20) | 0 |
+| x = 2048, z 0..2048 | (0,0) / (1,0) | no road pair; two walk corridors at 614 m (302 m, grade 30%, fill 29.6 m) and 1434 m (342 m, grade 30%, cut 1.9 m, fill 29.6 m), fill limit 30 m for this set | 0 (walk only) |
 | x = 2048, z 2048..4096 | (0,1) / (1,1) | water seam (land 10% / 51%) | 0 |
 | z = 2048, x 0..2048 | (0,0) / (0,1) | water seam (land 72% / 4%) | 0 |
 | z = 2048, x 2048..4096 | (1,0) / (1,1) | road connector at 3170 m: 1,223 m, grade 10%, cut 27.7 m, fill 9.4 m | 1, at 3169.22, 2048.00 |
 
 Network: 340 road and 147 sidewalk chains, 0 bridge chains over water left out, 0 chains past an edge, 0 chains across a
-seam line; CAW steps: 334 junctions, 488 roads; terrain changed 0.22%, none under a lot.
+seam line; CAW steps: 334 junctions, 488 roads; terrain changed 0.37%, none under a lot (0.22% before the walk corridors).
 
 ## 4. Lots near the seams (WN2, lot box from corner, rotation and size) [verified]
 
@@ -117,7 +123,9 @@ Lots that really touch a seam need a CAW lot placed on purpose (a later package,
 1. **Entered-column routing is count 0** after the Rt rotation until EA's whole-graph rebuild runs (PLAN.md row
    `routing-rebuild-pending`, unowned): Sims cannot route in an entered column until then. Release risk.
 2. **Household Sims are never dropped** by a slide; unknown scope counts as household (AGENTS.md).
-3. Only one land crossing (§3): walking across (0,0) / (1,0) and the two water seams is not testable on this set.
+3. Two land crossings (§3): the gate road on (1,0) / (1,1) and the walk corridors on (0,0) / (1,0); walking across the two
+   water seams is not testable on this set. The corridors' 29.6 m fills (45-degree banks) are [inferred] walkable until
+   the walk job crosses one.
 4. The road re-lay (822 CAW steps) has never run; a refused piece fails the job [inferred risk]. The junction-on-seam
    placement is [inferred] until step 4 shows the gate.
 5. The interim set staged 2026-12-04 under `<atlas>/game-copy/slide-stage` is split from roadless WN2 (0 gates,

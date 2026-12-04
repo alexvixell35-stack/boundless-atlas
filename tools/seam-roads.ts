@@ -3,6 +3,8 @@
 // (world-stitch.ts stitch --out), writes a carved heightmap, a plan report and a CAW job; CAW lays the junctions and
 // roads (host ops `junction` and `road`) and rebuilds routing.
 //   node tools/seam-roads.ts plan <carry> --sea <m> --out <dir> [--template <job.json>] [--id <job id>] [--max-height 300] [--gates]
+//   [--walk-fill-max <m>]
+// --walk-fill-max: rule C2's fill limit for S4 walk corridors on this run (default 20 m); road connectors keep 20 m.
 // --gates (world sets, docs/067): every road connector crosses its seam once and is cut there into two roads that meet at a
 // junction exactly on the seam line, so world-stitch split pairs that junction as a gate; a corridor crossing twice is refused.
 // The carry folder's grid.json (world-stitch.ts carry) gives the grid: every inner seam of a cols x rows grid of slots
@@ -28,7 +30,7 @@ export const RULES = [
   'S3 spacing: the second connector crosses the seam at least max(400 m, a quarter of the seam) from the first and uses other road ends',
   'S4 walk seam: no road connector fits (no ends on a side, or every pair refused): if the seam is already walkable in 2 places 400 m apart, nothing is made; otherwise up to 2 walk corridors',
   'C1 grade: roads at most 10% (cars on EA road pieces), walk corridors at most 30%; the profile is grade-limited from both ends',
-  'C2 cut and fill: a corridor cuts through a mountain (45-degree banks) up to 45 m deep and fills up to 20 m; a deeper one is refused and the next pair is tried (no tunnels, no bridges)',
+  'C2 cut and fill: a corridor cuts through a mountain (45-degree banks) up to 45 m deep and fills up to 20 m (walk corridors: --walk-fill-max on the run, default 20 m); a deeper one is refused and the next pair is tried (no tunnels, no bridges)',
   'C3 water: a road never runs under sea + 1.5 m; it may fill water up to 2 m deep (a short causeway), deeper water is impassable',
   'C4 lots: never through a lot or within 15 m of one; terrain under a lot (and 3 m around it) is never changed',
   'C5 roads: never across another road, except within 40 m of the corridor ends',
@@ -250,7 +252,7 @@ export function gateRoads(p: V2[], cut: { k: number; p: V2 }): [V2[], V2[]] {
   return [[...p.slice(0, cut.k).filter((q, i) => i === 0 || far(q)), cut.p], [...p.slice(cut.k).filter((q, i, a) => i === a.length - 1 || far(q)).reverse(), cut.p]];
 }
 
-export function plan(g: Grid, roads: Roads, lots: Lot[], sea: number, grid: GridInfo = grid2(g.n), gates = false) {
+export function plan(g: Grid, roads: Roads, lots: Lot[], sea: number, grid: GridInfo = grid2(g.n), gates = false, walkFillMax = WALK.maxFill) {
   const report: string[] = [...RULES.map(r => '  ' + r)], ops: Record<string, unknown>[] = [];
   const rc = chains(roads, 0), sc = chains(roads, 1), all = [...rc, ...sc];
   const m = masks(g.n, lots, all.map(c => c.pts));
@@ -317,7 +319,7 @@ export function plan(g: Grid, roads: Roads, lots: Lot[], sea: number, grid: Grid
     if (spread) { report.push(`seam ${s.name}: S4 already walkable at ${ok.length} of ${Math.floor((s.to - s.from - 80) / 16)} checks (${ok[0]}..${ok[ok.length - 1]} m), nothing made${refused.length ? `; road pairs refused: ${refused.slice(0, 4).join('; ')}` : ''}`); continue; }
     let walks = 0;
     for (const u of [s.from + (s.to - s.from) * 0.3, s.from + (s.to - s.from) * 0.7]) {
-      const c = corridor(g, m, pt(s, u, -near1(150)), pt(s, u, near1(150)), { ...WALK, sea });
+      const c = corridor(g, m, pt(s, u, -near1(150)), pt(s, u, near1(150)), { ...WALK, maxFill: walkFillMax, sea });
       if (typeof c === 'string') { report.push(`seam ${s.name}: S4 walk corridor at ${u.toFixed(0)} m refused: ${c}`); continue; }
       carve(g, m.keep, c, WALK.half); walks++;
       report.push(`seam ${s.name}: S4 walk corridor at ${u.toFixed(0)} m: ${c.len.toFixed(0)} m, grade max ${(100 * c.maxGrade).toFixed(0)}%, cut max ${c.maxCut.toFixed(1)} m, fill max ${c.maxFill.toFixed(1)} m`);
@@ -367,14 +369,15 @@ function readLots(csv: string): Lot[] {
 
 function main() {
   const { values: o, positionals: [cmd, carryDir] } = parseArgs({ allowPositionals: true, options: {
-    'self-check': { type: 'boolean' }, sea: { type: 'string' }, out: { type: 'string' }, template: { type: 'string' }, id: { type: 'string' }, 'max-height': { type: 'string', default: '300' }, gates: { type: 'boolean' } } });
+    'self-check': { type: 'boolean' }, sea: { type: 'string' }, out: { type: 'string' }, template: { type: 'string' }, id: { type: 'string' }, 'max-height': { type: 'string', default: '300' }, gates: { type: 'boolean' }, 'walk-fill-max': { type: 'string', default: String(WALK.maxFill) } } });
   if (o['self-check']) return selfCheck();
-  if (cmd !== 'plan' || !carryDir || !o.sea || !o.out) throw new Error('usage: plan <carry> --sea <m> --out <dir> [--template <job.json>] [--id <job id>] [--gates] | --self-check');
+  if (cmd !== 'plan' || !carryDir || !o.sea || !o.out) throw new Error('usage: plan <carry> --sea <m> --out <dir> [--template <job.json>] [--id <job id>] [--gates] [--walk-fill-max <m>] | --self-check');
+  const walkFill = +o['walk-fill-max']!; if (!(walkFill > 0 && walkFill <= 45)) throw new Error(`--walk-fill-max ${o['walk-fill-max']}: 0 < m <= 45 expected`);
   const gf = join(carryDir, 'grid.json'), gj = existsSync(gf) ? JSON.parse(readFileSync(gf, 'utf8')) as GridInfo & { sideM: number } : undefined;
   const sea = +o.sea, maxH = +o['max-height']!, png = readPng16(readFileSync(join(carryDir, `stitched-${gj?.sideM ?? 4096}.png`)));
   if (png.w !== png.h) throw new Error('square heightmap expected');
   const g = gridFrom(png.px, png.w, maxH), roads = parseRoads(readFileSync(join(carryDir, 'res', '9063660E.bin'))), lots = readLots(readFileSync(join(carryDir, 'lots.csv'), 'utf8'));
-  const before = Float32Array.from(g.h), r = plan(g, roads, lots, sea, gj ?? grid2(g.n), !!o.gates);
+  const before = Float32Array.from(g.h), r = plan(g, roads, lots, sea, gj ?? grid2(g.n), !!o.gates, walkFill);
   let moved = 0, under = 0; const keep = masks(g.n, lots, []).keep;
   for (let i = 0; i < g.h.length; i++) if (g.h[i] !== before[i]) { moved++; if (keep[i]) under++; }
   assert.equal(under, 0, 'terrain under a lot changed');
@@ -433,6 +436,12 @@ function selfCheck() {
   // a cut beyond the limit is refused
   const steep = corridor({ n, h: Float32Array.from(h, (v, i) => v + ((i % n) > 480 && (i % n) < 545 ? 200 : 0)), maxH: 600 }, masks(n, [], []), [380, 200], [640, 200], { ...ROAD, sea: 2 });
   assert.ok(typeof steep === 'string', 'a 200 m wall was not refused');
+  // --walk-fill-max: a walk corridor over a narrow 38 m deep trench along x = 512 fills about 25 m: the default 20 m refuses it, 30 m takes it
+  const trench: Grid = { n, h: new Float32Array(n * n).map((_, i) => 60 - 38 * Math.exp(-((((i % n) - 512) / 6) ** 2))), maxH: 300 };
+  const wf20 = corridor(trench, masks(n, [], []), [362, 500], [662, 500], { ...WALK, sea: 2 });
+  const wf30 = corridor(trench, masks(n, [], []), [362, 500], [662, 500], { ...WALK, maxFill: 30, sea: 2 });
+  assert.ok(typeof wf20 === 'string' && /^fill/.test(wf20), `default walk fill limit did not refuse: ${typeof wf20 === 'string' ? wf20 : wf20.maxFill}`);
+  assert.ok(typeof wf30 !== 'string' && wf30.maxFill > 20 && wf30.maxFill <= 30, String(typeof wf30 === 'string' ? wf30 : wf30.maxFill));
   // --gates: two dead-end roads either side of the x = 512 seam on flat land; the connector is cut into two roads meeting at
   // a junction exactly on the seam, no road leg crosses it
   const flat: Grid = { n, h: new Float32Array(n * n).fill(20), maxH: 300 }, P1 = (a: V2, b: V2) => P(a, b, []);
@@ -453,7 +462,7 @@ function selfCheck() {
   assert.deepEqual(seamCuts([[500, 600], [524, 600]], L).map(c => c.p), [[512, 600]]);
   const [ga, gb] = gateRoads([[400, 600], [511, 600], [524, 600], [600, 600]], { k: 2, p: [512, 600] });
   assert.deepEqual(ga, [[400, 600], [512, 600]]); assert.deepEqual(gb, [[600, 600], [524, 600], [512, 600]]);
-  console.log(`seam-roads self-check: PASS (chains, PNG, corridor ${cc.len.toFixed(0)} m over the saddle at z ${crest[1].toFixed(0)}, grade ${(100 * cc.maxGrade).toFixed(1)}%, cut ${cc.maxCut.toFixed(1)} m, ${ch} samples carved, lot kept; wall refused: ${steep}; gate at ${ea})`);
+  console.log(`seam-roads self-check: PASS (chains, PNG, corridor ${cc.len.toFixed(0)} m over the saddle at z ${crest[1].toFixed(0)}, grade ${(100 * cc.maxGrade).toFixed(1)}%, cut ${cc.maxCut.toFixed(1)} m, ${ch} samples carved, lot kept; wall refused: ${steep}; walk fill ${(wf30 as Corr).maxFill.toFixed(1)} m: 20 m refuses, 30 m takes it; gate at ${ea})`);
 }
 
 if (import.meta.main) { try { main(); } catch (e) { console.error(String((e as Error).message ?? e)); process.exitCode = 1; } }
