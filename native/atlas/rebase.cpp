@@ -3120,7 +3120,7 @@ static void SelfCheckHoldFallback() {
   if (!g_qpf.QuadPart) QueryPerformanceFrequency(&g_qpf);
   g_now = QpcNow; g_frame = FakeFrame; g_post = FakePost; g_sliceMs = 1; g_fallbackMs = 50; g_firstSliceMs = 400;
   g_modelWrite = FakeModelWrite; g_isMain = FakeIsMain; g_splitBudgetMs = 1;
-  const int vok0 = g_viewOk; DWORD (*vf0)() = g_viewF; g_viewOk = 1; g_viewF = []() -> DWORD { return 0; };   // no camera: chunked R-set (§8.8.29 case 2)
+  const int vok0 = g_viewOk, dp0 = g_drawP; DWORD (*vf0)() = g_viewF, (*df0)() = g_drawF; g_viewOk = 1; g_drawP = 1; g_viewF = g_drawF = []() -> DWORD { return 0; };   // no camera: chunked R-set (§8.8.29 case 2)
   if (!g_ev) g_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
   g_fakeMainEv = CreateEventW(NULL, FALSE, FALSE, NULL); g_fakeStartedEv = CreateEventW(NULL, TRUE, FALSE, NULL); g_fakeMainQuit = 0; g_fakeMainOn = 0;
   HANDLE th = CreateThread(NULL, 0, FakeMain, NULL, 0, NULL);
@@ -3199,7 +3199,7 @@ static void SelfCheckHoldFallback() {
   InterlockedExchange(&g_job, 0); InterlockedExchange(&g_hold, 0);
   free(gate); free(ser); _aligned_free(som); _aligned_free(models); ResetRun();
   g_now = now0; g_frame = fr0; g_post = po0; g_sliceMs = sm0; g_fallbackMs = fb0; g_firstSliceMs = fs0;
-  g_modelWrite = mw; g_isMain = im; g_rSomPP = sp; g_rCamPP = cp; g_splitBudgetMs = bud; g_holdFb = hf; g_forceFb = 0; g_viewOk = vok0; g_viewF = vf0;
+  g_modelWrite = mw; g_isMain = im; g_rSomPP = sp; g_rCamPP = cp; g_splitBudgetMs = bud; g_holdFb = hf; g_forceFb = 0; g_viewOk = vok0; g_viewF = vf0; g_drawP = dp0; g_drawF = df0;
 }
 
 // ---- internal calls (cdecl) ----
@@ -3415,6 +3415,11 @@ static DWORD WINAPI Boot(LPVOID) {
       g_stripBg, g_sliceMs, g_stripPre, g_spMax, g_spFrameMs);
   if (g_split && !frameHook) { g_split = 0; Log("ERROR SplitRender: frame-begin site 0x%08lX not as expected: SplitRender off", kFrameSite); }
   else if (g_split) Log("SplitRender: frame-begin hook at 0x%08lX, R-set budget %d ms per frame", kFrameSite, g_splitBudgetMs);
+  if (g_split) {   // §8.8.29 case 2: exact catch-up before every Renderer_BeginFrame, detector at the main cull's frustum
+    int cull = 0; const int n = SplitDrawHookInstall(&cull);
+    Log("SplitRender view: pre-draw sites %d/4, cull detector %s, exact catch-up %s%s", n, cull ? "on" : "off", g_drawP ? "on" : "off",
+        g_drawP ? "" : " (the rest of the R-set is written at the first frame-begin instead)");
+  }
   Log("shape: %d/%d, entries behind a ts3native detour:%s", ok, kShapeN + 1, g_detoured[0] ? g_detoured : " none");
   Log("on (Enable=1, SliceMs=%d, FallbackMs=%d, Verbose=%d), version %d, shape %d/%d, %d internal calls registered", g_sliceMs, g_fallbackMs, g_verbose,
       RB_VERSION, ok, kShapeN + 1, nIc);

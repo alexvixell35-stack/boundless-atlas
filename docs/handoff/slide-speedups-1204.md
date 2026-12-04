@@ -54,7 +54,10 @@ or replace it with the all-ON queue below once the steps land.
    born since the S commit: models N, effects E, fog records F` on one-way split slides with NoBlackLayer=0.
    **No stale model at draw** (same branch, "No stale model at draw", V-022-160 / I-022-147): fast camera turn after a
    slide; queue check: every `split R view: frame F drawn with 0 in-view models unmoved` and `at draw: in-view unmoved 0`
-   on the `Rd view` line. Still open [inferred, I-022-148]: a model built by EA's frame update from an already shifted
+   on the `Rd view` line. **Exact since branch `bugfix/slide-fast-turn-1204`** (docs/022 "Fast turn: exact view",
+   V-022-162, closes I-022-147): the catch-up runs right before every Renderer_BeginFrame call with the frustum EA's cull
+   builds (0x68D9E0 from [[0x11D1860]+0x24]), and the detector reads the main cull's own frustum at 0x6F1B1B; startup line
+   `SplitRender view: pre-draw sites 4/4, cull detector on, exact catch-up on`; any turn size. Still open [inferred, I-022-148]: a model built by EA's frame update from an already shifted
    object during sim passes O / Rt / M is shifted twice (needs a per-model owner check).
 4. **done** (branch `feature/progressive-fog-gate-1204`, docs/022 §8.8.29 item 5 "Built": `[Rings] FogStages`, self-check `tools/selftest/fog`). **Progressive fog per tile:** general fog -> terrain ready (ground clears, per-lot clouds) -> lot ready (imposter
    under haze before). Reuse `Rings.CloudsUpdate` (mods/atlas/src/Rings.cs ~373, EdgeClouds) and Dalexlol's PR #5
