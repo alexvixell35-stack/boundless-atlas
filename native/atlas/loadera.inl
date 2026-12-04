@@ -1,7 +1,8 @@
 // Loader A: our own page-in path for region lots, build A of docs/023 §9 (§9.7, park mechanism §9.8.2).
 // Included by pagedlots.cpp (it uses that file's page checks, package calls and log); not a translation unit.
 //
-// Switch: [PagedLots] LoaderA=0 (default off), BudgetMs=3. Needs Probe=1 (the internal calls are registered with the
+// Switch: [PagedLots] LoaderA=0 (default off), BudgetMs=3, CloudedBudgetMs=0 and DecodeAhead=0 (docs/022 §8.8.29
+// step 7, both default off; see g_cloudedMs below). Needs Probe=1 (the internal calls are registered with the
 // probe's) and Steam 1.67 (the probe's gate). Off: `loadA` takes EA's path, which is the probe's `in`.
 //
 // Dispatch (§9.4): the script half sends only the paged lot here (main-world lots keep EA's load; a lot without a
@@ -38,7 +39,12 @@
 // script half refuses a loadA when the active household is unknown. [Experimental] HouseholdToo has no effect.
 
 static int g_loaderA, g_budgetMs = 3, g_laVerbose;
-static const int kLaVersion = 4;              // read back by the start line
+// docs/022 §8.8.29 step 7 (both default 0 = off): CloudedBudgetMs = the init budget while the lot is clouded and no Sim
+// is on it (the script half asks each tick, LoadABudget); DecodeAhead = W1 and the script stream unpack run on a worker
+// before loadA, when prefetch asks (P1DecodeAhead), and loadA takes the result after checking the files did not change.
+static int g_cloudedMs, g_decodeAhead;
+static DcSlot g_da;
+static const int kLaVersion = 5;              // read back by the start line
 extern const int g_verLoadA = kLaVersion;     // atlas.cpp start line
 
 // Logging (docs/023 §9.10 "Log lines"): one line per stage change, decision, refusal, fallback or fault, as
@@ -76,6 +82,8 @@ static struct {
   BYTE dirty, eaDirty; int dirtyFixes; bool hurry, releasedLast;
   bool saving;                               // a save is in the LoadSaveManager prefix: no new park, no call
   DWORD foreignIdLo, foreignIdHi;            // the first node left to EA (logged)
+  DcPage da; bool ahead;                     // the page decoded ahead (DecodeAhead=1), taken at begin; script bytes used by SrLoad
+  int budget, cloudedTicks, visibleTicks, steps; bool cloudedNow; // init budget this tick (LoadABudget), release ticks per budget kind, steps
 } la;
 static u64 la_lotId() { return la.h.lotId; }
 
@@ -268,6 +276,7 @@ static void Finish(int path) {
   if (la.worker && WaitForSingleObject(la.worker, 5000) == WAIT_TIMEOUT) LaLog("worker-busy", "W1 worker still running; its handle stays open and the next loadA is refused until it ends");
   if (path == 2) lac.pathA++; else if (path == 1) lac.pathEA++;
   WorkerGone();
+  DcFree(&la.da); la.ahead = false;
   free(la.nodes); free(la.byAddr); la.nodes = NULL; la.byAddr = NULL; la.count = la.next = 0;
 }
 
@@ -277,6 +286,23 @@ static int EaPath(const char* why) {
   int r = In(la.guid, la.world, 0);
   Finish(1);
   return r;
+}
+
+// DecodeAhead=1: the page P1DecodeAhead decoded on its worker, when it is still the last page and its files did not
+// change since the worker read them (size, write time, header bytes). Then W1 is done: no W1 worker for this loadA.
+static const char* LastHdr(wchar_t* hdr);
+static bool TakeAhead() {
+  la.ahead = false;
+  if (!g_decodeAhead || g_bornReq) return false;  // born: the world file is the page (BornPage), never decoded ahead
+  wchar_t hdr[MAX_PATH];
+  const char* why = LastHdr(hdr);
+  if (!why) why = DcTake(&g_da, hdr, &la.da);
+  if (why) { if (why != kDcNone) LaLog("ahead-stale", "%s; W1 decodes inline", why); return false; }
+  la.h = la.da.h; wcscpy(la.page, la.da.page); la.w1Ms = la.da.ms; la.w1Why = NULL;
+  g_lastList = la.da.list; g_lastScript = la.da.scriptSize;  // as W1's LastPage leaves them for In's time line
+  la.ahead = true; InterlockedExchange(&la.w1Done, 1);
+  LaLog("w1-ahead", "page decoded ahead on the worker in %.2f ms, script stream %s", la.da.ms, la.da.script ? "unpacked" : "not unpacked (decoded inline if asked)");
+  return true;
 }
 
 // 1 = loader A in flight (call LoadAStep each tick); anything else is the final code (EA's path ran, or refused).
@@ -298,7 +324,9 @@ static int LoadABegin(u64 guid, const char* world, int tickBaseUs, int maxPerTic
   la.eaDirty = 0; la.maxPerTick = cap > 0 && cap < kMaxPerTick ? cap : kMaxPerTick;
   la.perTick = la.maxPerTick < 4 ? la.maxPerTick : 4; la.count = la.next = 0; la.baseTick = tickBaseUs / 1000.0; la.lot = 0;
   la.begun = la.lastStep = Now();
+  la.budget = g_budgetMs; la.cloudedNow = false; la.cloudedTicks = la.visibleTicks = la.steps = 0;
   la.state = 1;
+  if (TakeAhead()) return 1;                  // DecodeAhead=1: W1 ran on the worker before this loadA
   la.worker = CreateThread(NULL, 0, W1, NULL, 0, NULL);
   if (!la.worker) return EaPath("worker thread not started");
   LaLog("dispatch-a", "loader A, W1 on a worker, budget %d ms, base tick %.2f ms, at most %d per tick%s", g_budgetMs, la.baseTick, la.maxPerTick, la.every > 1 ? " (harness pace: one batch every few ticks)" : "");
@@ -309,7 +337,7 @@ static int LoadABegin(u64 guid, const char* world, int tickBaseUs, int maxPerTic
 static int LoadAStep() {
   if (!la.state) return -1;
   double now = Now(), tick = now - la.lastStep;
-  la.lastStep = now;
+  la.lastStep = now; la.steps++;
   if (la.state == 1) {
     if (!la.w1Done) return 1;
     la.waitMs = now - la.begun;
@@ -341,7 +369,7 @@ static int LoadAStep() {
   if (la.releasedLast) {                     // the batch of the last step ran its PostLoad in the tick just ended
     double ex = tick - la.baseTick; if (ex < 0) ex = 0;
     la.excessMs += ex; if (ex > la.maxExcessMs) la.maxExcessMs = ex;
-    la.perTick = NextPerTick(la.perTick, ex, g_budgetMs);
+    la.perTick = NextPerTick(la.perTick, ex, la.budget);
   }
   la.releasedLast = false;
   if (la.perTick > la.maxPerTick) la.perTick = la.maxPerTick;
@@ -349,6 +377,7 @@ static int LoadAStep() {
     if (la.next < la.count && (la.every <= 1 || la.stepNo++ % la.every == 0)) {
       int r = Release(la.host, la.perTick);
       la.releasedLast = r > 0; la.ticks++;
+      if (la.cloudedNow) la.cloudedTicks++; else la.visibleTicks++;
       if (g_laVerbose) LaLog("trace-batch", "tick %.2f ms, released %d, next %d of %d, per tick %d", tick, r, la.next, la.count, la.perTick);
     }
     if (la.next >= la.count) { la.state = 4; LaLog("released", "all %d parked nodes back to EA in %d ticks, waiting for their inits", la.count, la.ticks); }
@@ -376,6 +405,11 @@ static int LoadAStep() {
   // the summary of the operation; timer names as the P1 probe's "p1 time in" (w1, wait, call, park, scene)
   LaLog("summary", "w1 %.2f (worker) wait %.2f call %.2f park %.2f ms (%d nodes%s), release %d ticks, last batch %d, init excess %.2f ms (largest tick %.2f, budget %d), scene %.2f ms, lost %d, other %d, imposter byte put back %d times, total %.2f ms, lines suppressed %d",
       la.w1Ms, la.waitMs, la.callMs, la.parkMs, la.count, la.unparked ? ", not parked" : "", la.ticks, la.perTick, la.excessMs, la.maxExcessMs, g_budgetMs, la.sceneMs, la.lost, la.foreign, la.dirtyFixes, total, g_laSuppressed);
+  // step 7 cost line (docs/022 §8.8.29): decode = W1 (ahead: on the prefetch worker before loadA; inline: on loadA's own
+  // worker, waited for), create = sim-thread ms (call, park, init excess over the base tick, scene add)
+  Log("P1 cost: lot 0x%016I64X decode %.2f ms (%s), create %.2f ms (sim), budget %d ms (%s), ticks %d", la.h.lotId, la.w1Ms, la.ahead ? "worker" : "inline",
+      la.callMs + la.parkMs + la.excessMs + la.sceneMs, la.cloudedTicks ? g_cloudedMs : g_budgetMs,
+      la.cloudedTicks && la.visibleTicks ? "mixed" : la.cloudedTicks ? "clouded" : "visible", la.steps);
   Finish(2);
   return pending ? -31 : 0;
 }
@@ -413,6 +447,9 @@ static void LoaderAInit(const wchar_t* ini) {
   g_budgetMs = (int)GetPrivateProfileIntW(L"PagedLots", L"BudgetMs", 3, ini);
   if (g_budgetMs < 1) g_budgetMs = 1; if (g_budgetMs > 50) g_budgetMs = 50;
   g_laVerbose = (int)GetPrivateProfileIntW(L"PagedLots", L"Verbose", 0, ini) ? 1 : 0;
+  g_cloudedMs = (int)GetPrivateProfileIntW(L"PagedLots", L"CloudedBudgetMs", 0, ini);
+  if (g_cloudedMs < 0) g_cloudedMs = 0; if (g_cloudedMs > 50) g_cloudedMs = 50;
+  g_decodeAhead = (int)GetPrivateProfileIntW(L"PagedLots", L"DecodeAhead", 0, ini) == 1;
   static const struct { DWORD a; const char* hex; } kShape[] = {
     { 0x00D80C26, "8B 43 20 85 C0" },                    // ScriptTick: state = node+0x20
     { 0x00D80C60, "C7 47 18 01 00 00 00" },              // state 0 -> 1
@@ -430,7 +467,7 @@ static void LoaderAInit(const wchar_t* ini) {
   g_laShape = ok == n;
   int self = LaSelfCheck();
   if (!self) { g_laShape = false; Log("atlas:loadA SKIP self-check failed (first: %s)", g_firstFail); }
-  Log("atlas:loadA start version %d LoaderA=%d BudgetMs=%d Verbose=%d shape %d/%d self-check %s: %s", kLaVersion, g_loaderA, g_budgetMs, g_laVerbose, ok, n, self ? "PASS" : "FAIL",
+  Log("atlas:loadA start version %d LoaderA=%d BudgetMs=%d CloudedBudgetMs=%d DecodeAhead=%d Verbose=%d shape %d/%d self-check %s: %s", kLaVersion, g_loaderA, g_budgetMs, g_cloudedMs, g_decodeAhead, g_laVerbose, ok, n, self ? "PASS" : "FAIL",
       !g_loaderA ? "off, loadA takes EA's path" : g_laShape ? "on" : "SKIP, loadA takes EA's path");
   if (bad) Log("atlas:loadA shape-mismatch at 0x%08X (first of %d)", bad, n - ok);
 }
@@ -495,6 +532,7 @@ static int LaSelfCheck() {
   free(la.nodes); free(la.byAddr); la.nodes = NULL; la.byAddr = NULL; la.count = la.next = la.released = la.lost = 0;
   free(mem);
   Chk(NextPerTick(4, 10, 3) == 2 && NextPerTick(1, 10, 3) == 1 && NextPerTick(4, 0.5, 3) == 8 && NextPerTick(4, 1.2, 3) == 5 && NextPerTick(4, 2, 3) == 4 && NextPerTick(kMaxPerTick, 0, 3) == kMaxPerTick, "loadA: batch size control");
+  Chk(DcBudget(7, 3, 1, 0) == 7 && DcBudget(7, 3, 0, 0) == 3 && DcBudget(7, 3, 1, 1) == 3 && DcBudget(7, 3, -1, 0) == 3 && DcBudget(7, 3, 1, -1) == 3 && DcBudget(0, 3, 1, 0) == 3, "loadA: clouded budget only for a clouded lot with no Sim (unknown = visible / occupied, 0 = off)");
   Chk(HasId(kPage, 5, 6) && !HasId(kPage, 5, 9) && !HasId(kPage, 0, 2), "loadA: id lookup");
   Chk(Bytes((DWORD)(DWORD_PTR)"\x8B\x43\x20", "8B 43 20") && !Bytes((DWORD)(DWORD_PTR)"\x8B\x43\x21", "8B 43 20"), "loadA: byte shape compare");
   int checks = g_checks - c0, fails = g_fails - f0;
@@ -559,6 +597,32 @@ static int LoadASaveDrain(int phase) {
 static int __cdecl IcLoadASaveDrain(int phase) {
   int r = -99;
   __try { r = LoadASaveDrain(phase); } __except (Fault("LoadA", GetExceptionInformation())) { r = -99; }
+  return r;
+}
+
+// Step 7a, the script half each tick before LoadAStep: clouded 1 / 0 visible / -1 unknown, Sims on the lot (-1 unknown).
+// Returns the budget in ms the next release batch follows. CloudedBudgetMs=0: always BudgetMs.
+static int __cdecl IcLoadABudget(int clouded, int simsOnLot) {
+  int b = DcBudget(g_cloudedMs, g_budgetMs, clouded, simsOnLot);
+  bool c = g_cloudedMs > 0 && clouded == 1 && simsOnLot == 0;
+  if (la.state && c != la.cloudedNow) LaLog("budget", "%d ms (%s: clouded %d, Sims on the lot %d)", b, c ? "clouded" : "visible", clouded, simsOnLot);
+  la.cloudedNow = c; la.budget = b;
+  return b;
+}
+// Step 7b, for prefetch (lane C) and the probe command "ahead": decode the last page on a worker now, for loadA of lotId
+// later. 1 started, 2 already decoded, 0 a worker is running, -1 DecodeAhead=0 or loader A off, -2 no last page, -3 no thread.
+static int P1DecodeAhead(u64 lotId) {
+  if (!g_decodeAhead || !g_loaderA || !g_laShape) return -1;
+  wchar_t hdr[MAX_PATH];
+  const char* why = LastHdr(hdr);
+  if (why) { LaLog("ahead-refused", "lot 0x%016I64X: %s", lotId, why); return -2; }
+  int r = DcStart(&g_da, lotId, hdr, g_stamp);
+  if (r == 1 && g_laVerbose) LaLog("trace-ahead", "decode ahead started for lot 0x%016I64X", lotId);
+  return r < 0 ? -3 : r;
+}
+static int __cdecl IcP1DecodeAhead(DWORD lo, DWORD hi) {
+  int r = -99;
+  __try { r = P1DecodeAhead(lo | (u64)hi << 32); } __except (Fault("LoadA", GetExceptionInformation())) { r = -99; }
   return r;
 }
 

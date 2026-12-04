@@ -31,7 +31,7 @@
 #include "atlas_mem.h"
 #include "atlas_icall.h"
 
-#define P1_VERSION 2 // 2: loader A commands (loadera.inl)
+#define P1_VERSION 3 // 2: loader A commands (loadera.inl); 3: LoadABudget, P1DecodeAhead (docs/022 §8.8.29 step 7)
 extern const int g_verP1 = P1_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -52,6 +52,7 @@ static void Log(const char* fmt, ...) { va_list a; va_start(a, fmt); AtlasLogV(f
 
 // ---- page format: pagecore.h (shared with the 64-bit store plugin, native/atlas-oop; docs/025 §3.3) ----
 #include "pagecore.h"
+#include "decodecore.h" // decode ahead (loadera.inl, streamreader.inl), docs/022 §8.8.29 step 7b
 #include "worldlots.h" // the lots of EA's world tree (one walk for every file)
 #include "tilelocal.h"  // docs/022 §8.8.29: the page sidecar as tile id + tile origin (TileLocal=1)
 // region store client (oop.cpp, docs/025): all answer "no change" while [PagedLots] Oop=0
@@ -522,15 +523,23 @@ static DWORD __fastcall EndThunk(P self, P, DWORD a, DWORD b) { double t = Now()
 static DWORD g_lastList, g_lastScript; // sizes of the two streams of the page LastPage checked
 
 // the last page: header path from p1-last.txt, header and package checked. NULL = good.
-static const char* LastPage(PageHeader* h, wchar_t* page) {
-  wchar_t last[MAX_PATH], hdr[MAX_PATH];
+// the header path of the last page (p1-last.txt), checked to be below the page root. NULL = good.
+static const char* LastHdr(wchar_t* hdr) {
+  wchar_t last[MAX_PATH];
   if (!Root() || _snwprintf(last, MAX_PATH, L"%sp1-last.txt", g_root) < 0) return "no page root";
   DWORD n = 0; BYTE* p = ReadAll(last, &n);
-  if (!p || n < 4 || n > sizeof hdr || (n & 1) || ((wchar_t*)p)[n / 2 - 1]) { free(p); return "no last page"; }
+  if (!p || n < 4 || n > MAX_PATH * sizeof(wchar_t) || (n & 1) || ((wchar_t*)p)[n / 2 - 1]) { free(p); return "no last page"; }
   memcpy(hdr, p, n); free(p);
   size_t len = wcslen(hdr);
   if (len < 5 || wcsncmp(hdr, g_root, wcslen(g_root)) || wcsstr(hdr, L"..")) return "last page is outside the page root";
-  p = ReadAll(hdr, &n);
+  return NULL;
+}
+static const char* LastPage(PageHeader* h, wchar_t* page) {
+  wchar_t hdr[MAX_PATH];
+  const char* bad = LastHdr(hdr);
+  if (bad) return bad;
+  size_t len = wcslen(hdr);
+  DWORD n = 0; BYTE* p = ReadAll(hdr, &n);
   const char* why = p ? HeaderCheck((const PageHeader*)p, n, g_stamp) : "header missing";
   if (!why) memcpy(h, p, sizeof *h);
   free(p);
@@ -912,7 +921,8 @@ static DWORD WINAPI Boot(LPVOID) {
     { "Atlas.Native::LoadABegin", (const void*)IcLoadABegin }, { "Atlas.Native::LoadAStep", (const void*)IcLoadAStep },
     { "Atlas.Native::LoadAAbort", (const void*)IcLoadAAbort }, { "Atlas.Native::LoadAPath", (const void*)IcLoadAPath },
     { "Atlas.Native::LoadAStatus", (const void*)IcLoadAStatus }, { "Atlas.Native::LoadAHurry", (const void*)IcLoadAHurry },
-    { "Atlas.Native::LoadASaveDrain", (const void*)IcLoadASaveDrain } };
+    { "Atlas.Native::LoadASaveDrain", (const void*)IcLoadASaveDrain },
+    { "Atlas.Native::LoadABudget", (const void*)IcLoadABudget }, { "Atlas.Native::P1DecodeAhead", (const void*)IcP1DecodeAhead } };
   if (!AtlasIcallsAdd(kIcGroupP1, "p1", kIcs, (int)(sizeof kIcs / sizeof kIcs[0]))) { Log("paged lots: SKIP internal calls not registered"); return 0; }
   // born paged (docs/036): its own group so the script half and the harness ask for it apart from P1; registered with
   // Probe=1 whatever BornPaged says ("born mark" writes the skip list from an off run; BornCount is -1 while off)

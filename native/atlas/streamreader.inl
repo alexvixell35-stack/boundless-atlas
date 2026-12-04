@@ -43,63 +43,24 @@ static void StreamReaderInit(const wchar_t* ini) {
   g_srInit = true;
 }
 
-// RefPack (EA QFS) as DBPF 2.0 stores a compressed resource. NULL on any inconsistency.
-static BYTE* RefPack(const BYTE* s, DWORD n, DWORD* outLen) {
-  DWORD p = 0;
-  if (n < 5 || s[1] != 0xFB) return NULL;
-  BYTE flags = s[0]; p = 2;
-  int sb = flags & 0x80 ? 4 : 3;
-  if (flags & 0x01) p += sb;
-  if (p + sb > n) return NULL;
-  DWORD size = 0; for (int i = 0; i < sb; i++) size = size << 8 | s[p++];
-  if (!size || size > 0x10000000) return NULL;
-  BYTE* o = (BYTE*)malloc(size); if (!o) return NULL;
-  DWORD w = 0;
-  for (;;) {
-    if (p >= n) break;
-    DWORD b0 = s[p++], plain, copy = 0, off = 0;
-    if (b0 < 0x80) { if (p + 1 > n) break; DWORD b1 = s[p++]; plain = b0 & 3; copy = ((b0 & 0x1C) >> 2) + 3; off = ((b0 & 0x60) << 3) + b1 + 1; }
-    else if (b0 < 0xC0) { if (p + 2 > n) break; DWORD b1 = s[p++], b2 = s[p++]; plain = b1 >> 6; copy = (b0 & 0x3F) + 4; off = ((b1 & 0x3F) << 8) + b2 + 1; }
-    else if (b0 < 0xE0) { if (p + 3 > n) break; DWORD b1 = s[p++], b2 = s[p++], b3 = s[p++]; plain = b0 & 3; copy = ((b0 & 0x0C) << 6) + b3 + 5; off = ((b0 & 0x10) << 12) + (b1 << 8) + b2 + 1; }
-    else if (b0 < 0xFC) plain = ((b0 & 0x1F) << 2) + 4;
-    else { plain = b0 & 3; if (p + plain > n || w + plain > size) break; memcpy(o + w, s + p, plain); w += plain; *outLen = w; if (w == size) return o; break; }
-    if (p + plain > n || w + plain + copy > size || off > w + plain) break;
-    memcpy(o + w, s + p, plain); w += plain; p += plain;
-    for (DWORD i = 0; i < copy; i++, w++) o[w] = o[w - off]; // byte by byte: the ranges may overlap
-  }
-  free(o); return NULL;
-}
-
+// RefPack and the script stream find live in decodecore.h (DcRefPack, DcScript): the decode-ahead worker runs the same code.
+static BYTE* RefPack(const BYTE* s, DWORD n, DWORD* outLen) { return DcRefPack(s, n, outLen); }
 // The script stream (0x06B981ED, instance 1) of a package in memory, into g_srBytes. 0 or a kSr* code.
 static int SrFind(const BYTE* f, DWORD n) {
   free(g_srBytes); g_srBytes = NULL; g_srLen = 0;
-  int r = kSrMissing;
-  if (n >= 96 && !memcmp(f, "DBPF", 4) && *(const DWORD*)(f + 4) == 2) {
-    DWORD count = *(const DWORD*)(f + 36), isize = *(const DWORD*)(f + 44), ioff = *(const DWORD*)(f + 64);
-    if (ioff >= 96 && (u64)ioff + isize <= n && isize >= 4) {
-      const DWORD* q = (const DWORD*)(f + ioff), * end = (const DWORD*)(f + ioff + (isize & ~3u));
-      DWORD flags = *q++, k[4] = { 0, 0, 0, 0 };
-      bool bad = false;
-      for (int i = 0; i < 4 && !bad; i++) if (flags & (1u << i)) { if (q >= end) bad = true; else k[i] = *q++; }
-      for (DWORD e = 0; e < count && !bad && r == kSrMissing; e++) {
-        DWORD v[4];
-        for (int i = 0; i < 4; i++) if (flags & (1u << i)) v[i] = k[i]; else { if (q >= end) { bad = true; break; } v[i] = *q++; }
-        if (bad || q + 4 > end) { bad = true; break; }
-        DWORD off = q[0], fsz = q[1] & 0x7FFFFFFF, csz = q[2]; WORD comp = (WORD)q[3]; q += 4;
-        if (v[0] != kTypeScript || v[2] != 0 || v[3] != 1) continue;   // (type, instance 1); group not checked, as EA's open
-        if ((u64)off + fsz > n) { r = kSrFile; break; }
-        if (comp == 0) { g_srBytes = (BYTE*)malloc(fsz ? fsz : 1); if (g_srBytes) { memcpy(g_srBytes, f + off, fsz); g_srLen = fsz; r = 0; } else r = kSrCopy; }
-        else if (comp == 0xFFFF) { DWORD got = 0; g_srBytes = RefPack(f + off, fsz, &got); if (g_srBytes && got == csz) { g_srLen = got; r = 0; } else { free(g_srBytes); g_srBytes = NULL; r = kSrPack; } }
-        else r = kSrPack;
-      }
-    }
-  }
-  return r;
+  int r = DcScript(f, n, &g_srBytes, &g_srLen);
+  return r == kDcMissing ? kSrMissing : r == kDcFile ? kSrFile : r == kDcPack ? kSrPack : r == kDcCopy ? kSrCopy : 0;
 }
 
 // The script stream of the page loader A checked
 static int SrLoad() {
   if (la.state != 2) return kSrState;
+  if (la.ahead && la.da.script) {              // decoded ahead on the worker (DecodeAhead=1): still the same files?
+    const char* why = DcStillSame(&la.da);
+    if (!why) { free(g_srBytes); g_srBytes = la.da.script; g_srLen = la.da.scriptLen; la.da.script = NULL; la.da.scriptLen = 0; return 0; }
+    LaLog("ahead-stale", "script stream: %s; decoded inline", why);
+    DcFree(&la.da);
+  }
   DWORD n = 0; BYTE* f = ReadAll(la.page, &n);
   if (!f) return kSrFile;
   if (n != la.h.pkgLength || Crc32(f, n) != la.h.pkgCrc) { free(f); return kSrChanged; } // not the bytes W1 checked
