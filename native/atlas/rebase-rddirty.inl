@@ -1,4 +1,4 @@
-// [Rebase] RdDirty (docs/022 §8.8.44): the pages written since the Rd census was armed, as a GetWriteWatch union, for the
+// [Rebase] RdDirty (docs/022 §8.8.46): the pages written since the Rd census was armed, as a GetWriteWatch union, for the
 // script half's late-holder pass (Rd gap 1); [Rebase] RdLazy / RdIdle read-backs (gaps 2 and 3); Mono object and static
 // spans; s3's ts3native_simframe export.
 //
