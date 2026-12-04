@@ -87,6 +87,17 @@ namespace Atlas
         // f's class (1 ran, 0 not run, -1 unknown), 1 clear the watch, 2 watch f's class (index), 3 first watched index >= i
         // whose state is no longer "not run" (-1 none)
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int StaticInit(int op, FieldInfo f, int i);
+        // §8.8.47 (native rebase 20+, Rebase.kDirtyVersion): RdDirty, the write-watch union of pages written since arm.
+        // op 1 arm (write-watch regions >= 0), 0 disarm; < 0 unavailable
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int DirtyArm(int op);
+        // pages (address >> 12) written since arm, ascending; returns the total count (call again with a bigger array when
+        // it is larger than pages.Length); -1 not armed
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int DirtyRead(int[] pages);
+        // firstPage << 32 | lastPage of the object's storage (ObjSpan) or of the class's static storage (StaticSpan); 0 unknown
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern long ObjSpan(object o);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern long StaticSpan(Type t);
+        // RdIdle: s3's ts3native_simframe field i (0 version, 1 frames, 2 lastIterUs, 3 lastIdleUs, 4 ewmaIterUs); -1 missing
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern long SimFrame(int i);
     }
 
     // §8.8.45 the init reader's live check: nothing else touches this class, so its type initializer runs only at the check
@@ -133,9 +144,10 @@ namespace Atlas
         {
             while (mRunning)
             {
-                try { Rebase.RunQueued(); Rebase.RegistryTick(); }
+                bool lazy = false;
+                try { Rebase.RunQueued(); Rebase.RegistryTick(); lazy = Rebase.LazyRun(); }
                 catch (Exception e) { Rebase.Say("RESULT FAIL command threw " + e.GetType().Name + ": " + e.Message); }
-                Simulator.Sleep(10);
+                Simulator.Sleep(lazy ? 0u : 10u);   // §8.8.48: pending holders are looked at every tick
             }
             Simulator.DestroyObject(ObjectId);
         }
@@ -206,6 +218,7 @@ namespace Atlas
             string why = SaveBracket.RegisterGate("rebase", 20, delegate(string kind, LoadSaveFileInfo info, bool travelling)
             {
                 sSaveKey = null;   // a line pending from a save a later gate refused is never committed
+                LazyFlush(kind);   // §8.8.48: a save or trip writes every holder in the new frame (never refused for it)
                 if (RebaseNative.Damaged() == 0) return kind == "travel-start" ? 0u : WindowGate(kind, info);   // a trip writes no sidecar line
                 if (kind == "save")
                 {
@@ -221,6 +234,7 @@ namespace Atlas
         // "rebase dx dz" or "rebase slide dx dz" in metres, whole routing chunks (32 m)
         static string Execute(string text)
         {
+            LazyFlush("next rebase command");   // §8.8.48: a census or slide never starts over pending holders
             string[] w = text.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             int ex, ez, en;
             if (w.Length == 4 && w[0] == "rebase" && w[1] == "walk" && int.TryParse(w[2], out ex) && int.TryParse(w[3], out ez)) return Said(WalkCommand(ex, ez));
@@ -300,12 +314,12 @@ namespace Atlas
                         // §8.8.39: census in slices (background prep), catch-up deltas in slices while many roots are new,
                         // then the slide tick re-checks only what changed (no census retry)
                         long p0 = ClockUs();
-                        sDeltaKeep = true;
-                        try { pre = RdWalk(dx, dz, 0, "precheck", true); } finally { sDeltaKeep = false; }
+                        sDeltaKeep = true; DirtyArm(); sLazyArm = LazyWanted();
+                        try { pre = RdWalk(dx, dz, 0, "precheck", true); } finally { sDeltaKeep = false; sLazyArm = false; }
                         sPrepMs = (int)((ClockUs() - p0) / 1000);
-                        Say("Rd prep: census done in " + sPrepMs + " ms, " + SlackLine());
+                        Say("Rd prep: census done in " + sPrepMs + " ms, " + SlackLine(pre));
                         block = pre.Block();
-                        for (int ci = 0; ci < 5 && block == null; ci++) { if (pre.Delta(RdRoots(), RootScope, kSliceMs) <= kTickNewRoots) break; block = pre.Block(); }
+                        for (int ci = 0; ci < 5 && block == null; ci++) { CatchUpGate(pre); if (pre.Delta(RdRoots(), RootScope, kSliceMs) <= kTickNewRoots && (!sDirty || pre.NewHolders <= 0)) break; DirtyLog(pre, "catch-up"); block = pre.Block(); }
                     }
                     for (int tries = 1; tries <= 3 && !delta; tries++)
                     {
@@ -331,8 +345,12 @@ namespace Atlas
                         long k0 = ClockUs();
                         pre.Delta(RdRoots(), RootScope, -1);
                         sTickUs = ClockUs() - k0; sRootUs = pre.RootCheckUs;
+                        DirtyLog(pre, "tick");
                         string late = pre.Block();
                         if (late != null) return Refuse("one-way-unmapped-script: " + late + " (Rd tick)");
+                        // §8.8.48 RdLazy: NOW holders shift with the slide below, LATER ones stay pending behind the gate (old-frame
+                        // positions are read here, before the native slide)
+                        if (pre.Lazy) { long s0 = ClockUs(); pre.Split(LazyWhere(dx, dz)); sTickUs += ClockUs() - s0; }
                     }
                     {
                         // §8.8.45: a type initializer that ran since the census (on this thread: the only one that runs
@@ -352,6 +370,7 @@ namespace Atlas
                         int bad; string derived = Derived(null, out bad);   // same tick: the sim never sees the old cache
                         tIn = ClockUs();
                         if (delta) { sTickUs += tIn - a0; sRdLine = RdTickLine(pre); }
+                        if (pre.Lazy) LazyStart(pre); else sLazyNow = moved;
                         tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + derived + ", " + PageInEntered(dx, dz) + ", " + RestoreParked(dx, dz) + ", " + (RestoreParkedObjects(dx, dz) ?? "parked objects: none");
                         if (moved != pre.Recorded || pre.Errors > 0 || bad > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", errors " + pre.Errors + ", " + derived + " (native side already moved: session damaged)"); }
                         if (InitsInSlide(pre, dx, dz) > 0) r = 0;
@@ -367,14 +386,15 @@ namespace Atlas
                     if ((int)RebaseNative.Window(24) == 1)
                     {
                         long p0 = ClockUs();
-                        sDeltaKeep = true;
+                        sDeltaKeep = true; DirtyArm();
                         try { pre = RdWalk(dx, dz, 0, "precheck (round trip)", true); } finally { sDeltaKeep = false; }
                         sPrepMs = (int)((ClockUs() - p0) / 1000);
-                        Say("Rd prep: census done in " + sPrepMs + " ms, " + SlackLine());
-                        for (int ci = 0; ci < 5; ci++) if (pre.Delta(RdRoots(), RootScope, kSliceMs) <= kTickNewRoots) break;
+                        Say("Rd prep: census done in " + sPrepMs + " ms, " + SlackLine(pre));
+                        for (int ci = 0; ci < 5; ci++) { CatchUpGate(pre); if (pre.Delta(RdRoots(), RootScope, kSliceMs) <= kTickNewRoots && (!sDirty || pre.NewHolders <= 0)) break; DirtyLog(pre, "catch-up"); }
                         long k0 = ClockUs();
                         pre.Delta(RdRoots(), RootScope, -1);
                         sTickUs = ClockUs() - k0; sRootUs = pre.RootCheckUs;
+                        DirtyLog(pre, "tick");
                     }
                     Dictionary<ulong, Matrix44> before = LotTransforms();
                     r = RebaseNative.Run(dx, dz);
@@ -401,13 +421,14 @@ namespace Atlas
             }
             finally
             {
+                if (sLazy == null) DirtyDisarm();   // §8.8.48: pending holders keep the watch (re-armed at the commit)
                 try { RebaseNative.Drain(0); } catch (Exception) { }
                 if (black) try { UIManager.BlackBackground(false); } catch (Exception) { }
                 long t1 = ClockUs();
                 if (tIn >= 0) sLastInWindowMs = (int)((tIn - t0) / 1000);
                 // cost (§8.8.29): the in-window part (drain + native gate + in-window Rd), the black layer as shown
                 Say("Rd cost: in-window " + (tIn >= 0 ? ((tIn - t0) / 1000).ToString() : "-") + " ms, black layer " + (black ? ((t1 - t0) / 1000) + " ms" : useBlack ? "0 ms" : "0 ms (" + (noBlack && splitPath ? "NoBlackLayer" : "skipped") + ")")
-                    + ", registry " + (sRegLine ?? "none") + ", " + (sRdLine ?? "Rd tick ms - (RdDelta off)") + ", pending at commit 0 (LazyOutside not built)");
+                    + ", registry " + (sRegLine ?? "none") + ", " + (sRdLine ?? "Rd tick ms - (RdDelta off)") + ", " + LazyCommitLine());
                 sBlackNow = true; sRdLine = null;
             }
             // -5: the binade or physics-root precheck (nothing written; allowed for a round trip on a 2048 m world)
@@ -859,7 +880,7 @@ namespace Atlas
         // ---- Rd: the script-held positions (P3: RebaseWalk, a bounded heap walk from the live objects and the statics) ----
 
         static List<Type> sStaticTypes;
-        internal static void ForgetTypes() { ForgetRegistry(); sParked.Clear(); sParkedObj.Clear(); sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
+        internal static void ForgetTypes() { LazyDrop(); ForgetRegistry(); sParked.Clear(); sParkedObj.Clear(); sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
 
         // EA's microsecond StopWatch for the walk's slices (the game's System.dll has no Stopwatch); freed at Halt
         static StopWatch sClock;
@@ -1000,12 +1021,51 @@ namespace Atlas
         // §8.8.39 adaptive slack (Rodney 12-04): with the world on screen the census slice is the slack the rest of the
         // tick left under kTickTargetMs (measured as the time the walk spent yielded), capped at kSlackCapMs; a heavy tick
         // gives 0 (one object, then yield). Logged: slack used, cap hits, heavy ticks, time until the census is done.
-        // shortcut: kTickTargetMs is a fixed 33 ms (two 60 Hz frames) [inferred]; take s3's measured tick cost once wired
-        const int kTickTargetMs = 33, kSlackCapMs = 8;
-        static int sSlackTicks, sSlackCap, sSlackZero; static long sSlackUsedUs;
+        // kTickTargetMs is a fixed 33 ms (two 60 Hz frames) [inferred]; with [Rebase] RdIdle=1 and s3's ts3native_simframe
+        // the slack is measured instead (§8.8.47, RebaseWalk.IdleGate): the frame limiter's idle of the last iteration plus
+        // the walk's own time in it, floor 0.5 ms (a heavy tick does no census or catch-up work), cap kSlackCapMs
+        const int kTickTargetMs = 33, kSlackCapMs = 8, kIdleFloorUs = 500, kDirtyVersion = 20;
+        static int sSlackTicks, sSlackCap, sSlackZero; static long sSlackUsedUs, sIdleLogUs;
+        static RebaseWalk.IdleGate sIdle;
         static void Slack(RebaseWalk w)
         {
-            sSlackTicks = sSlackCap = sSlackZero = 0; sSlackUsedUs = 0;
+            sSlackTicks = sSlackCap = sSlackZero = 0; sSlackUsedUs = 0; sIdle = null;
+            if (IdleOn()) { IdleSlack(w); return; }
+            FixedSlack(w);
+        }
+        static bool IdleOn()
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase) || (int)RebaseNative.Window(27) != 1) return false;
+            if (RebaseNative.Version() >= kDirtyVersion && RebaseNative.SimFrame(0) >= 1) return true;
+            Say("Rd idle: ts3native_simframe missing, fixed " + kTickTargetMs + " ms target" + (RebaseNative.Version() < kDirtyVersion ? " (native rebase " + RebaseNative.Version() + " < " + kDirtyVersion + ")" : ""));
+            return false;
+        }
+        static void IdleSlack(RebaseWalk w)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase)) return;
+            RebaseWalk.IdleGate g = sIdle = new RebaseWalk.IdleGate();
+            g.Read = delegate(int i) { return RebaseNative.SimFrame(i); };
+            g.NowUs = ClockUs; g.Sleep = delegate { Simulator.Sleep(0); };
+            g.CapUs = kSlackCapMs * 1000; g.FloorUs = kIdleFloorUs;
+            sIdleLogUs = ClockUs();
+            w.BudgetMs = kSlackCapMs;   // > 0: the walk reads the clock every 64 objects; BudgetUs is the budget
+            w.Yield = delegate
+            {
+                long b = g.Next();
+                if (b < 0)
+                {
+                    Say("Rd idle: ts3native_simframe stopped answering, fixed " + kTickTargetMs + " ms target from here; " + g.Line(w.Objects));
+                    w.BudgetUs = -1; FixedSlack(w); return;
+                }
+                w.BudgetUs = b;
+                if (ClockUs() - sIdleLogUs >= 5000000) { sIdleLogUs = ClockUs(); Say("Rd idle: " + g.Line(w.Objects)); }
+            };
+            w.Yield();   // the census starts in a tick with slack too
+        }
+        // a catch-up delta starts in a tick with slack (RdIdle): the census ended mid-tick
+        static void CatchUpGate(RebaseWalk w) { if (sIdle != null && !sIdle.Lost && w.Yield != null) w.Yield(); }
+        static void FixedSlack(RebaseWalk w)
+        {
             long run0 = ClockUs();
             w.BudgetMs = kSlackCapMs;
             w.Yield = delegate
@@ -1021,9 +1081,211 @@ namespace Atlas
         static string RdTickLine(RebaseWalk pre)
         {
             long shiftUs = sTickUs - sRootUs;
-            return "Rd tick " + (sTickUs / 1000.0).ToString("0.0") + " ms (shift " + (shiftUs / 1000.0).ToString("0.0") + " ms, budget " + kTickBudgetMs + " ms" + (shiftUs > kTickBudgetMs * 1000 ? ", OVER" : "") + "; root check " + (sRootUs / 1000.0).ToString("0.0") + " ms), instances " + pre.Recorded + " recorded holders of " + pre.RootCount + " roots (new " + pre.NewRoots + ", gone " + pre.GoneRoots + ", refreshed " + pre.Refreshed + ", gone holders " + pre.GoneHolders + "), prep " + sPrepMs + " ms";
+            return "Rd tick " + (sTickUs / 1000.0).ToString("0.0") + " ms (shift " + (shiftUs / 1000.0).ToString("0.0") + " ms, budget " + kTickBudgetMs + " ms" + (shiftUs > kTickBudgetMs * 1000 ? ", OVER" : "") + "; root check " + (sRootUs / 1000.0).ToString("0.0") + " ms), instances " + pre.Recorded + " recorded holders of " + pre.RootCount + " roots (new " + pre.NewRoots + ", gone " + pre.GoneRoots + ", refreshed " + pre.Refreshed + ", gone holders " + pre.GoneHolders + "), prep " + sPrepMs + " ms"
+                + (pre.DirtyPages != null ? "; Rd dirty: " + pre.DirtyLine() : "");
         }
-        static string SlackLine() { return "slack " + (sSlackUsedUs / 1000) + " ms in " + sSlackTicks + " ticks (target " + kTickTargetMs + " ms, cap " + kSlackCapMs + " ms, cap hits " + sSlackCap + ", heavy ticks " + sSlackZero + ")"; }
+        static string SlackLine(RebaseWalk w)
+        {
+            if (sIdle != null) { string l = sIdle.Line(w.Objects); Say("Rd idle: " + l); return "idle slack: " + l; }
+            return "slack " + (sSlackUsedUs / 1000) + " ms in " + sSlackTicks + " ticks (target " + kTickTargetMs + " ms, cap " + kSlackCapMs + " ms, cap hits " + sSlackCap + ", heavy ticks " + sSlackZero + ")";
+        }
+
+        // ---- §8.8.48 [Rebase] RdLazy (Window 26, native 20+, needs RdDelta=1, RdDirty armed and the CrossGate route hooks):
+        // the slide tick shifts the NOW holders; the LATER ones stay pending in sLazy and are shifted by the gate entries
+        // (Fog route hooks, PagedLots.Committed, the save gate, the next rebase command), by a written page and in slack.
+        // Never refuses, never stalls the sim: an entry shifts first, then lets the call through.
+        const float kLazyNearM = 64f;    // a root within this of a household Sim or the camera target is NOW [inferred: interaction reach plus margin; tune by measurement]
+        const float kLazyViewM = 256f;   // in-view proxy for the order: the SplitRender cull list is native only (no managed reader), so camera-target distance
+        const float kLazyCellM = 64f;    // gate cell; an entry touches the 3 x 3 cells around each path sample
+        static bool sLazyArm;
+        static RebaseWalk sLazy;
+        static RebaseWalk.IdleGate sLazyGate;
+        static long sLazyY0, sLazyLogUs, sLazyWaitUs, sLazyT0;
+        static int sLazySame, sLazyNow, sLazyLater, sLazyAtCommit;
+        static bool LazyWanted()
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase) || RebaseNative.Version() < kDirtyVersion || (int)RebaseNative.Window(26) != 1) return false;
+            string why = null;
+            if ((int)RebaseNative.Window(24) != 1) why = "needs RdDelta=1";
+            else if (!sDirty) why = "needs RdDirty=1 armed (the dirty proof)";
+            else if (!Fog.AllHooked) why = "the crossing gate's route hooks are not all in ([Rings] CrossGate=1)";
+            if (why != null) { Say("Rd lazy: off (" + why + "): every holder shifts in the tick"); return false; }
+            return true;
+        }
+        static long CellKey(float x, float z) { return ((long)(int)Math.Floor(x / kLazyCellM) << 32) | (uint)(int)Math.Floor(z / kLazyCellM); }
+        // old-frame positions (before the native slide); the cell key is in the new frame (+ step), where the gate looks
+        static RebaseWalk.Where LazyWhere(int dx, int dz)
+        {
+            List<Vector3> hh = new List<Vector3>();
+            foreach (Sim s in Sims3.Gameplay.Queries.GetObjects<Sim>()) if (s != null) { try { if (HouseholdScope(s)) hh.Add(s.Position); } catch (Exception) { } }
+            Vector3 cam = new Vector3(); bool hasCam = false;
+            try { cam = CameraController.GetTarget(); hasCam = true; } catch (Exception) { }
+            return delegate(object root)
+            {
+                GameObject go = root as GameObject;
+                if (go == null) return null;   // not a game object: now
+                Sim sim = go as Sim;
+                if (sim != null && (HouseholdScope(sim) || LazyBusy(sim))) return null;   // household always now; a busy NPC is not idle
+                Vector3 p = go.Position;
+                RebaseWalk.Place pl = new RebaseWalk.Place();
+                pl.Dist = float.MaxValue;
+                foreach (Vector3 h in hh) { float d = (float)Math.Sqrt((p.x - h.x) * (p.x - h.x) + (p.z - h.z) * (p.z - h.z)); if (d < pl.Dist) pl.Dist = d; }
+                float cd = hasCam ? (float)Math.Sqrt((p.x - cam.x) * (p.x - cam.x) + (p.z - cam.z) * (p.z - cam.z)) : float.MaxValue;
+                pl.Now = pl.Dist <= kLazyNearM || cd <= kLazyNearM;
+                pl.Visible = cd <= kLazyViewM;
+                Lot lt = go as Lot;
+                Lot cur = lt ?? go.LotCurrent;
+                pl.Lot = cur != null && !cur.IsWorldLot ? cur.LotId : 0;
+                pl.Cell = CellKey(p.x + dx, p.z + dz);
+                return pl;
+            };
+        }
+        static bool LazyBusy(Sim s)
+        {
+            try { return s.InteractionQueue == null || s.InteractionQueue.GetCurrentInteraction() != null || (s.SimRoutingComponent != null && s.SimRoutingComponent.IsRouting); }
+            catch (Exception) { return true; }
+        }
+        // after Apply in the slide tick: the watch is re-armed (a union since the commit: a superset, a page written before
+        // it and not reset by the GC is reported too and only shifts its root early); no watch = everything shifts now
+        static void LazyStart(RebaseWalk pre)
+        {
+            sLazyNow = pre.NowCount; sLazyLater = pre.LaterCount; sLazyAtCommit = pre.Pending;
+            if (pre.Pending <= 0) return;
+            int r = -1;
+            try { RebaseNative.DirtyArm(0); r = RebaseNative.DirtyArm(1); } catch (Exception) { }
+            if (r < 0) { pre.ShiftAll(); Say("Rd lazy: the write watch did not re-arm (" + r + "): " + sLazyAtCommit + " pending holders shifted in the tick"); return; }
+            sLazy = pre; sLazyT0 = sLazyLogUs = sLazyY0 = ClockUs(); sLazyWaitUs = 0; sLazySame = 0;
+            sLazyGate = null;
+            if (IdleOn())
+            {
+                RebaseWalk.IdleGate g = sLazyGate = new RebaseWalk.IdleGate();
+                g.Read = delegate(int i) { return RebaseNative.SimFrame(i); }; g.NowUs = ClockUs; g.Sleep = delegate { };
+                g.CapUs = kSlackCapMs * 1000; g.FloorUs = kIdleFloorUs;
+            }
+            Say("Rd lazy: now " + sLazyNow + ", later " + sLazyLater + " holders pending behind the gate (" + (sLazyGate != null ? "idle slack" : "fixed " + kTickTargetMs + " ms target") + ")");
+        }
+        static string LazyCommitLine() { string l = "now " + sLazyNow + ", later " + sLazyLater + ", pending at commit " + sLazyAtCommit; sLazyNow = sLazyLater = sLazyAtCommit = 0; return l; }
+        // one tick of the rebase task: true while holders are pending (the task then sleeps one tick, not ten)
+        internal static bool LazyRun()
+        {
+            RebaseWalk w = sLazy;
+            if (w == null) return false;
+            long now = ClockUs(), slack;
+            if (sLazyGate != null && !sLazyGate.Lost) { sLazyGate.EndWork(); long b = sLazyGate.Once(sLazyY0, ref sLazySame); slack = b > 0 ? b : 0; }
+            else slack = Math.Max(0L, Math.Min(kSlackCapMs * 1000L, kTickTargetMs * 1000L - (now - sLazyY0)));   // fixed rule: the rest of the tick's time
+            if (slack < kIdleFloorUs) sLazyWaitUs += now - sLazyY0;
+            w.LazyTick(slack, kIdleFloorUs);
+            LazyAfter();
+            sLazyY0 = ClockUs();
+            return sLazy != null;
+        }
+        static void LazyAfter()
+        {
+            RebaseWalk w = sLazy;
+            if (w == null) return;
+            long now = ClockUs();
+            bool done = w.Pending <= 0;
+            if (done || now - sLazyLogUs >= 5000000) { sLazyLogUs = now; Say("Rd lazy: " + w.LazyLine() + ", wait " + (sLazyWaitUs / 1000) + " ms" + (done ? ", done in " + ((now - sLazyT0) / 1000) + " ms" : "")); }
+            if (done) { sLazy = null; sLazyGate = null; DirtyDisarm(); }
+        }
+        // gate entries: a route (Fog hooks: the mover, its driver, the 3 x 3 cells around every path sample, the end lot and
+        // the lot the Sim stands on)
+        internal static void LazyRoute(object mover, Sim sim, Route r)
+        {
+            RebaseWalk w = sLazy;
+            if (w == null) return;
+            try
+            {
+                w.TouchRoot(mover);
+                if (sim != null && !ReferenceEquals(sim, mover)) w.TouchRoot(sim);
+                if (sim != null && r != null)
+                {
+                    float[] px, pz; float step;
+                    int n = Fog.Samples(sim, r, out px, out pz, out step);
+                    long last = long.MinValue;
+                    for (int i = 0; i < n; i++)
+                    {
+                        long c = CellKey(px[i], pz[i]);
+                        if (c == last) continue;
+                        last = c;
+                        for (int ox = -1; ox <= 1; ox++) for (int oz = -1; oz <= 1; oz++) w.TouchCell(CellKey(px[i] + ox * kLazyCellM, pz[i] + oz * kLazyCellM));
+                    }
+                    Vector3 d;
+                    if (r.GetDestPoint(out d)) { Lot l = LotManager.GetLotAtPoint(d); if (l != null && !l.IsWorldLot) w.TouchLot(l.LotId); }
+                }
+                if (sim != null && sim.LotCurrent != null && !sim.LotCurrent.IsWorldLot) w.TouchLot(sim.LotCurrent.LotId);
+            }
+            catch (Exception e) { w.ShiftAll(); Say("Rd lazy: route gate threw " + e.GetType().Name + ": every pending holder shifted"); }
+            LazyAfter();
+        }
+        // PagedLots.Committed (page-out / drop of a lot): the lot's pending roots shift before its objects are written or destroyed
+        internal static void LazyLot(Lot lot)
+        {
+            RebaseWalk w = sLazy;
+            if (w == null || lot == null) return;
+            try { w.TouchLot(lot.LotId); } catch (Exception e) { w.ShiftAll(); Say("Rd lazy: lot gate threw " + e.GetType().Name + ": every pending holder shifted"); }
+            LazyAfter();
+        }
+        // a save, a trip, the next rebase command: everything pending shifts first
+        internal static void LazyFlush(string why)
+        {
+            RebaseWalk w = sLazy;
+            if (w == null) return;
+            int n = w.ShiftAll();
+            Say("Rd lazy: " + why + ": " + n + " pending holders shifted first");
+            LazyAfter();
+        }
+        // world start / quit: the heap the records point into is going away (a save before it flushed through the gate)
+        static void LazyDrop()
+        {
+            if (sLazy == null) return;
+            Say("Rd lazy: world quit with " + sLazy.Pending + " pending holders: dropped (" + sLazy.LazyLine() + ")");
+            sLazy = null; sLazyGate = null; DirtyDisarm();
+        }
+
+        // §8.8.47 [Rebase] RdDirty (needs RdDelta=1, native rebase 20+): the native write-watch union is armed at the census
+        // start and disarmed after the slide or on any exit (the slide's finally); not armed = today's Delta, logged
+        static bool sDirty;
+        static void DirtyArm()
+        {
+            sDirty = false;
+            if (!AtlasNative.Has(AtlasNative.kRebase) || (int)RebaseNative.Window(25) != 1) return;
+            string why = null; int r = 0;
+            if ((int)RebaseNative.Window(24) != 1) why = "needs RdDelta=1";
+            else if (RebaseNative.Version() < kDirtyVersion) why = "native rebase " + RebaseNative.Version() + " < " + kDirtyVersion;
+            else if ((r = RebaseNative.DirtyArm(1)) < 0) why = "DirtyArm " + r;
+            if (why != null) { Say("Rd dirty: off (" + why + "): the tick is the root check and refresh only"); return; }
+            sDirty = true;
+            Say("Rd dirty: armed, " + r + " write-watch regions");
+        }
+        static void DirtyDisarm()
+        {
+            if (!sDirty) return;
+            sDirty = false;
+            if (AtlasNative.Has(AtlasNative.kRebase)) try { RebaseNative.DirtyArm(0); } catch (Exception) { }
+        }
+        static void DirtyWalk(RebaseWalk w)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase)) return;
+            w.Span = delegate(object o) { return RebaseNative.ObjSpan(o); };
+            w.StaticSpanOf = delegate(Type t) { return RebaseNative.StaticSpan(t); };
+            w.DirtyPages = DirtyRead;
+        }
+        static int[] sPages = new int[4096];
+        static int[] DirtyRead()
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase)) return null;
+            int n = RebaseNative.DirtyRead(sPages);
+            while (n > sPages.Length) { sPages = new int[n + n / 4 + 1024]; n = RebaseNative.DirtyRead(sPages); }
+            if (n < 0) return null;
+            int[] r = new int[n]; Array.Copy(sPages, r, n);
+            return r;
+        }
+        static void DirtyLog(RebaseWalk pre, string what)
+        {
+            if (pre.DirtyPages == null) return;
+            Say((what == "tick" ? "Rd dirty: " : "Rd dirty " + what + ": ") + pre.DirtyLine());
+        }
         static List<object> RdRoots()
         {
             List<object> all = Roots();
@@ -1081,6 +1343,8 @@ namespace Atlas
             w.Record = record; w.BudgetMs = dry || !sBlackNow ? kSliceMs : kBlackSliceMs; w.MaxTotalMs = dry ? 120000 : 60000;
             w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); }; w.Prune = prune; w.KeepRoots = sDeltaKeep; w.Init = InitReader();
             if (sDeltaKeep && !sBlackNow) Slack(w);
+            if (sDeltaKeep && sDirty) DirtyWalk(w);
+            if (sLazyArm) w.Lazy = true;   // §8.8.48: household roots first, root edges recorded
             if (record) w.Parking = delegate(object r) { return WillPark(r, b, dx, dz); };   // the one-way precheck: entities parked right before the slide
             WorldFrame(w);
             w.Run(roots, RootScope, statics);

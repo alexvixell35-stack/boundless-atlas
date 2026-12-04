@@ -4865,6 +4865,214 @@ after it, delta, RoundTrip: every other holder back bit for bit, the inexact one
 Queue: s3 `atlas-slide-bounds-1204` SV job requires the `Rd tick` line and `pass Rd tick (round trip): ... mismatches 0`
 on both identity runs (round trips that the binade refuses log no tick line) [not run].
 
+### 8.8.46 Rd dirty pages: GetWriteWatch union (native) (branch `feature/rd-dirty-native-1204`, 2026-12-04; built, self-checked offline, no game run)
+
+Native half of Rd gaps 1 and 3 (handoff `docs/handoff/rd-late-holders-lazy-shift-1204.md`). `native/atlas/rebase-rddirty.inl`,
+`RB_VERSION` 20 (the script half gates the new calls on `RebaseNative.Version() >= 20`).
+
+Switches (atlas.ini `[Rebase]`, default 0, one startup line each): `RdDirty` (acts only with `RdDelta=1`, else logged
+off), `RdLazy` (gap 2), `RdIdle` (gap 3). Read-backs: `RebaseNative.Window(25)` = RdDirty (effective), `Window(26)` =
+RdLazy, `Window(27)` = RdIdle. The native side of RdLazy / RdIdle is the read-back only.
+
+Hook. TS3W reads Mono's write-watched heap sections only in `GC_gww_read_dirty 0xE4EFB0`; its GetWriteWatch at
+`0xE4F00A` is `call [0xF952D8]`, the IAT slot, flags 1 (reset), 1024-entry buffer [verified: disassembly, Steam 1.67].
+Steam 1.67 and EA 1.69 both import GetWriteWatch by name and neither imports ResetWriteWatch [verified: dumpbin]. With
+RdDirty=1 the TS3W.exe IAT slot (found by name) is replaced; the RebaseNative group stands down on EA 1.69 (link stamp),
+so the hook is Steam only, and `DirtyArm` answers -2 when the slot is missing. s3's ts3native is chained the same way
+when it imports GetWriteWatch (at install and at each arm): on s3 master it does not; the unmerged generational GC
+(`feature/gc-weakfix-1118`, `gcgen.cpp:87`) reads with flags 0 only, so it never loses dirty bits [verified: source].
+IAT, not a kernel32 detour: no code bytes change and nothing else (Apex bridge, drivers) goes through us.
+Rules: the caller's flags pass through unchanged and we never reset; while armed, every page a caller's reset read
+returns is OR-ed (`InterlockedOr`) into a 1-bit-per-4 KB bitmap (128 KB). The hook takes no lock (Boehm suspends other
+threads during a collection; a suspended lock holder would deadlock the collector); caller bases go to an append-only
+list. `armed` is read after the real call, so a reset that finishes after the arm point is always recorded.
+
+Union and superset [verified by the self-check]: a read = pages reset by a caller since arm | pages the OS has dirty
+now (non-reset GetWriteWatch). A page written before arm and not reset since is reported (superset by design: dropping
+it would need a reset of ours, which steals the GC's dirty bits); a page written and reset before arm is not.
+Regions: at arm and at each read, one VirtualQuery pass over the address space; every committed private range answers
+a non-reset GetWriteWatch (in 32 MB pieces of at most 8192 pages, so a buffer never overflows) or is not a watch
+region (fails). New heap sections are found by that pass [cost not measured in game; the rundll32 self-check pass is
+small]. Caller bases are kept as a check (a watch region is private memory, so the pass covers them).
+
+Internal calls (`Atlas.RebaseNative`, group `kIcGroupRebase`, cdecl):
+- `int DirtyArm(int op)`: 1 arm (clear bitmap, region pass; returns watch regions >= 0, logs `RdDirty arm: N
+  write-watch regions (ms), caller bases B`), 0 disarm (clears); -1 hook not installed, -2 unmapped.
+- `int DirtyRead(int[] pages)`: region pass with non-reset reads OR-ed in, the union's page numbers (address >> 12)
+  ascending into `pages` up to its length; returns the total (caller grows and calls again); -1 not armed. `null`
+  counts only.
+- `long ObjSpan(object o)`: `((long)firstPage << 32) | lastPage` of the object's bytes; 0 on failure or when its first or last page is not in write-watch memory.
+- `long StaticSpan(Type t)`: the same for the class's static data in the current domain; 0 = none / unknown / not in write-watch memory (the script half re-reads a 0 span every tick: `mStaticUnknown` / `mUnknown`). Watch check: the ranges of the last region pass (binary search), else a one-page probe (VirtualQuery + non-reset GetWriteWatch) that joins the table on a hit; rebuilt at every arm / read.
+- `long SimFrame(int i)`: field i (0..4) of s3's data export `ts3native_simframe` {u32 version, frames, lastIterUs,
+  lastIdleUs, ewmaIterUs}, by GetProcAddress on `ts3native.asi` (then `.dll`); -1 when missing (logged once; looked up
+  again on the next call until found).
+
+Mono layout (EA Mono 1.2.3.1, Steam 1.67): 4-byte object header (vtable only); vtable `+0` klass, `+0xC` static data;
+klass `+0x10` rank, `+0x54` instance_size (with header), `+0x5C` element size (arrays) or class_size (rank 0), `+0xB8`
+runtime info (u16 max domain id, vtables from `+4`); array `+4` bounds, `+8` max_length, elements `+0x10`; string `+4`
+length, UTF-16 at `+8`; domain id `domain+0x58`; `Type` object `+4` = MonoType [verified: `0xE6F5A0`, `0xE6F5D0`
+(`mono_class_data_size`: rank != 0 -> 0, else `+0x5C`), `0xEA2AD0`, `0xEA1F41..0xEA1FDD` (vtable `+0xC` = class_size
+bytes), `0xD798F0` (`Query_GetObjects`: Type `+4` -> `mono_class_from_mono_type 0xE70D50`), s3 monojit.cpp].
+Sizes: instance = instance_size; array = 0x10 + max_length x element size (+ 8 x rank when bounds are set); string =
+8 + 2 x length (the terminator is not counted). StaticSpan reads the vtable fast path only (no vtable in this domain =
+the class never ran here = no statics), no class init.
+**Gap [verified, 0xEA1F55]:** static data is GC memory (`0xE697D0`, write-watched [inferred: Boehm uncollectable
+blocks live in heap sections]) only when the class has reference statics (klass `+0x17` bit 0); otherwise it is the
+domain mempool (`0xE9A3F0`), **not write-watched**. A class whose statics are all values (e.g. only a `Vector3`) is
+never reported dirty, so StaticSpan answers 0 for them (fixed 2026-12-04: spans outside write-watch memory are 0) and the script half re-reads them every tick.
+
+Self-check (`AtlasRebaseSelfCheck`, three runs; 947 checks each, 0 failed, of which 35 new): IAT slot by name;
+span in a plain VirtualAlloc block -> 0, in a MEM_WRITE_WATCH block -> the span (probe, then table), 0 stays 0;
+MEM_WRITE_WATCH block; written-and-reset-before-arm page not reported, written-before-arm page reported (superset);
+page A written after arm, fake GC reset read through the hook sees it and A is clean in the OS after (pass-through);
+page B written; DirtyRead returns A and B ascending, count-only read equal; B still OS-dirty (no reset of ours);
+caller base listed; disarm clears, read -1; a reset while disarmed is not in the next arm; -1 / -2 answers; span
+math; ObjSpan / StaticSpan on fake layouts across page edges (instance, rank-1 and rank-2 array, string, null, no
+vtable, domain past max, class_size 0, array class).
+Mutation proofs (built to a scratch folder, self-check run, reverted): (1) the hook's OR removed: 2 fail (`DirtyRead =
+union`, `written before arm ... reported`: the fake GC's reset took both); (2) the hook strips the caller's reset flag: 3 fail
+(`the caller's reset goes through`, `written and reset before arm is not reported`, `a reset while disarmed ...`).
+(3) the watch check always true: `a span in memory without write watch -> 0` fails (1 check). Reverted. The table is
+rebuilt at every pass and cleared at disarm: a freed watch block reused unwatched at the same address (the self-check
+hit this) is caught at the next pass, not before [inferred harmless in game: Boehm does not release heap sections].
+Build: `native/atlas/out/atlas.asi` sha256 3936ab712aec226a95cca2064c6f5aab5fa33aa69aed4451ac0744192c164896 (not staged).
+
+Unproven: game run (hook live, region pass cost on a 1-2 GB heap, regions found), Boehm uncollectable static blocks in
+write-watched sections [inferred], ts3native_simframe (export being added on s3 `bugfix/simframe-export-1204`).
+### 8.8.47 Rd late holders (dirty pages) and idle slack (managed) (branch `feature/rd-gaps-1204`, 2026-12-04; offline only, no game run)
+
+Gaps 1 and 3 of docs/handoff/rd-late-holders-lazy-shift-1204.md, script half. The native half (icalls on
+`Atlas.RebaseNative`, group `kIcGroupRebase`, `RB_VERSION` 20) is built on `feature/rd-dirty-native-1204`; this half
+calls them only when `RebaseNative.Version() >= 20` (`Rebase.kDirtyVersion`), after `Has(kRebase)`.
+
+**Gap 1, `[Rebase] RdDirty`** (read-back `Window(25)`, default 0, needs RdDelta=1). `Rebase.DirtyArm` arms the native
+write-watch union (`DirtyArm(1)`) at the census start of a one-way slide and of a round trip / identity run; the slide's
+`finally` disarms it (`DirtyArm(0)`) on every exit. Not armed (RdDelta=0, native older than 20, `DirtyArm` < 0): one line
+`Rd dirty: off (<why>): the tick is the root check and refresh only` and the §8.8.39 Delta as before (not a refusal).
+Armed, the census (`RebaseWalk`, delegates `Span`, `StaticSpanOf`, `DirtyPages`; no native type in RebaseWalk) indexes each
+visited object (its work item: label, household, keyed, parked, depth) under every page of `ObjSpan` and each static type
+whose fields it read under the pages of `StaticSpan`. `Delta`, after the new-root pass, reads the union (`DirtyRead`),
+takes the indexed objects and static types on those pages, drops every recorded holder whose top-level holder (the
+object, or the declaring type of a static) is among them, re-visits each object with its census work item (unseen
+references are pushed: new subgraphs are walked and indexed) and re-reads the dirty static types. Unknown span (0): the
+object or type is re-visited at every Delta (counted as `unknown-span`). Refresh still runs for the rest. Log per pass:
+`Rd dirty: pages P, objects O, statics S, new holders H, unknown-span U, ms M` (the tick; catch-up passes log
+`Rd dirty catch-up: ...`), and the `Rd tick` text ends with `; Rd dirty: ...`. A read that fails after arming sets
+`off (dirty pages not readable)` in that text and the Delta falls back as above. The catch-up loop keeps running (up to
+5) until both the new roots are under 64 and a pass found no new holders.
+- [verified offline] Late holders under visited objects are recorded exactly: field set, `List.Add`, array store, a
+  value that entered the window, a tag set (`if` row), a static re-point and a static value, and an unknown-span object;
+  `RecordedKeys` equal a fresh full walk's, a dirty page whose holder is recorded already adds no duplicate, `Apply`
+  shifts all of them, and a holder moved into the dropped column after the census refuses (Block).
+- Row counts: a re-visit counts its hits again (Hits, Household, InWindow, Fields grow per pass); Dropped and Inexact grow
+  only for hits that are dropped or inexact now, so Block refuses for every new dropped, inexact, unclassified or refuse
+  hit [verified offline for dropped]. After a dirty pass the rows are no longer a count of distinct holders.
+- Detached subgraphs (an old child replaced, a `List` that grew) keep their records, like gone roots: they are shifted
+  although no root reaches them [inferred: harmless, nothing reads an unreachable object; one reached another way is
+  recorded by a fresh walk too].
+- Deviation from the handoff design: the native contract is a union since arm with no reset, so the slide tick re-visits
+  every dirty page since the census started, not only those written since the last catch-up. Catch-up passes walk the
+  new subgraphs before the tick (the costly part), but the tick's re-visit set is not smaller [inferred: tick cost =
+  dirty-page objects x visit cost, not measured]. A generation icall (read and reset our view) would shrink it.
+- Memory: one work item per visited object plus one int per page entry while the census lives [inferred: ~20 bytes per
+  object, ~14 MB on SV's ~700k objects; not measured].
+
+**Gap 3, `[Rebase] RdIdle`** (read-back `Window(27)`, default 0; Rodney decision 12-04: background census work only in a
+light tick's slack). With RdIdle=1, native 20+ and `SimFrame(0) >= 1` (s3 `ts3native_simframe` present) the slice budget
+comes from `RebaseWalk.IdleGate` instead of the fixed `kTickTargetMs` 33 ms: at each yield it sleeps one tick
+(`Simulator.Sleep(0)`), reads the frame counter (`SimFrame(1)`) and the limiter's idle of the last iteration
+(`SimFrame(3)`); slack = idle + the walk's own time in that iteration (added back only when the counter advanced by one
+and idle > 0: an iteration with no idle was full by an unknown amount and counts as heavy), capped at `kSlackCapMs` 8 ms.
+Slack under the 0.5 ms floor: no work, sleep again. The budget is slack minus 0.25 ms of headroom so the limiter keeps
+idling and the reading stays alive [inferred: tune by measurement]. The census start and each catch-up delta also wait for
+a tick with slack. Never refuses, never stalls: the slide waits behind the gate; a reading that fails or a counter that
+does not move for 600 yields falls back to the 33 ms rule (`Rd idle: ts3native_simframe stopped answering, ...`). Missing
+export or native: `Rd idle: ts3native_simframe missing, fixed 33 ms target`. Progress every ~5 s and at done:
+`Rd idle: census objects N, worked W ms in T ticks, waited Z ticks (Y ms) with no slack, slack mean A ms / max B ms`;
+the `Rd prep:` line carries the same text as `idle slack: ...`. The slide tick (`Delta(-1)` + Apply / RoundTrip) stays in
+one tick.
+- [verified offline] On a fake sim loop (light 4 ms idle, 20 heavy iterations with 0, light 6 ms; 2 us per object), the
+  walk does zero visits in every tick after a heavy reading, works in every light tick (own work added back, no
+  alternation), resumes after the heavy run and completes; the gate alone adds own work back only for the worked
+  iteration with idle > 0, waits on an idle-0 iteration, and reports a missing reading as lost.
+- [inferred] `lastIdleUs` is the idle of the iteration the walk ran in when the frame counter advanced by exactly one;
+  depends on where the s3 lane writes the export (SimPumpAdd / SlpThunk), to be confirmed against its code.
+
+Self-check `tools/selftest/rebasewalk` (`late` argument runs only these): 10 new checks PASS. Mutation proofs (each
+reverted): no re-visit (4 FAIL), no record drop (duplicates, 5 FAIL), no idle floor (3 FAIL). The two timing checks of
+§8.8.39 (5 ms shift, 12 ms slice) are machine-load sensitive. Before the merge the package was built with a build-only
+stub of the five icall registrations; since the native half merged (rebase 20, after main's rebase 19 StaticInit) it builds with no stub and tools/icall-guard-check.ts passes.
+
+### 8.8.48 Rd lazy shift (managed) (branch `feature/rd-gaps-1204`, 2026-12-04; offline only, no game run)
+
+Gap 2 of docs/handoff/rd-late-holders-lazy-shift-1204.md. Switch `[Rebase] RdLazy` (read-back `RebaseNative.Window(26)`,
+native `feature/rd-dirty-native-1204`, default 0). Used only when native rebase >= 20 (`kDirtyVersion`), RdDelta=1, the
+RdDirty watch is armed (§8.8.47) and all four CrossGate route hooks are in (`Fog.AllHooked`, needs `[Rings] CrossGate=1`);
+otherwise one line `Rd lazy: off (<why>): every holder shifts in the tick` and today's atomic Apply. Round trips and
+identity runs never go lazy. RdLazy=0: the census, the tick and Apply are exactly §8.8.47; only the cost line text changes.
+
+**Census.** With RdLazy the census (`RebaseWalk.Lazy`) walks the household-scope roots (RootScope) first and drains them
+before the other roots, so every object a household, selected or unknown-scope Sim reaches is attributed to it (first sight
+wins; `Work.Root`, `Rec.Root`, `Rec.Hh`). When a walk from one root meets an object first reached from another root it
+records an edge (root -> root); a shared empty array (every empty `List<T>` shares one) records none [verified offline: without that rule the fake heap's empty lists made every root NOW]. The recorded set is the same as the atomic census [verified offline: RecordedKeys equal];
+the order can change which parent's `keyed` flag an object inherits [inferred: a refuse row may appear or vanish; the
+refusal rule is unchanged].
+
+**Split** (slide tick, after `Delta(-1)`, before the native slide, timed into `Rd tick`). NOW = a root with any
+household-flag holder (household roots are NOW whatever the classifier says), a static's Type, a root owning an object of
+unknown page span (no dirty proof possible), a root the classifier calls in use: a non-household Sim with a current
+interaction or a route (not idle), any game object within `kLazyNearM` 64 m of a household Sim or of the camera target
+[inferred: interaction reach plus margin; tune by measurement]; and every root a non-static NOW root reaches through the
+edges. Edges from statics are not followed (they reach most of the heap). LATER = the rest, kept by root with its lot
+(lot id, world lot 0) and its 64 m gate cell in the new frame. Order: visible first (camera target within `kLazyViewM`
+256 m), then nearest to a household Sim. The SplitRender cull list is native only (no managed reader), so "in view" is the
+camera-target distance [inferred proxy]. Apply then shifts NOW only.
+
+**Pending.** After the commit the write watch is disarmed and re-armed (the union now starts at the commit; superset: a page
+written earlier and not reset by the GC is reported too and only shifts its root early). Re-arm failure: everything shifts
+in the tick (logged). A root shifts with every pending root its edges reach. Shift paths:
+- Gate entries (shift first, then the call goes through; never refused, never held): `Fog.cs` FgSimRouteHook,
+  FgCarRouteHook, FgBoatRouteHook, FgHouseboatRouteHook (`Rebase.LazyRoute`: the mover, its driver, the 3 x 3 cells around
+  every 4 m path sample, the end lot, the lot the Sim stands on; before the CrossGate check, so it runs whether or not a
+  cloud holds the route); `PagedLots.Committed` (`Rebase.LazyLot`: page-out and drop of a lot); the `rebase` save gate
+  (`LazyFlush`: save and travel-start shift everything first); the start of the next rebase command (flush). World start /
+  quit drops the records (`ForgetTypes`). A gate entry that throws shifts everything.
+- Dirty proof: every rebase task tick (with or without slack) reads the watch; a pending root with an object on a written
+  page shifts at once.
+- Slack: the rebase task sleeps one tick instead of ten while holders are pending; with RdIdle the slack is one reading of
+  `IdleGate.Once` per tick (own work added back, `EndWork`), else the fixed 33 ms rule; under the 0.5 ms floor no pending
+  holder shifts in that tick; otherwise roots in order until the budget is spent.
+
+**Each holder** shifts by the value it holds when its root is shifted (`ShiftOne`): the recorded bits -> recorded + step
+(what Apply writes, so NOW + lazy LATER equals the atomic Apply bit for bit [verified offline]); recorded + step -> already
+in the new frame, left (`already`); any other value -> written by sim code after the slide, left (`rewritten`); gone ->
+counted. Today's Refresh rules (left window, inexact, dropped column) decide whether a shift can be applied before the
+commit; after the commit a rewritten value needs no shift, so none of them applies and nothing is refused or marked
+damaged. The rule is right when the writer read new-frame data, which every gated path guarantees; a writer that read a
+pending holder through an ungated path wrote an old-frame value that stays [inferred gap, below].
+
+**Logs.** Cost line: `now N, later L, pending at commit P` (lazy off: `now N, later 0, pending at commit 0`; refused or
+round trip: zeros). `Rd lazy: now N, later L holders pending behind the gate (...)` at the commit; `Rd lazy: shifted K
+pending in slack, D on demand, D2 by dirty page, left P (already .., rewritten .., gone ..; slack ticks .., no-slack ticks
+..), wait W ms` every ~5 s and when pending hits 0 (`done in T ms`; the watch is then disarmed).
+
+**Not covered [inferred, unproven]:** reads that reach a LATER holder without a route, a page-out, a save or a write: a
+far NPC's or object's own task or alarm running code on its own holders (an idle NPC is LATER; a busy one is NOW), global
+code iterating through statics (story progression, situations, autonomy scoring of a far target before its route), an
+interaction that runs without routing (phone, social at range). These read the old frame until the root's slack, dirty or
+gate shift. No interaction swap exists in Atlas to hook. How much stays LATER on a real heap (edges through shared lots and
+households may make most roots NOW) and the split's tick cost (one Position read per distinct root) are not measured.
+
+Self-check `tools/selftest/rebasewalk` (argument `lazy` runs only these): 10 checks PASS (fake heap with a household root
+listed last, a shared object, an edge, lots, cells, fake pages, fake clock): lazy census = atomic census; household root
+NOW although the classifier calls it far; Apply shifts NOW only; NOW + ShiftAll = atomic bit for bit; no slack (0, 400 us
+under the 500 us floor) shifts nothing; slack order visible first then nearest; root, lot and cell gate entries each make
+a reader through them see the shifted value (an edge pulls the reached root along); a written page shifts its root with no
+slack; already-new and rewritten values are left. Mutation proofs (each reverted): skip the gate-entry shift (1 FAIL), reverse the order (1 FAIL), household root in LATER
+(5 FAIL), ignore the idle floor (3 FAIL). Full run 99 checks PASS; the §8.8.39 5 ms atomic-shift timing check is load
+sensitive (one run during the mutation work read 5.7 ms and failed; the rerun passed). Built with no stub since the
+native half merged (rebase 20; real icall guard passes).
+
 ### 8.8.41 R-9 strip built ahead, bounded per frame (branch `feature/strip-prebuild-1204`, 2026-12-04; built, offline only, no game run)
 
 Risk 2 of the slide speedups (handoff `docs/handoff/slide-speedups-1204.md` step 8): with StripBackground=1 the entered

@@ -879,6 +879,7 @@ namespace Atlas
         // unknown state) is retried until the route ends, bounded (RouteAware.Wait); through Sims are planned around the lot.
         static string Committed(Lot lot, Scope scope)
         {
+            Rebase.LazyLot(lot);   // §8.8.48: the lot's pending holders shift before its objects are written or destroyed
             RouteAware.sCommit = true;
             try
             {

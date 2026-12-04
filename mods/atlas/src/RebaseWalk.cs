@@ -57,7 +57,7 @@ namespace Atlas
         // (a struct inside a struct, written back through it). Built only for hits: no allocation per walked field.
         sealed class LocBox { public Loc L; }
         struct Loc { public object H; public FieldInfo F; public int I; public LocBox P; }
-        sealed class Rec { public Loc L; public float X, Z; public bool Pk; public object Box, P; public FieldInfo PosF, Fx, Fz; }   // Box..Fz: read by Refresh for Apply in the same tick
+        sealed class Rec { public Loc L; public float X, Z; public bool Pk, Hh; public object Root; public object Box, P; public FieldInfo PosF, Fx, Fz; }   // Box..Fz: read by Refresh for Apply in the same tick
         // per type: the walked fields, their keys and whether a collection field name says "key"
         sealed class TypeInfo { public FieldInfo[] F; public string[] Key; public bool[] KeyName; public bool Inner; public bool[] Reach; }
 
@@ -120,12 +120,13 @@ namespace Atlas
             public new bool Equals(object a, object b) { return ReferenceEquals(a, b); }
             public int GetHashCode(object o) { return RuntimeHelpers.GetHashCode(o); }
         }
-        struct Work { public object O; public string Label; public bool Hh, Keyed, Pk; public int Depth; }
+        struct Work { public object O, Root; public string Label; public bool Hh, Keyed, Pk; public int Depth; }   // Root: the census root (an object or a static's Type) it was first reached from (§8.8.48)
 
         // settings
         public float X0, X1, Z0, Z1;
         public int Dx, Dz, Mode, MaxObjects = 2000000, MaxDepth = int.MaxValue;
         public int BudgetMs = -1, MaxTotalMs = 20000;   // BudgetMs < 0: one slice; 0: yield after every object (self-check)
+        public long BudgetUs = -1;                       // >= 0 (with BudgetMs >= 0): the slice budget in microseconds (§8.8.47 RdIdle)
         public bool Record;                              // mode 0: keep the shift hits for Validate / Apply
         public Tick Yield;
         public delegate long Clock();                    // microseconds
@@ -146,6 +147,7 @@ namespace Atlas
         // do not refuse the slide and its shift holders move with the native side (which moves the parked object too).
         public Scope Parking;
         bool mPk;
+        object mRoot;   // the root of the work being visited (§8.8.48 RdLazy)
         // Registry (docs/022 §8.8.29, [Rebase] RdRegistry): Prune skips every field and array whose declared type cannot
         // lead to a position by type metadata (CanReach); the registry walk also skips such roots and static types
         public bool Prune;
@@ -163,7 +165,7 @@ namespace Atlas
         public static void Forget() { sFields.Clear(); sF.Clear(); }
         public static int CachedTypes { get { return sFields.Count; } }
 
-        readonly Dictionary<object, bool> mSeen = new Dictionary<object, bool>(new RefEq());
+        readonly Dictionary<object, object> mSeen = new Dictionary<object, object>(new RefEq());   // object -> the root it was first reached from
         readonly Queue<Work> mQ = new Queue<Work>();
         int mTick;   // objects since the last clock read
 
@@ -189,24 +191,30 @@ namespace Atlas
 
         // one root alone (§8.8.31 restore of a parked object): the objects in skip are never entered, so other live objects
         // keep their own frame. Call before Run.
-        public void Skip(IEnumerable<object> skip) { foreach (object o in skip) if (o != null) mSeen[o] = true; }
+        public void Skip(IEnumerable<object> skip) { foreach (object o in skip) if (o != null) mSeen[o] = null; }
 
         public void Run(IEnumerable<object> roots, Scope scope, IEnumerable<Type> staticTypes)
         {
             mTotal0 = mSlice0 = Now();
-            foreach (object r in roots)
+            // §8.8.48 Lazy: household-scope roots first, drained before the rest, so every object they reach is attributed to
+            // a household root (first sight wins); off: one pass in the caller's order (today's census)
+            for (int pass = Lazy ? 0 : 1; pass < 2; pass++)
             {
-                if (r == null) continue;
-                Roots++;
-                bool hh = true;
-                try { hh = scope == null || scope(r); } catch (Exception) { hh = true; }
-                try { mPk = Parking != null && Parking(r); } catch (Exception) { mPk = false; }   // unknown: counts as dropped
-                if (KeepRoots) mRoots[r] = true;
-                Push(r, null, hh, false);
-                mPk = false;
+                foreach (object r in roots)
+                {
+                    if (r == null) continue;
+                    bool hh = true;
+                    try { hh = scope == null || scope(r); } catch (Exception) { hh = true; }
+                    if (Lazy && (pass == 0) != hh) continue;
+                    Roots++;
+                    try { mPk = Parking != null && Parking(r); } catch (Exception) { mPk = false; }   // unknown: counts as dropped
+                    if (KeepRoots) mRoots[r] = true;
+                    mRoot = r; Push(r, null, hh, false);
+                    mPk = false; mRoot = null;
+                }
+                Drain();
             }
-            Drain();
-            if (staticTypes != null) foreach (Type t in staticTypes) { if (!Slice()) break; Statics(t); Drain(); }
+            if (staticTypes != null) foreach (Type t in staticTypes) { if (!Slice()) break; mRoot = t; bool read = Statics(t); mRoot = null; if (read && StaticSpanOf != null) IndexStatic(t); Drain(); }
             int last = SliceMs(); if (last > MaxSliceMs) MaxSliceMs = last;
             Ms = TotalMs();
         }
@@ -215,11 +223,12 @@ namespace Atlas
         {
             if (o == null || o is string || o is MemberInfo || o is Assembly || o is Module || o is RebaseWalk) return;
             if (o.GetType().IsValueType) return;   // boxed values are handled where they are found
-            if (mSeen.ContainsKey(o)) return;
+            object seenBy;
+            if (mSeen.TryGetValue(o, out seenBy)) { if (Lazy && !(o is Array && ((Array)o).Length == 0)) Edge(mRoot, seenBy); return; }   // a shared empty array (List<T>'s) holds nothing: no edge
             if (mDepth + 1 > MaxDepth) { DepthCut++; return; }
             if (mSeen.Count >= MaxObjects) { Truncated = true; return; }
-            mSeen[o] = true;
-            Work w; w.O = o; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Pk = mPk; w.Depth = mDepth + 1;
+            mSeen[o] = mRoot;
+            Work w; w.O = o; w.Root = mRoot; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Pk = mPk; w.Depth = mDepth + 1;
             mQ.Enqueue(w);
         }
 
@@ -236,7 +245,7 @@ namespace Atlas
             if (Yield == null || BudgetMs < 0) return true;
             if (Truncated && TotalMs() > MaxTotalMs) return false;
             int ms = SliceMs();
-            if (ms < BudgetMs) return true;
+            if (BudgetUs >= 0 ? Now() - mSlice0 < BudgetUs : ms < BudgetMs) return true;
             if (ms > MaxSliceMs) MaxSliceMs = ms;
             Slices++; Yield();
             mSlice0 = Now();
@@ -252,9 +261,10 @@ namespace Atlas
                 Work w = mQ.Dequeue();
                 Objects++;
                 if (!Slice()) { mQ.Clear(); return; }
-                mDepth = w.Depth; mPk = w.Pk;
+                if (Span != null) IndexWork(w);
+                mDepth = w.Depth; mPk = w.Pk; mRoot = w.Root;
                 try { Visit(w); } catch (Exception) { Errors++; }
-                mDepth = -1; mPk = false;
+                mDepth = -1; mPk = false; mRoot = null;
             }
         }
 
@@ -433,7 +443,7 @@ namespace Atlas
             bool exact = Exact(x, Dx) && Exact(z, Dz);
             if (!exact) row.Inexact++;
             if (!In((float)(x + Dx), (float)(z + Dz))) { if (mPk) row.Parked++; else row.Dropped++; }
-            if (Mode == 0) { if (Record && row.Kind == Kind.Shift && exact) { Rec r = new Rec(); r.L = l; r.X = x; r.Z = z; r.Pk = mPk; mRec.Add(r); } return; }
+            if (Mode == 0) { if (Record && row.Kind == Kind.Shift && exact) { Rec r = new Rec(); r.L = l; r.X = x; r.Z = z; r.Pk = mPk; r.Hh = hh; r.Root = mRoot; mRec.Add(r); } return; }
             if (row.Kind == Kind.Leave || row.Kind == Kind.Refuse || row.Kind == Kind.Derived) return;
             if (!exact) { Skipped++; return; }
             Write(box, posF, p, fx, fz, l, (float)(x + Dx), (float)(z + Dz));
@@ -513,14 +523,16 @@ namespace Atlas
             Set(l, box);
         }
 
-        void Statics(Type t) { Statics(t, false); }
+        bool Statics(Type t) { return Statics(t, false); }
+        // true: at least one static field was read (a type whose statics can be re-read after a write, §8.8.47)
         // ran: the caller saw the type initializer run (Inits), read without asking again
-        void Statics(Type t, bool ran)
+        bool Statics(Type t, bool ran)
         {
-            if (t == null || t.ContainsGenericParameters) return;
+            if (t == null || t.ContainsGenericParameters) return false;
             FieldInfo[] fs;
             try { fs = t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly); }
-            catch (Exception) { Errors++; return; }
+            catch (Exception) { Errors++; return false; }
+            int read = StaticFields;
             bool any = false, init = t.TypeInitializer != null && !ran, unread = false, uninit = false;
             int state = -2;   // the class's initializer state, asked once per type (-2 not asked yet)
             foreach (FieldInfo f in fs)
@@ -552,6 +564,7 @@ namespace Atlas
             if (any) StaticTypes++;
             if (unread) UnreadTypes++;
             if (uninit) UninitTypes++;
+            return StaticFields > read;
         }
 
         // ---- §8.8.45 type initializers that run after the census ----
@@ -786,8 +799,8 @@ namespace Atlas
         // a gone holder is dropped, a value that moved is taken as it is now (dropped when it left the window, a block when
         // it is now inexact or in the dropped column and not parked). The result is the census a fresh walk would record
         // for every root and holder the census or the delta reached; a removed root's holders stay recorded (shifting a
-        // destroyed object is harmless). Gap [inferred]: a holder attached after the census under an object the census
-        // already visited (not a new root) is not seen: the same gap as the sliced census with its root check.
+        // destroyed object is harmless). A holder attached after the census under an object the census already visited (not a
+        // new root) is seen only with the dirty-page pass (§8.8.47, DirtyPages set); without it that gap stays [inferred].
         public bool KeepRoots;
         readonly Dictionary<object, bool> mRoots = new Dictionary<object, bool>(new RefEq());
         string mLate;
@@ -804,8 +817,9 @@ namespace Atlas
             GoneRoots = mRoots.Count - (live - add.Count); NewRoots += add.Count;
             int ms = Ms, b = BudgetMs, total = MaxTotalMs; BudgetMs = budgetMs; if (budgetMs < 0) MaxTotalMs = int.MaxValue;
             Run(add, scope, null);
-            Ms = ms; BudgetMs = b; MaxTotalMs = total;
             RootCheckUs = Now() - t0;
+            if (DirtyPages != null && DirtyOff == null) DirtyPass();
+            Ms = ms; BudgetMs = b; MaxTotalMs = total;
             Refresh();
             return add.Count;
         }
@@ -826,6 +840,287 @@ namespace Atlas
                 if (!In((float)(x + Dx), (float)(z + Dz)) && !r.Pk && mLate == null) mLate = "shift position moved into the dropped column after the census: (" + x + ", " + z + ")";
             }
         }
+        // ---- late holders (docs/022 §8.8.47, [Rebase] RdDirty): the census indexes every visited object by the pages of its
+        // span and every read static type by its static storage page; Delta re-visits what sits on pages written since the
+        // census was armed (the native write-watch union, DirtyPages), so a holder attached under a visited object (field
+        // set, collection add, array store), a value that entered the window or got its tag set, and a re-pointed static
+        // are recorded exactly as a fresh walk would. Unknown span (0): re-visited at every Delta. Detached subgraphs keep
+        // their records like gone roots (shifting an object no root reaches any more is harmless).
+        // Row counts: a re-visit counts its hits again (Hits, Household, InWindow and Fields grow per pass; Dropped and
+        // Inexact grow only for a hit that is dropped or inexact now), so Block() refuses for every new dropped, inexact,
+        // unclassified or refuse hit; the counts are no longer a census of distinct holders after a dirty pass.
+        public delegate long SpanOf(object o);         // firstPage << 32 | lastPage, 0 = unknown
+        public delegate long StaticSpan(Type t);
+        public delegate int[] Pages();                 // pages written since arm, ascending; null = not available
+        public SpanOf Span; public StaticSpan StaticSpanOf; public Pages DirtyPages;
+        public string DirtyOff;                        // set when DirtyPages failed: Delta is the root check and refresh only
+        public int DirtyPageCount, DirtyObjects, DirtyStatics, NewHolders, UnknownSpan; public long DirtyUs;   // the last Delta's pass
+        readonly List<Work> mWorks = new List<Work>();
+        readonly Dictionary<int, List<int>> mPageIdx = new Dictionary<int, List<int>>();   // page -> index in mWorks
+        readonly List<int> mUnknown = new List<int>();
+        readonly Dictionary<int, List<Type>> mStaticIdx = new Dictionary<int, List<Type>>();
+        readonly List<Type> mStaticUnknown = new List<Type>();
+        static bool PageRange(long s, out int a, out int b)
+        {
+            a = (int)(s >> 32); b = (int)(s & 0xFFFFFFFFL);
+            return s != 0 && b >= a && b - a <= 65536;   // more than 256 MB: not a real span, treated as unknown
+        }
+        void IndexWork(Work w)
+        {
+            long s = 0; try { s = Span(w.O); } catch (Exception) { }
+            int id = mWorks.Count, a, b; mWorks.Add(w);
+            if (!PageRange(s, out a, out b)) { mUnknown.Add(id); return; }
+            for (int p = a; p <= b; p++) { List<int> l; if (!mPageIdx.TryGetValue(p, out l)) mPageIdx[p] = l = new List<int>(2); l.Add(id); }
+        }
+        void IndexStatic(Type t)
+        {
+            long s = 0; try { s = StaticSpanOf(t); } catch (Exception) { }
+            int a, b;
+            if (!PageRange(s, out a, out b)) { mStaticUnknown.Add(t); return; }
+            for (int p = a; p <= b; p++) { List<Type> l; if (!mStaticIdx.TryGetValue(p, out l)) mStaticIdx[p] = l = new List<Type>(1); l.Add(t); }
+        }
+        static Loc Top(Loc l) { while (l.P != null) l = l.P.L; return l; }
+        void DirtyPass()
+        {
+            long t0 = Now();
+            int[] pages = null;
+            try { pages = DirtyPages(); } catch (Exception) { }
+            if (pages == null) { DirtyOff = "dirty pages not readable"; return; }
+            Dictionary<object, bool> objs = new Dictionary<object, bool>(new RefEq());
+            List<int> ids = new List<int>();
+            Dictionary<Type, bool> st = new Dictionary<Type, bool>();
+            foreach (int p in pages)
+            {
+                List<int> l; List<Type> lt;
+                if (mPageIdx.TryGetValue(p, out l)) foreach (int id in l) if (!objs.ContainsKey(mWorks[id].O)) { objs[mWorks[id].O] = true; ids.Add(id); }
+                if (mStaticIdx.TryGetValue(p, out lt)) foreach (Type t in lt) st[t] = true;
+            }
+            foreach (int id in mUnknown) if (!objs.ContainsKey(mWorks[id].O)) { objs[mWorks[id].O] = true; ids.Add(id); }
+            foreach (Type t in mStaticUnknown) st[t] = true;
+            // the re-visit records every holder of these objects and types again: their old records go first (no duplicates)
+            int before = mRec.Count;
+            mRec.RemoveAll(delegate(Rec r) { Loc top = Top(r.L); return top.H != null ? objs.ContainsKey(top.H) : top.F != null && st.ContainsKey(top.F.DeclaringType); });
+            foreach (int id in ids)
+            {
+                if (!Slice()) { mQ.Clear(); break; }
+                Work w = mWorks[id];
+                mDepth = w.Depth; mPk = w.Pk; mRoot = w.Root;
+                try { Visit(w); } catch (Exception) { Errors++; }   // pushes unseen references: Drain walks and indexes them
+                mDepth = -1; mPk = false; mRoot = null;
+            }
+            Drain();
+            foreach (Type t in st.Keys) { if (!Slice()) break; mRoot = t; Statics(t); mRoot = null; Drain(); }
+            DirtyPageCount = pages.Length; DirtyObjects = ids.Count; DirtyStatics = st.Count; UnknownSpan = mUnknown.Count;
+            NewHolders = mRec.Count - before; DirtyUs = Now() - t0;
+        }
+        public string DirtyLine()
+        {
+            return DirtyOff != null ? "off (" + DirtyOff + ")" : "pages " + DirtyPageCount + ", objects " + DirtyObjects + ", statics " + DirtyStatics + ", new holders " + NewHolders
+                + ", unknown-span " + UnknownSpan + ", ms " + (DirtyUs / 1000.0).ToString("0.0");
+        }
+
+        // ---- idle slack (docs/022 §8.8.47, [Rebase] RdIdle, Rodney 12-04: background work only in a light tick's slack) ----
+        // At each yield of the walk: sleep one tick, read the sim loop's frame counter and the frame limiter's idle time of
+        // the last iteration (s3 ts3native_simframe). Slack = that idle + the time the walk itself spent in that iteration
+        // (our work ate that idle), added back only while the limiter still idled (idle > 0): an iteration with no idle was
+        // full, by an unknown amount, so it counts as heavy. Slack under FloorUs: no work, sleep again (a heavy tick does no
+        // census work). The budget leaves FloorUs / 2 of the slack as headroom so the limiter keeps idling (the reading stays
+        // alive) [inferred: tune by measurement]. Never refuses: the slide waits behind the gate.
+        public sealed class IdleGate
+        {
+            public delegate long Frame(int i);   // 1 frames, 3 lastIdleUs; < 0 missing
+            public Frame Read; public Clock NowUs; public Tick Sleep;
+            public long CapUs = 8000, FloorUs = 500; public int StuckYields = 600;
+            public int Ticks, Waited; public long WorkUs, WaitUs, SlackSumUs, SlackMaxUs, LastSlackUs; public bool Lost;
+            long mRun0 = -1, mOwnUs, mFrames = long.MinValue;
+            // the next slice's budget in microseconds after sleeping through every tick without slack; -1: signal lost
+            // (a read failed or the frame counter stopped for StuckYields yields): the caller falls back to its fixed rule
+            public long Next()
+            {
+                if (Lost) return -1;
+                EndWork();
+                int same = 0;
+                for (;;)
+                {
+                    long y0 = NowUs();
+                    Sleep();
+                    long b = Once(y0, ref same);
+                    if (b != 0) return b;
+                }
+            }
+            // the work since the last budget ends (its time is added back to the next reading's slack)
+            public void EndWork() { if (mRun0 >= 0) { long now = NowUs(); mOwnUs += now - mRun0; WorkUs += now - mRun0; mRun0 = -1; } }
+            // one reading after a sleep that started at y0 (§8.8.48: the lazy task reads once per tick, never loops):
+            // the budget in microseconds, 0 no slack or the same iteration, -1 signal lost; same counts readings of one iteration
+            public long Once(long y0, ref int same)
+            {
+                if (Lost) return -1;
+                long f = Read(1), idle = Read(3);
+                if (f < 0 || idle < 0) { Lost = true; return -1; }
+                if (f == mFrames) { if (++same > StuckYields) { Lost = true; return -1; } return 0; }   // same iteration: no new reading
+                long slack = idle + (idle > 0 && f == mFrames + 1 ? mOwnUs : 0);
+                mFrames = f; mOwnUs = 0; LastSlackUs = slack;
+                if (slack > CapUs) slack = CapUs;
+                if (slack < FloorUs) { Waited++; WaitUs += NowUs() - y0; return 0; }
+                Ticks++; SlackSumUs += slack; if (slack > SlackMaxUs) SlackMaxUs = slack;
+                mRun0 = NowUs();
+                return slack - FloorUs / 2;
+            }
+            public string Line(int objects)
+            {
+                if (mRun0 >= 0) { long now = NowUs(); WorkUs += now - mRun0; mOwnUs += now - mRun0; mRun0 = now; }
+                return "census objects " + objects + ", worked " + (WorkUs / 1000) + " ms in " + Ticks + " ticks, waited " + Waited + " ticks (" + (WaitUs / 1000) + " ms) with no slack, slack mean "
+                    + (Ticks > 0 ? SlackSumUs / Ticks / 1000.0 : 0).ToString("0.00") + " ms / max " + (SlackMaxUs / 1000.0).ToString("0.00") + " ms" + (Lost ? ", signal lost (fixed target)" : "");
+            }
+        }
+
+        // ---- lazy shift (docs/022 §8.8.48, [Rebase] RdLazy, Rd gap 2): at the slide tick Split keeps in mRec only the holders
+        // of roots in active use (NOW: a household-flag holder, a static's, a root the caller's Where calls now, a root
+        // owning an object whose pages cannot be watched, and every root a NOW root reaches); Apply shifts those in the tick.
+        // The rest (LATER) stay pending by root, in the caller's order (visible first, then nearest to a household Sim), and
+        // are shifted by Touch* (a gate entry is about to let the sim at the root: its lot, its cell, the root itself),
+        // ShiftDirty (a page of the root's objects was written) and LazyTick (the slack). A root is shifted with every
+        // pending root its objects reach (Edge, recorded when a walk from one root meets an object first reached from
+        // another), so code running on it never reads a pending holder of another root. Each holder is shifted by the value
+        // it holds now (ShiftOne): the recorded bits -> recorded + step (what Apply writes); recorded + step -> already in the
+        // new frame (left); any other value -> written by sim code after the slide (left, counted rewritten).
+        public bool Lazy;                              // set before Run: household roots first, root edges recorded
+        public sealed class Place { public bool Now, Visible; public float Dist; public ulong Lot; public long Cell; }
+        public delegate Place Where(object root);      // null or a throw: now (unknown scope counts as in use)
+        sealed class Pend { public object Root; public Place P; public List<Rec> Recs = new List<Rec>(); public bool Done; }
+        readonly Dictionary<object, Dictionary<object, bool>> mEdges = new Dictionary<object, Dictionary<object, bool>>(new RefEq());
+        readonly Dictionary<object, Pend> mPend = new Dictionary<object, Pend>(new RefEq());
+        readonly Dictionary<ulong, List<Pend>> mPendLot = new Dictionary<ulong, List<Pend>>();
+        readonly Dictionary<long, List<Pend>> mPendCell = new Dictionary<long, List<Pend>>();
+        List<Pend> mOrder = new List<Pend>();
+        int mNext;
+        public int NowCount, LaterCount, Pending, LazySlack, LazyDemand, LazyDirty, LazyAlready, LazyRewritten, LazyGone, LazySlackTicks, LazyNoSlackTicks;
+        void Edge(object from, object to)
+        {
+            if (from == null || to == null || ReferenceEquals(from, to)) return;
+            Dictionary<object, bool> s;
+            if (!mEdges.TryGetValue(from, out s)) mEdges[from] = s = new Dictionary<object, bool>(new RefEq());
+            s[to] = true;
+        }
+        // after Delta(-1), before the native slide (old-frame positions); returns the LATER holder count
+        public int Split(Where where)
+        {
+            Dictionary<object, List<Rec>> by = new Dictionary<object, List<Rec>>(new RefEq());
+            Dictionary<object, bool> now = new Dictionary<object, bool>(new RefEq());
+            Dictionary<object, Place> place = new Dictionary<object, Place>(new RefEq());
+            List<Rec> rootless = new List<Rec>();
+            foreach (Rec r in mRec)
+            {
+                if (r.Root == null) { rootless.Add(r); continue; }
+                List<Rec> l; if (!by.TryGetValue(r.Root, out l)) by[r.Root] = l = new List<Rec>();
+                l.Add(r);
+                if (r.Hh || r.Root is Type) now[r.Root] = true;   // household roots are always NOW, whatever Where says
+            }
+            foreach (int id in mUnknown) if (mWorks[id].Root != null) now[mWorks[id].Root] = true;   // no page to watch: no dirty proof
+            foreach (object root in by.Keys)
+            {
+                if (now.ContainsKey(root)) continue;
+                Place p = null; try { p = where(root); } catch (Exception) { p = null; }
+                if (p == null || p.Now) now[root] = true; else place[root] = p;
+            }
+            // what a NOW root reaches is NOW (statics excepted: their edges reach most of the heap, see §8.8.48)
+            Queue<object> q = new Queue<object>();
+            foreach (object r in now.Keys) if (!(r is Type)) q.Enqueue(r);
+            while (q.Count > 0)
+            {
+                Dictionary<object, bool> s;
+                if (!mEdges.TryGetValue(q.Dequeue(), out s)) continue;
+                foreach (object t in s.Keys) if (!now.ContainsKey(t)) { now[t] = true; q.Enqueue(t); }
+            }
+            mRec.Clear(); mRec.AddRange(rootless);
+            mPend.Clear(); mPendLot.Clear(); mPendCell.Clear(); mOrder = new List<Pend>(); mNext = 0;
+            foreach (KeyValuePair<object, List<Rec>> kv in by)
+            {
+                if (now.ContainsKey(kv.Key)) { mRec.AddRange(kv.Value); continue; }
+                Pend e = new Pend(); e.Root = kv.Key; e.P = place[kv.Key]; e.Recs = kv.Value;
+                foreach (Rec r in e.Recs) r.Box = r.P = null;   // read again at its shift (Refresh cached the slide tick's box)
+                mPend[kv.Key] = e; mOrder.Add(e);
+                List<Pend> l;
+                if (e.P.Lot != 0) { if (!mPendLot.TryGetValue(e.P.Lot, out l)) mPendLot[e.P.Lot] = l = new List<Pend>(); l.Add(e); }
+                if (!mPendCell.TryGetValue(e.P.Cell, out l)) mPendCell[e.P.Cell] = l = new List<Pend>(); l.Add(e);
+            }
+            mOrder.Sort(delegate(Pend a, Pend b) { if (a.P.Visible != b.P.Visible) return a.P.Visible ? -1 : 1; int c = a.P.Dist.CompareTo(b.P.Dist); return c != 0 ? c : a.Recs.Count.CompareTo(b.Recs.Count); });
+            NowCount = mRec.Count; LaterCount = 0; foreach (Pend e in mOrder) LaterCount += e.Recs.Count;
+            Pending = LaterCount;
+            return LaterCount;
+        }
+        public bool IsPending(object root) { Pend e; return root != null && mPend.TryGetValue(root, out e) && !e.Done; }
+        // the root and every pending root its objects reach; returns the holders shifted
+        int ShiftRoot(Pend first)
+        {
+            int n = 0;
+            Stack<Pend> st = new Stack<Pend>(); st.Push(first);
+            while (st.Count > 0)
+            {
+                Pend e = st.Pop();
+                if (e.Done) continue;
+                e.Done = true;
+                foreach (Rec r in e.Recs) { n += ShiftOne(r); Pending--; }
+                Dictionary<object, bool> s; Pend t;
+                if (mEdges.TryGetValue(e.Root, out s)) foreach (object o in s.Keys) if (mPend.TryGetValue(o, out t) && !t.Done) st.Push(t);
+            }
+            return n;
+        }
+        int ShiftOne(Rec r)
+        {
+            object box, p; FieldInfo posF, fx, fz; float x, z;
+            try { if (!Read(r, out box, out posF, out p, out fx, out fz)) { LazyGone++; return 0; } x = (float)fx.GetValue(p); z = (float)fz.GetValue(p); }
+            catch (Exception) { LazyGone++; return 0; }
+            float nx = (float)(r.X + Dx), nz = (float)(r.Z + Dz);
+            if (Bits(x) == Bits(r.X) && Bits(z) == Bits(r.Z)) { try { Write(box, posF, p, fx, fz, r.L, nx, nz); Moved++; return 1; } catch (Exception) { Errors++; return 0; } }
+            if (Bits(x) == Bits(nx) && Bits(z) == Bits(nz)) LazyAlready++; else LazyRewritten++;
+            return 0;
+        }
+        int Touch(List<Pend> l) { int n = 0; if (l != null) foreach (Pend e in l) if (!e.Done) n += ShiftRoot(e); LazyDemand += n; return n; }
+        // gate entries: a root itself (a Sim about to route, an object about to be used), a lot, a cell (new-frame key)
+        public int TouchRoot(object root) { Pend e; if (root == null || !mPend.TryGetValue(root, out e) || e.Done) return 0; int n = ShiftRoot(e); LazyDemand += n; return n; }
+        public int TouchLot(ulong lot) { List<Pend> l; return lot != 0 && mPendLot.TryGetValue(lot, out l) ? Touch(l) : 0; }
+        public int TouchCell(long cell) { List<Pend> l; return mPendCell.TryGetValue(cell, out l) ? Touch(l) : 0; }
+        public int ShiftAll() { int n = 0; foreach (Pend e in mOrder) if (!e.Done) n += ShiftRoot(e); return n; }
+        // a page of a pending root's object was written since the watch was (re-)armed: that root shifts now
+        public int ShiftDirty()
+        {
+            if (Pending <= 0 || DirtyPages == null) return 0;
+            int[] pages = null; try { pages = DirtyPages(); } catch (Exception) { }
+            if (pages == null) return ShiftAll();   // the watch is gone: no proof left, everything shifts now
+            int n = 0;
+            foreach (int pg in pages)
+            {
+                List<int> l; if (!mPageIdx.TryGetValue(pg, out l)) continue;
+                foreach (int id in l) { Pend e; object root = mWorks[id].Root; if (root != null && mPend.TryGetValue(root, out e) && !e.Done) n += ShiftRoot(e); }
+            }
+            LazyDirty += n;
+            return n;
+        }
+        // one tick of the lazy task: the dirty proof always; pending holders in order only with slack >= floorUs
+        public int LazyTick(long slackUs, long floorUs)
+        {
+            ShiftDirty();
+            if (Pending <= 0) return 0;
+            if (slackUs < floorUs) { LazyNoSlackTicks++; return 0; }
+            LazySlackTicks++;
+            long t0 = Now(); int n = 0;
+            while (mNext < mOrder.Count)
+            {
+                Pend e = mOrder[mNext];
+                if (!e.Done) n += ShiftRoot(e);
+                mNext++;
+                if (Now() - t0 >= slackUs) break;
+            }
+            LazySlack += n;
+            return n;
+        }
+        public string LazyLine()
+        {
+            return "shifted " + LazySlack + " pending in slack, " + LazyDemand + " on demand, " + LazyDirty + " by dirty page, left " + Pending
+                + " (already new-frame " + LazyAlready + ", rewritten after the slide " + LazyRewritten + ", gone " + LazyGone + "; slack ticks " + LazySlackTicks + ", no-slack ticks " + LazyNoSlackTicks + ")";
+        }
+
         // recorded holders as (holder identity, x, z) for the self-check: equal sets = equal shifts
         public List<string> RecordedKeys()
         {
