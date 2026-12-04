@@ -341,6 +341,9 @@ Review of 2026-11-27 (`bugfix/atlas-review-main-1127`, offline only): F3 manifes
 
 ## 13. Where a lot shell comes from, and what a late shell needs (2026-12-04, static, G-695)
 
+B1, B2, B3 and most of B4 are settled by a second read and a default-off probe is built: §13.1. The text of this
+section is the first read, kept as written.
+
 Read for the slide: an entered column needs lot shells for lots of another region file. Capstone on a scratch copy of
 Steam 1.67 `TS3W.exe` (link stamp `0x52DEC247`, image size `0xE5A000` checked), xref scan of direct calls. No game run,
 nothing wired, no address added to the code.
@@ -390,3 +393,62 @@ and `World.OnAddLotPostLoadCallback`; no script call makes a lot except `World.C
 
 Order to build: B1 (decide: rewritten record or one-lot shift), B2, a probe behind a default-off switch on a one-lot
 region file (J11 of the slide handoff), then B3 / B4 from what the probe shows.
+
+### 13.1 Second read, and what is built (2026-12-04, later; branch `feature/g695-lots-1204`)
+
+Same image (stamp and size checked), capstone, direct-call scan; the twelve shapes the code checks at start are checked
+against the image by `tools/shape-rows-check.ts` (211 rows, 0 off). No game run. Handoff:
+`docs/handoff/g695-lots-1204.md`.
+
+**Reads.**
+
+| Topic | Read | Tag |
+|---|---|---|
+| B1, the frame | `Lot_Load 0xACF520(lot, ctx, idLo, idHi, keep)` has one direct caller, `0xACF9D0` (lot vtable `+0x18`), which passes keep 0. The record reader `0xAC68D0(lot, stream, idLo, idHi, keep)` has one caller, `0xACF727`. It writes the corner `lot+0x190..+0x19F` and the rotation `+0x1A0` when keep is 0 (`0xAC69C4`) and refuses a record version above `0x45` (`0xAC693E`). Everything `Lot_Load` builds from the place runs after that call returns: matrix `0xAB1F90` -> `0xAB8CF0` (`0xACF7CA`, `0xACF7D7`), index flag `0xC5FEC0` (`0xACF852`, writes `WM+0x1CC`), the lot terrain object `lot+0x290` (`0xA8F7C0`), the renderer job `0xAB4A20`, finish-load `0xACF170` (`0xACF8D8`). So adding the region's shift to `+0x190` / `+0x198` between the reader's return and `0xACF72C` is the same as a rewritten record | [verified] |
+| keep = 1 | keep 1 also makes finish-load skip the object layer `0xACE0D0` and six more calls (`0xACF280`, `0xACF2F2`). No caller passes 1 and what the skipped calls build is unread: not used | [verified] branches |
+| B1b, other lot resources | finish-load reads the lot routing `0x046A7235` (`0xAB4920` -> `0x82CA10`, under the routing lock `0x4E16F0`) and the lot point list `0x0DC1E525` (`0xB66220`, called at `0xACAA9F`). Both hold world positions in the file's frame (docs/063 §3). What the two loaders do with them is unread | [verified] call chain; effect unread |
+| Record versions | below `0x45` finish-load calls the routing manager (`0x834DC0` at `0xACF3CF`, and the block `0xACF3D4..0xACF480`); at `0x45` none of that runs | [verified] |
+| B2, the objects | `0xACE0D0` makes the object layer `lot+0x2D0` (0x58 bytes) and calls vtable `+0x24` at `0xACE19F` with the context's I/O set (`ctx+0x14`). LoadLots builds that set with `0x936EB0`, the reader `0x7D3C30` and `0xC6DF00` -> `0x9375A0(set, reader, 0)`: the three calls P1's page-in makes. The script context of a second package is therefore P1's own, checked as P1 checks it (`+0x40`, `+0x41`, `+0x42`) | [verified] |
+| Context values | LoadLots fills `{ package, a2, path (package vtable +0x28), a3, 0, I/O set }`. `ctx+0x04` goes to the stream context constructor `0x7D76F0` as its second argument; `ctx+0x0C` points at a stream context that `0x7D7780` copies into `lot+0x3A8` (0x16 bytes, no reference taken); the lot takes its own package reference (`lot+0x70`, `0xACF6C6`). The world load destroys its stream context after LoadLots (`0xC6D2A4`) | [verified]; the value 1 for `a2` [inferred]: P1's page-in passes 1 |
+| B3, ids | the factory's `0xC64230` registers nothing. It posts script event `0xD` (lot id, the answer of `0xC63BF0`), which is `World.OnLotAdded` -> `LotManager.AddLot`; that returns at once for a known id. A shell loads no object. Only the lot id must be new | [verified] native; script by decompile |
+| B4, EA's run-time create `0x792CA0` | `WM+0x40 = 1`; constructor; `0xACEB20`; `0xB0B970`; `0xAB2A90`; layer = `0xAFF070(WM, 1)`, which finds or makes the layer named "NHoodLotLayer" (`0xC60DA0`, factory kind 2, `0xC65CF0`); `layer+0x76 = 1`; the layer's vtable `+0x44` `0xAAA080` (parent `lot+0x10`, a reference, the child vector, and for a new lot `0xC65700`: `WM+0x1CC = 1` and the lot-added event); event `0x10`; `0x792140` (event `0x46`, `World.OnAddLotPostLoadCallback`: `Lot.PostWorldLoad`, `EnsureLotObjects`); the routing add `0x835110` when the routing manager has no entry; `0xAB22B0(lot, 1, 0)` (marks the lot changed); `0xC645F0(WM, 1, lot+0x154)` (`WM+0x46 = 1`, the rectangle pushed on the list `WM+0x48`) | [verified] |
+| B4, the world load's later steps | `0xC63180`: one world-level resource through `0xAABC00`, skipped when `WM+0x44` is set. `0xC5FB80`: the callback list of phase 8 (`0x936C90`). Job `0xC6AEB0`: index rebuild `0xC68680`, terrain update `0xC845C0`, then `WM+0x41 = 1`. None works on one lot's content | [verified] calls; scope [inferred] |
+| Failed node | `0xC65A20(WM, node, flag)` goes to the parent's vtable `+0x54` | [verified] |
+
+**Blockers now.**
+
+| # | State | What stands |
+|---|---|---|
+| B1 | settled by the read, built | the seam: the call at `0xACF727` goes through `EnRecThunk`, which adds the region's shift to the corner of the one lot in flight. No temporary package, no later lot pass |
+| B1b | **open** | lot routing and the point list of a region file are in the region's frame. A lot whose region file holds lot routing is refused (`lot-routing-frame`); `EnteredLots=3` takes it so a game job can measure it |
+| B2 | settled by the read, built | `BornThunk` answers "loaded" for the lot in flight: EA makes the empty object layer and nothing else. The I/O set is P1's |
+| B3 | settled for a shell, built | the lot id is checked against the world tree. Object ids matter at the page-in, which is not built |
+| B4 | read; five items left out | not called: `0x835110`, `0xAB22B0`, `0xC645F0`; not written: `WM+0x40`, `layer+0x76`. EA's run-time create uses all five, but who reads them is unread. The probe logs `WM+0x40` and `layer+0x76` before and after |
+| B5 | **open** | nothing here has run in a game. First run: job J11 of the handoff, a test world, never the release set |
+| B6 (new) | rule set, needs a game job | which lots: only lots on the region file's own born-skip list (P1's rules). The list is written by "born mark" in a session that loaded that region file as its world |
+| B7 (new) | **open** | a save: an entered shell is in no born manifest, so the session's saves are blocked while one exists |
+| B8 (new) | **open** | the leaving strip: the shell is not a "shell" for the R-9 gate or the script half. A slide that would drop it is refused (`r9-lot-in-leaving-strip`) or held |
+| B9 (new) | **open** | page-in of an entered lot: a born entry with the region file as its source and `EnPageRec` (minus the region's origin) as its shift record, which is the form `ShiftRead` already takes from `<page>.shift`. Waits for routing in the entered column (handoff slide-next-1204 §6.3) |
+
+**Built** (`[Rebase] EnteredLots`, default 0; needs `[PagedLots] Probe=1`, Steam 1.67):
+
+- `native/atlas/entercore.h` (pure): region frame, regions under the window, lot record, lot rectangle, the decision,
+  the lot rows of a package index. `native/atlas/test-enter` 45 checks; `tools/selftest/enter` 26 mutants, all caught.
+- `native/atlas/entered.inl`: `1` = plan, logging only (our own file reads; no EA call). `2` / `3` = the one-shell
+  probe: factory `0xC64420`, EA's run-time layer `0xAFF070` and add (vtable `+0x44`), the context as LoadLots fills it,
+  lot vtable `+0x18`, on 0 `0xC65A20`, then `0x792140`. One shell per session, saves blocked, twelve shapes checked
+  at start, stands down with the born self-check. The script half asks after every one-way slide that passed
+  (`BornMark` op 6, P1 version 6).
+- Region size and window size are one value read from the live terrain at use (cells x 256); no world-size constant.
+
+**What the game probe must measure (J11).** From the line `atlas:entered shell ...` and the game:
+1. the load answers 1 and nothing faults (`record-shift 1`, `object-layer-skip 1`, `loaded 1`, `objects 0`, `object
+   layer made`);
+2. the corner equals the record's corner plus the lot shift of the region line, and the cell bounds lie in the window;
+3. the lot is found by position (`index flag 1`, then a lot query at its centre) and shows its building at the right
+   place (screenshot);
+4. `WM+0x40` and `layer+0x76` before and after: whether EA's own calls set them;
+5. with `EnteredLots=3` on a lot with lot routing: whether a Sim routes on the lot as on a lot of the loaded world, and
+   where the routing manager's entry of the lot lies against the lot's matrix. No reader is built for that entry: the
+   lookup `0x829BC0` is called with different argument counts and its form is unread;
+6. an identity rebase and a quit to the main menu after the shell: no fault, no `MISMATCH`.
