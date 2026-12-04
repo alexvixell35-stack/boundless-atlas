@@ -200,6 +200,16 @@ static int g_r9NoWorld;             // the last R-9 gate that planned: 1 = the e
 
 // Slots that hold a wrapped cell after R-8 rotates by (sx, sz) cells: the source column or row left the grid.
 static int R9Plan(int cols, int rows, int dx, int dz, const int shift[2], R9State& st = g_r9) {   // st: StripPrebuild plans ahead
+  mwm::Rect rc;
+  if (MkTab(cols, rows, &rc)) {   // MW-2: the entered strip of the armed rectangle (mwm::StripPlan: the same nine fields)
+    static_assert(offsetof(R9Cell, res) == sizeof(mwm::Cell), "R9Cell starts with the fields of mwm::Cell");
+    mwm::Cell* c = (mwm::Cell*)malloc(sizeof(mwm::Cell) * kR9Cap); st.n = 0;
+    if (!c) return -1;
+    const int n = mwm::StripPlan(cols, rows, rc, dx, dz, shift, c, kR9Cap);
+    for (int i = 0; i < n; i++) { memset(&st.c[i], 0, sizeof st.c[i]); memcpy(&st.c[i], &c[i], sizeof(mwm::Cell)); }
+    free(c); if (n > 0) st.n = n;
+    return n < 0 ? -1 : n;
+  }
   const int sx = dx / 256, sz = dz / 256; st.n = 0;
   for (int j = 0; j < rows; j++) for (int i = 0; i < cols; i++) {
     const int fi = i - sx, fj = j - sz;
@@ -215,6 +225,7 @@ static int R9Plan(int cols, int rows, int dx, int dz, const int shift[2], R9Stat
   return st.n;
 }
 static bool R9InLeaving(int cols, int rows, int dx, int dz, int x, int z) {
+  mwm::Rect rc; if (MkTab(cols, rows, &rc)) return mwm::InLeaving(rc, dx, dz, x, z);   // MW-2: the slot's own leaving strip
   if (x < 0 || z < 0) return false;
   const int i = x / 256, j = z / 256;
   if (i < 0 || i >= cols || j < 0 || j >= rows) return false;
@@ -252,7 +263,8 @@ static int R9Gate(const Item* L, int nL, int dx, int dz, int oneWay) {
   // F16 (G-637): the grid half sizes a region as cols * 256 m on both axes (R9GridOf, R9GridShape, the type map and blend
   // moves, R9RegionPath below), while the slot grid uses rows for z: a non-square terrain is refused, not mis-sized
   if (s.cols != s.rows) R9_NO("r9-grid-not-square");
-  if (R9Plan(s.cols, s.rows, dx, dz, g_ttShift) < 0) R9_NO("r9-strip-too-large");
+  { const int tsh[2] = { MkTtShift(0), MkTtShift(1) };   // MW-2: with a mask, the armed slot's terrain frame
+    if (R9Plan(s.cols, s.rows, dx, dz, tsh) < 0) R9_NO("r9-strip-too-large"); }
   for (int i = 0; i < nL; i++) {
     if (L[i].holder != H_LOT) continue;
     const DWORD l = L[i].p;
@@ -319,8 +331,8 @@ static void R9Free() { g_r9Prepped = 0; R9GridFree(); R9TablesFree(); for (int i
 // ---- build: one cell, EA's teardown then EA's load-time build at (x, z), source (sx, sz) ----
 static void R9ModelSwap(DWORD old, DWORD now) {
   for (int i = 0; i < g_tt.nModel; i++) if (g_tt.model[i] == old) {
-    if (!now) { g_tt.nModel--; g_tt.model[i] = g_tt.model[g_tt.nModel]; g_tt.mox[i] = g_tt.mox[g_tt.nModel]; g_tt.moz[i] = g_tt.moz[g_tt.nModel]; return; }
-    const float rx = (float)(g_ttShift[0] - g_tt.s0[0]), rz = (float)(g_ttShift[1] - g_tt.s0[1]);   // TtModels adds these back
+    if (!now) { g_tt.nModel--; g_tt.model[i] = g_tt.model[g_tt.nModel]; g_tt.mox[i] = g_tt.mox[g_tt.nModel]; g_tt.moz[i] = g_tt.moz[g_tt.nModel]; g_tt.mcell[i] = g_tt.mcell[g_tt.nModel]; return; }
+    const float rx = TtModelShift(0), rz = TtModelShift(1);   // TtModels adds these back
     float fx = RF(now + 0xB0) - rx, fz = RF(now + 0xB8) - rz; g_tt.model[i] = now; memcpy(&g_tt.mox[i], &fx, 4); memcpy(&g_tt.moz[i], &fz, 4); return;
   }
 }

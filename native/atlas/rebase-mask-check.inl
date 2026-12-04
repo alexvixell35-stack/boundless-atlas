@@ -153,6 +153,75 @@ static void SelfCheckMaskTt() {
   g_tt = tt0; g_mk = m0; g_mkForce = f0; g_mkBack = b0; g_r.mkSet = set0; g_r.mkEx[0] = ex0; g_r.mkEx[1] = ex1; g_inferred = inf0; g_terrainSlide = ts0; g_ttActive = act0; g_ttShift[0] = sh0; g_ttShift[1] = sh1;
   g_r.win[0] = w0; g_modelWrite = mw0; g_ttRuns = runs0;
 }
+// R-9 on a rectangle: the 4 x 4 cell fake as two slots of 2 x 4 cells; the west one slides a cell west alone, one way.
+// Its strip is planned, built and rolled back inside the slot, with EA's builders faked as in SelfCheckR9.
+static void SelfCheckMaskR9() {
+  static TtState tt0; tt0 = g_tt;
+  const MkState m0 = g_mk; const int f0 = g_mkForce, b0 = g_mkBack, set0 = g_r.mkSet, ex0 = g_r.mkEx[0], ex1 = g_r.mkEx[1], sb0 = g_stripBuild, ts0 = g_terrainSlide, ok0 = g_r9ShapeOk, inf0 = g_inferred,
+            gt0 = g_r9GridTest, act0 = g_ttActive, sh0 = g_ttShift[0], sh1 = g_ttShift[1], nw0 = g_r9NoWorld, pn0 = g_r9PoolN;
+  const Win w0 = g_r.win[0]; void (*mw0)(DWORD, const float*) = g_modelWrite; BYTE* const pool0 = g_r9Pool;
+  int* const h0 = g_mkH; int* const hb0 = g_mkHBuf; const int hc0 = g_mkHCols, hr0 = g_mkHRows;
+  const LONG c0[6] = { g_r9Gates, g_r9Ready, g_r9Refused, g_r9Built, g_r9Undone, g_ttRuns };
+  auto dt0 = g_r9Dtor; auto ct0 = g_r9Ctor; auto st0 = g_r9Stream; auto cl0 = g_r9Clone; auto sa0 = g_r9ShapeAdd; auto sr0 = g_r9ShapeRemove; auto mr0 = g_r9ModelRemove;
+  auto db0 = g_r9DescBuild; auto ha0 = g_r9Has; auto gr0 = g_r9GetRes; auto rl0 = g_r9Release; auto shl0 = g_r9Shell;
+  Snap* const snap0 = g_snap; const int nSnap0 = g_nSnap; Item* const p0 = g_r.items[PS_P]; const int np0 = g_r.n[PS_P];
+  g_stripBuild = 1; g_terrainSlide = 1; g_r9ShapeOk = 1; g_inferred = 1; g_modelWrite = TtFakeModelWrite; g_r9GridTest = 1; g_ttShift[0] = g_ttShift[1] = 0;
+  g_r9Dtor = FkDtor; g_r9Ctor = FkCtor; g_r9Stream = FkStream; g_r9Clone = FkClone; g_r9ShapeAdd = FkShapeAdd; g_r9ShapeRemove = FkShapeRemove;
+  g_r9ModelRemove = FkModelRemove; g_r9DescBuild = FkDescBuild; g_r9Has = FkHas; g_r9GetRes = FkGetRes; g_r9Release = FkRelease; g_r9Shell = FkShell; g_r9ShellLot = 0;
+  g_mkForce = 0; g_mkBack = 0; g_mkH = NULL; g_mkHBuf = NULL; g_r.mkSet = 0;
+  g_r9Pool = (BYTE*)TtZ(0x300 * 256); g_r9PoolN = 0;
+  BYTE* flags = (BYTE*)TtZ(0x1C0); RD(A32(flags) + 0x1B4) = 1;
+  TtFake a; memset(&a, 0, sizeof a); TtFakeBuild(a, 0);
+  RD(A32(a.owner) + 0x14) = A32(flags); RD(A32(a.td) + 0x34) = 10;
+  const Win w = { 0.0f, 1024.0f, 0.0f, 1024.0f }, ws = { 0.0f, 512.0f, 0.0f, 1024.0f }; g_r.win[0] = w;   // ws: the slot's own window (the item passes test it)
+  const int n = kFc * kFr; Item ci[kFc * kFr], sh[kFc * kFr];
+  for (int i = 0; i < n; i++) {
+    ci[i].p = RD(A32(a.vec) + 4 * i); ci[i].a = 0; ci[i].id = i; ci[i].holder = H_CELL;
+    sh[i].p = R9Alloc(0x20); sh[i].a = 0; sh[i].id = 100 + i; sh[i].holder = H_SHAPE; RD(ci[i].p + 0x70) = sh[i].p; }
+  static BYTE pos0[kFc * kFr][0x50], dpos0[kFc * kFr][0x30];
+  for (int i = 0; i < n; i++) { memcpy(pos0[i], (void*)(DWORD_PTR)ci[i].p, 0x50); memcpy(dpos0[i], a.desc + 0x70 * i, 0x30); }
+  const mwm::Rect west = { 0, 0, 2, 4 };
+  g_mk.slot = 1; g_mk.r = west; g_mk.cols = 4; g_mk.rows = 4;
+  const bool gate = TtGateW(a, -256, 0, w, sh, n) == 0 && g_ttActive == 1;
+  const int ready = R9Gate(NULL, 0, -256, 0, 1);
+  Chk(gate && ready == 1 && g_r9.n == 4 && g_r9.c[0].slot == 1 && g_r9.c[3].slot == 13 && g_r9.c[0].x == 256 && g_r9.c[0].sx == 512 && g_r9.c[0].ox == -256 && g_r9.c[0].osx == 0,
+      "mask R-9: the gate plans the slot's own entered column (cell column 1, source x 512; the whole window would enter column 3)");
+  Chk(R9InLeaving(4, 4, -256, 0, 100, 300) && !R9InLeaving(4, 4, -256, 0, 300, 300) && !R9InLeaving(4, 4, -256, 0, 600, 300), "mask R-9: the leaving strip is the slot's west column; nothing of the other slot leaves");
+  for (int i = 0; i < n; i++) R7Add(ci[i].p, (int)RD(ci[i].p + 4), (int)RD(ci[i].p + 8));
+  int movedCells = 0; for (int i = 0; i < n; i++) movedCells += Apply(ci[i], ws, -256.0f, 0.0f);
+  const bool r8 = TtTables(-256.0f, 0.0f) && TtGrid(A32(a.G), 32, -256.0f, 0.0f);
+  static Snap snaps[2 * kFc * kFr]; memset(snaps, 0, sizeof snaps);
+  for (int i = 0; i < n; i++) for (int k = 0; k < 2; k++) { Snap& x = snaps[2 * i + k]; x.off = (WORD)(k ? 0x18 : 0x10); x.addr = sh[i].p + x.off; x.old = RD(x.addr); x.holder = H_SHAPE; x.id = sh[i].id; }
+  g_snap = snaps; g_nSnap = 2 * n; g_r.items[PS_P] = sh; g_r.n[PS_P] = n;
+  Chk(movedCells == 8 && r8 && R9Build() == 1 && g_r9.built == 4 && R9Check() == 0, "mask R-9: the slot's strip is built: every entered cell at its slot, its shape listed, its source as planned");
+  bool east = true, kept = true;
+  for (int i = 0; i < n; i++) { int sx = 0, sz = 0; R7Src(ci[i].p, &sx, &sz);
+    if (i % 4 >= 2) east &= !memcmp(pos0[i], (void*)(DWORD_PTR)ci[i].p, 0x50) && !memcmp(dpos0[i], a.desc + 0x70 * i, 0x30) && RD(A32(a.vec) + 4 * i) == ci[i].p && sx == 256 * (i % 4) && sz == 256 * (i / 4);
+    else if (i % 4 == 1) kept &= RD(A32(a.vec) + 4 * (i - 1)) == ci[i].p && (int)RD(ci[i].p + 4) == 0 && sx == 256 && sz == 256 * (i / 4); }
+  Chk(east, "mask R-9: the other slot's cells, descriptors and source keys are as before");
+  Chk(kept && mwm::ShiftAt(g_mkH, 4, 4, 100, 100, 0) == -256 && mwm::ShiftAt(g_mkH, 4, 4, 600, 100, 0) == 0 && g_ttShift[0] == 0,
+      "mask R-9: the slot's kept cell stands one cell west and keeps its source; the step is the slot's extra (place - extra = source)");
+  // rollback: the strip undone, the cells and R-8 back
+  const bool undo = R9Undo() == 1;
+  g_snap = snap0; g_nSnap = nSnap0; g_r.items[PS_P] = p0; g_r.n[PS_P] = np0;
+  for (int i = 0; i < n; i++) Apply(ci[i], Moved(ws, -256.0f, 0.0f), 256.0f, 0.0f);
+  g_mkBack = 1; const bool r8b = TtTables(256.0f, 0.0f) && TtGrid(A32(a.G), 32, 256.0f, 0.0f); g_mkBack = 0;
+  bool back = true, dback = true, srcOk = true;
+  for (int i = 0; i < n; i++) { int sx = 0, sz = 0;
+    back &= !memcmp(pos0[i] + 4, (void*)(DWORD_PTR)(ci[i].p + 4), 0x18) && !memcmp(pos0[i] + 0x40, (void*)(DWORD_PTR)(ci[i].p + 0x40), 0x10);
+    static const int kD[] = { 0, 4, 8, 0xC, 0x10, 0x14, 0x20, 0x28 };
+    for (int k = 0; k < 8; k++) dback &= !memcmp(dpos0[i] + kD[k], a.desc + 0x70 * i + kD[k], 4);
+    R7Src(ci[i].p, &sx, &sz); srcOk &= sx == (int)RD(ci[i].p + 4) && sz == (int)RD(ci[i].p + 8); }
+  Chk(undo && r8b && back && dback && srcOk && mwm::ShiftAt(g_mkH, 4, 4, 100, 100, 0) == 0, "mask R-9: the rollback puts every cell and descriptor back, source keys = own keys, the slot's extra 0");
+  R9Free(); R7Reset("self-check");
+  TtFakeFree(a); _aligned_free(flags); _aligned_free(g_r9Pool); g_r9Pool = pool0; g_r9PoolN = pn0;
+  free(g_mkHBuf); g_mkH = h0; g_mkHBuf = hb0; g_mkHCols = hc0; g_mkHRows = hr0;
+  g_tt = tt0; g_mk = m0; g_mkForce = f0; g_mkBack = b0; g_r.mkSet = set0; g_r.mkEx[0] = ex0; g_r.mkEx[1] = ex1; g_stripBuild = sb0; g_terrainSlide = ts0; g_r9ShapeOk = ok0; g_inferred = inf0;
+  g_r9GridTest = gt0; g_ttActive = act0; g_ttShift[0] = sh0; g_ttShift[1] = sh1; g_r9NoWorld = nw0; g_r.win[0] = w0; g_modelWrite = mw0;
+  g_r9Gates = c0[0]; g_r9Ready = c0[1]; g_r9Refused = c0[2]; g_r9Built = c0[3]; g_r9Undone = c0[4]; g_ttRuns = c0[5];
+  g_r9Dtor = dt0; g_r9Ctor = ct0; g_r9Stream = st0; g_r9Clone = cl0; g_r9ShapeAdd = sa0; g_r9ShapeRemove = sr0; g_r9ModelRemove = mr0;
+  g_r9DescBuild = db0; g_r9Has = ha0; g_r9GetRes = gr0; g_r9Release = rl0; g_r9Shell = shl0;
+}
 static void SelfCheckMask() {
   unsigned seed = 4242; auto rnd = [&seed](int n) { seed = seed * 1664525u + 1013904223u; return (int)((seed >> 8) % (unsigned)n); };
   // ---- blocker 3: the sub-grid rotation against Rotate (pass Rt: chunk table, colour index) and TtRot (R-8 tables, G) ----
@@ -259,4 +328,5 @@ static void SelfCheckMask() {
     free(g_mkHBuf); g_mkH = h0; g_mkHBuf = b0; g_mkHCols = c0; g_mkHRows = r0; g_ttShift[0] = s0; g_ttShift[1] = s1; g_r7Src = src0; g_r7Calls[7] = calls0; }
   SelfCheckMaskRt();
   SelfCheckMaskTt();
+  SelfCheckMaskR9();
 }

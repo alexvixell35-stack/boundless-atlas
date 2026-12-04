@@ -877,6 +877,16 @@ static int MkShiftStep(int cols, int rows, const mwm::Rect& r, int dx, int dz) {
   mwm::ShiftAdd(g_mkHBuf, cols, r, dx, dz);
   return 1;
 }
+// MW-2: is a mask armed for part of the grid (one slot slides alone)?
+static bool MkPart() { return g_mk.slot && !mwm::IsFull(g_mk.r, g_mk.cols, g_mk.rows); }
+// The armed slot's extra shift as it stood at the gate: read at the first ask of a run, which is before pass T steps the
+// slot's cells. 0 without a mask for part of the grid.
+static int MkGateExtra(int axis) {
+  if (!MkPart()) return 0;
+  if (!g_r.mkSet) { mwm::ShiftOf(g_mkH, g_mk.cols, g_mk.r, &g_r.mkEx[0], &g_r.mkEx[1]); g_r.mkSet = 1; }
+  return g_r.mkEx[axis];
+}
+static int MkTtShift(int axis) { return g_ttShift[axis] + MkGateExtra(axis); }   // the terrain frame of what a masked pass works on, at the gate
 #include "rebase-r7.inl"
 // §8.8.37: objects outside lots parked by the script half (GameObject.RemoveFromWorld: InWorld off and hidden flags only,
 // the object, its scene model and its physics shape stay in EA's lists and are shifted as usual). Their items leave the

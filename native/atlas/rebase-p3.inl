@@ -61,11 +61,7 @@ static Fp g_fp; static int g_fpSet; static LONG g_r6Seen, g_loadResets;
 static int g_gridKeys;                                // [Rebase] GridKeys
 // MW-2: the window shift of the content a masked pass works on: the whole window's plus the armed slot's extra as it
 // stood at the gate (read at the first ask of a run, which is before pass T steps the slot's cells)
-static int MkSlotShift(int axis) {
-  if (!g_mk.slot || mwm::IsFull(g_mk.r, g_mk.cols, g_mk.rows)) return g_shift[axis];
-  if (!g_r.mkSet) { mwm::ShiftOf(g_mkH, g_mk.cols, g_mk.r, &g_r.mkEx[0], &g_r.mkEx[1]); g_r.mkSet = 1; }
-  return g_shift[axis] + g_r.mkEx[axis];
-}
+static int MkSlotShift(int axis) { return g_shift[axis] + MkGateExtra(axis); }
 
 static void SeamFreeAll(const char* why) {
   if (g_nSeam && why) { g_seamDropped += g_nSeam; Log("seam stash: %d records dropped (%s)", g_nSeam, why); }

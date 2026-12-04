@@ -161,6 +161,7 @@ static bool SpIsBad(int dx, int dz) {
 // the plan R9Gate makes for (dx, dz) now; NULL when that step has no strip to build (out of range, too large, not square)
 static StripPre* SpMake(int dx, int dz, int cols, int rows) {
   if (cols != rows) return NULL;
+  if (MkPart()) return NULL;   // MW-2: strips are built ahead for the whole window's next step only
   StripPre* p = (StripPre*)calloc(1, sizeof(StripPre));
   if (!p) return NULL;
   p->dx = dx; p->dz = dz; p->shift[0] = g_ttShift[0]; p->shift[1] = g_ttShift[1]; p->cols = cols; p->rows = rows; p->db = g_r9Db;
@@ -259,6 +260,7 @@ static int SpReady(int dx, int dz) { for (int i = 0; i < g_spN; i++) if (g_spLis
 // ---- the gate's side (sim thread, R9Gate) ----
 static StripPre* StripPreTake(int dx, int dz, const R9State& s) {
   StripPre* got = NULL;
+  if (MkPart()) return NULL;   // MW-2: a strip built ahead is the whole window's; one slot's step builds its own
   AcquireSRWLockExclusive(&g_spLock);
   for (int i = 0; i < g_spN && !got; i++) {
     StripPre* p = g_spList[i];

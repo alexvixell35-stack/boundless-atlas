@@ -133,6 +133,13 @@ static DWORD TtGridHash(DWORD G) {
 }
 
 // ---- the tables (end of pass T, one slice) ----
+// The shift TtModels holds the cell models at, relative to the gate: the whole grid's terrain shift since then, or with
+// a mask for part of the grid the armed slot's extra since then (MW-2). R9ModelSwap takes it off a rebuilt cell's model.
+static float TtModelShift(int axis) {
+  if (!MkPart()) return (float)(g_ttShift[axis] - g_tt.s0[axis]);
+  int ex = 0, ez = 0; mwm::ShiftOf(g_mkH, g_mk.cols, g_mk.r, &ex, &ez);
+  return (float)((axis ? ez : ex) - MkGateExtra(axis));
+}
 // rc (MW-2): only the models of the cells that stood in this rectangle at the gate
 static void TtModels(float sx, float sz, const mwm::Rect* rc = NULL) {   // sx, sz: the shift the models must stand at (relative to the gate)
   for (int i = 0; i < g_tt.nModel; i++) {
@@ -171,10 +178,9 @@ static int TtTables(float dx, float dz) {
   if (part) {
     // one slot moved: the grid's own rectangle (owner +0x148) and the whole grid's shift stand; the slot's cells get
     // the step as their extra (site H subtracts it), and only their models are written
-    MkSlotShift(0);   // the gate value is read before the table steps
+    MkGateExtra(0);   // the gate value is read before the table steps
     if (!MkShiftStep(g_tt.cols, g_tt.rows, rc, (int)dx, (int)dz)) return 0;
-    int ex = 0, ez = 0; mwm::ShiftOf(g_mkH, g_tt.cols, rc, &ex, &ez);
-    TtModels((float)(ex - g_r.mkEx[0]), (float)(ez - g_r.mkEx[1]), &rc);
+    TtModels(TtModelShift(0), TtModelShift(1), &rc);
     return 1;
   }
   DWORD r = g_tt.owner + 0x148;
