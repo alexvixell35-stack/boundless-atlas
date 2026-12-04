@@ -474,13 +474,17 @@ most of the gain (dense-drive 300 lot-seconds); 60 s adds waste for little. Defa
 ### 12.4 Not built, and why
 
 - AsyncLoader resource prefetch (G-641): the read-ahead warms the file cache without an EA call.
-- Tick sampling for the frame-target gate: no per-tick hook in the script half; loader A paces its own slices.
+- (closed 2026-12-04, not run) Tick sampling for the frame-target gate: `[Stream] TickGateMs=0` (off). With it on,
+  the P1 poll task times one sim tick per loop in live, unpaused play (`Predict.SampleTick`) and no speculative
+  page-in starts while the average is above the gate; `atlas:stream tick-gate hold|clear`.
 - (closed 2026-11-27) A speculative page-in in flight that a household Sim then needs is promoted in place
   (`PredictCore.InFlight`, `Predict.Recheck` in `Born.PageIn`): its reason becomes the household reason, `HurryMs`
   counts from the promotion, the page-in line and back-off see the household reason; `atlas:stream promote lot=0x..
   why=..` and `promoted` in the summary.
 - Demotion actuators for the retention policy (§13): no live page-out of a born lot exists; the gate and its log lines
   are live, the demotion order is in the core with its checks.
+- (2026-12-04, not run) First demotion actuator: re-cloud on demand (docs/071, `[Stream] Recloud=0`): under the
+  retention trigger one loaded far lot at a time is paged out through P1 and pages in again on approach.
 
 ### 12.5 PS-8 queue (dry run only)
 

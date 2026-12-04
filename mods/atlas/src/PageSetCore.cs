@@ -78,5 +78,13 @@ namespace Atlas
             }
             return r;
         }
+
+        // Save gate (docs/071 order of work 1): the page is the only copy of a dropped lot's objects and it is session
+        // data, so a save written while the lot is dropped holds the lot empty for good. True = refuse the save or the
+        // trip. stage as in PagedLots (2 = dropped); loaderInFlight = loader A is paging the lot in, its save drain
+        // finishes the lot before EA writes (docs/023 §9.10.1). A travel save cannot be refused: the trip gate
+        // ("travel-start") refuses before it.
+        public const int kStageDropped = 2;
+        public static bool SaveRefused(int stage, bool loaderInFlight) { return stage == kStageDropped && !loaderInFlight; }
     }
 }
