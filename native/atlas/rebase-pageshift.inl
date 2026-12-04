@@ -39,6 +39,8 @@ static int PageShiftEnd(DWORD svc, DWORD bit, int* inexact) {
     if (!OneUlp(x, dx) || !OneUlp(z, dz)) continue;
     if (!Exact(x, dx) || !Exact(z, dz)) (*inexact)++;
     RF(p + 0x20) = Sh(x, dx); RF(p + 0x28) = Sh(z, dz); moved++;
+    const DWORD q = it[i].a;   // G-687: the pose root follows (EA would copy the transform in at the next animation update)
+    if (q && OneUlp(RF(q), dx) && OneUlp(RF(q + 8), dz)) { RF(q) = Sh(RF(q), dx); RF(q + 8) = Sh(RF(q + 8), dz); }
   }
   free(it); PsFree();
   return n < 0 ? -1 : moved;
@@ -47,11 +49,13 @@ static int PageShiftEnd(DWORD svc, DWORD bit, int* inexact) {
 void AtlasRebaseShiftNow(int out[2]) { out[0] = g_shift[0]; out[1] = g_shift[1]; }
 int AtlasRebasePageInBegin(int recX, int recZ) {
   if (!Readable(kObjSvcPP, 4) || !Readable(kTransformBitP, 4)) return 0;
+  g_animBit = AnimBitLive();
   return PageShiftBegin(RD(kObjSvcPP), RD(kTransformBitP), g_shift[0] - recX, g_shift[1] - recZ);
 }
 int AtlasRebasePageInEnd(int* inexact) {
   *inexact = 0;
   if (!Readable(kObjSvcPP, 4) || !Readable(kTransformBitP, 4)) { PsFree(); return 0; }
+  g_animBit = AnimBitLive();
   return PageShiftEnd(RD(kObjSvcPP), RD(kTransformBitP), inexact);
 }
 

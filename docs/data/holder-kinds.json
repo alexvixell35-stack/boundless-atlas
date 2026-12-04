@@ -54,9 +54,11 @@
     { "id": "rig-pose",
       "kind": "Rig pose root of animated objects and Sims",
       "half": "native",
-      "selfCheck": null,
-      "status": "gap",
-      "gap": "G-687",
+      "literal": "G-687 pose roots: %d of %d objects (animation bit 0x%lX) shift with their transform in pass O",
+      "sample": "atlas:rebase G-687 pose roots: 120 of 1200 objects (animation bit 0x4) shift with their transform in pass O",
+      "regex": "^atlas:rebase G-687 pose roots: \\d+ of [1-9]\\d* objects \\(animation bit 0x[1-9A-F][0-9A-F]*\\) shift with their transform in pass O$",
+      "selfCheck": "G-687 pose: root shifts with the transform, y and z kept",
+      "status": "covered",
       "runs": [
         "slide"
       ]
@@ -64,9 +66,11 @@
     { "id": "steer-history",
       "kind": "Steering avoidance field history list",
       "half": "native",
-      "selfCheck": null,
-      "status": "gap",
-      "gap": "G-688",
+      "literal": "G-688 steering: agents %d, owners moved %d, history notices %d, unknown vtables %d (%s)",
+      "sample": "atlas:rebase G-688 steering: agents 14, owners moved 12, history notices 12, unknown vtables 0 (one-way)",
+      "regex": "^atlas:rebase G-688 steering: agents \\d+, owners moved \\d+, history notices \\d+, unknown vtables 0 \\((one-way|round trip: history kept)\\)$",
+      "selfCheck": "G-688 steer: notice per moved agent only, unknown vtable counted",
+      "status": "covered",
       "runs": [
         "slide"
       ]

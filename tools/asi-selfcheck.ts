@@ -52,7 +52,7 @@ async function run(p: string, o: Opts): Promise<boolean> {
     copyFileSync(src, join(dir, 'atlas.asi'));
     const code = await new Promise<{ status: number | null; timedOut: boolean }>(res => {
       const t0 = Date.now();
-      const c = spawn('C:\Windows\SysWOW64\rundll32.exe', [`atlas.asi,${o.exp}`], { cwd: dir, windowsHide: true, stdio: 'ignore' });
+      const c = spawn('C:\\Windows\\SysWOW64\\rundll32.exe', [`atlas.asi,${o.exp}`], { cwd: dir, windowsHide: true, stdio: 'ignore' });
       let timedOut = false;
       const tick = setInterval(() => {
         let last = '';
@@ -61,7 +61,8 @@ async function run(p: string, o: Opts): Promise<boolean> {
       }, PROGRESS_MS);
       const kill = setTimeout(() => { timedOut = true; spawn('taskkill', ['/T', '/F', '/PID', String(c.pid)], { stdio: 'ignore' }); }, o.timeout * 1000);
       c.on('exit', status => { clearInterval(tick); clearTimeout(kill); res({ status, timedOut }); });
-      c.on('error', () => { clearInterval(tick); clearTimeout(kill); res({ status: null, timedOut }); });
+      // a spawn failure (bad path, blocked binary) must fail the run, not read as "no atlas.log": status -1 takes the crash branch
+      c.on('error', e => { clearInterval(tick); clearTimeout(kill); console.log(`SPAWN ERROR rundll32: ${e.message}`); res({ status: -1, timedOut }); });
     });
     if (code.timedOut) { console.log(`TIMEOUT after ${o.timeout}s`); bad = true; }
     // a crash (0xC0000005) leaves only the first log line: no FAIL line to find, so the exit status itself fails the run

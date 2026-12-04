@@ -14,7 +14,7 @@ keys, Rd), docs/049 §3.5; the Atlas sources on main (`native/atlas/rebase*.inl`
 a script census of the local decompile (field types that can hold a world position, spawners, broadcasters). The native
 writer census was not redone here: the gap sweeps of §8.8.19-§8.8.21 are the latest one (open question Q-070-1).
 
-Counts: 46 kinds: **36 covered, 6 gaps, 4 not in scope.**
+Counts: 46 kinds: **38 covered, 4 gaps, 4 not in scope** (G-687 and G-688 closed 2026-12-04, RB_VERSION 21).
 
 ## Table
 
@@ -27,8 +27,8 @@ Method: S = shift in place, R = rebuild, P = park, I = ignore. Self-checks are `
 | obj-pass | per-pass counts | rebase.cpp `kPass` | log only | `split: every pass in exactly one phase` | `pass %s done dir %d: items %d, shifted %d` (rebase.cpp:1040) | covered |
 | phys-shape | physics shapes, loose quadtree, top binade | realm `[0x11CF490]+8`, insert `0x6818F0` [verified 006] | S pass P + re-insert; one-way edge values rounded (§8.8.40, §8.8.43) | `§8.8.43 precheck: one-way +256 rounds` | `precheck: exact %d, inexact %d, rounded (one-way) %d` (rebase.cpp:3094) | covered |
 | uh-binade | UH holders in the top binade | UH-7 route points | S, rounded one-way | `§8.8.43 UH: one-way rounds a route point` | `UH-7 gate: routes %ld, points in the window %ld, values %d, rounded one-way values so far %ld` (rebase-uh.inl:310) | covered |
-| rig-pose | rig pose root | animation component `+0x24` block, compare and publish `0x940430` -> `0x959670` [verified V-022-15] | none found in rebase*.inl [inferred] | none | none | **gap G-687** |
-| steer-history | steering avoidance history list | field `+0x10C`, history `+0x14`; teleport notice `0x85B430` [verified V-022-13] | none: no call of the notice in the sources [inferred] | none | none | **gap G-688** |
+| rig-pose | rig pose root | animation component (bit `[0x11DC484]`) `+0x24` block; `0x940430` copies the transform into the root when they differ (`0x9405CC..0x940664`), publishes it at `0x94118B` [verified 12-04] | S, pass O: root x / z as object slots `+0x2400` / `+0x2408`; page-in shift too | `G-687 pose: root shifts with the transform, y and z kept` | `G-687 pose roots: %d of %d objects (animation bit 0x%lX) shift with their transform in pass O` (rebase.cpp) | covered |
+| steer-history | steering avoidance history list | field ptr = component `+0x10C` (agent `+0x104`), history `+0x14`; teleport notice `0x85B430` [verified 12-04] | R: EA's notice per agent whose owner moved, one-way, sim thread at the gate | `G-688 steer: notice per moved agent only, unknown vtable counted` | `G-688 steering: agents %d, owners moved %d, history notices %d, unknown vtables %d (%s)` (rebase.cpp) | covered |
 | audio | audio emitter cache | audio component `+0x10..+0x1C`; `0x9436A0` re-reads the transform [verified V-022-33] | I: EA corrects it next audio update | `objects: listed` | pass O line | covered |
 | scene-model | scene models, scene quadtree placement | writer `0x6FCF50` [verified §8.7.7] | S through EA's writer, pass V / SplitRender | `split view: models in view` | `lists P2: scene models %d roots` (rebase.cpp:3083) | covered |
 | culls | culls and frustums | main, mirror, shadow, reflection culls (§8.8.36, PR #56) | view test, commit frame | `no stale model in mirror, shadow and reflection culls` | `Rd passes: unmoved models in mirror / shadow / reflection culls %d` (rebase-split.inl:139) | covered |
@@ -72,10 +72,10 @@ Method: S = shift in place, R = rebuild, P = park, I = ignore. Self-checks are `
 
 ## New gaps (docs/030)
 
-- G-687 rig pose root: no rebase code touches the pose block; `0x940430` publishes the pose root to the transform on the
-  next animation update, so an animated object may snap back by the step. Fix: shift the pose root in pass O (§8.7.2 row).
-- G-688 steering history: the teleport notice `0x85B430` is not called after the slide; the history list keeps old-frame
-  points. Fix: call the notice per moved agent in pass O (§8.2 steering row).
+- G-687 rig pose root, **closed 2026-12-04** (§G-687 below): the snap-back cannot happen through `0x940430` [verified]: it
+  re-reads the transform before it publishes. The root is shifted with the transform anyway, so the block never holds an
+  old-frame value. Proof line and self-check in the table.
+- G-688 steering history, **closed 2026-12-04** (§G-688 below): EA's notice per moved agent after a one-way slide.
 - G-689 position-keyed collections: refused, not re-keyed; a live save with an entry refuses a one-way slide. Fix: re-key
   (take out, shift, insert) the three known dictionaries, clear the routable cache.
 - G-690 task-stack locals: the §8.5 household stack scan is not built, so a household task's local position is not checked.
@@ -87,5 +87,38 @@ Method: S = shift in place, R = rebuild, P = park, I = ignore. Self-checks are `
 
 - Q-070-1: native writer census of world-position fields (REA over TS3W.exe 1.67) not redone in this pass; the gap sweeps
   §8.8.19-§8.8.21 are the last one. G-691 is the runtime net for what a census misses.
-- Q-070-2: G-687 and G-688 are inferred from the sources only; confirm in the disassembly or with a one-way slide next to an
-  animated Sim.
+- Q-070-2: answered 2026-12-04 in the disassembly (below). Open: a one-way slide next to an animated Sim in a live job
+  (the proof lines above), and which EA code calls the steering virtual `+0x34` (not found by a direct-call scan).
+
+## G-687 and G-688 in the disassembly (Steam 1.67, capstone, 2026-12-04)
+
+G-687, rig pose root:
+- The pose block is `[anim + 0x24]` (`0x940448`), the animation component's owner `[anim + 4]`; the component bit is the
+  global `[0x11DC484]` (`0x941BD8`) [verified].
+- `0x940430` (animation update, `this` = animation component, `dt` on the stack) runs from the animation manager walk
+  `0x571AD0` / `0x942C50`, which `MonoScriptHost::Simulate` `0xD81840` calls (`0xD81A70`): the sim thread [verified].
+- At `0x9405CC..0x940664` it reads the transform (world component `[0x11E9158]`, position `0x7F1620`, rotation `0x580430`)
+  and when the position differs from the root `+0x00` by more than 1.53e-5 on x, y or z, or the rotation from `+0x20`, it
+  copies them into `+0x00` / `+0x10`. Root motion is then added to `+0x00` (`0x940CA3`) and `+0x00` / `+0x20` go to the
+  transform through `0x959670` at `0x94118B`, the only call of `0x959670` in the animation code [verified].
+- So an unshifted root would be re-synced, not published back: no snap-back [verified]. EA also syncs the root from the
+  transform in `0x941B30`, the handler `0x941BD0` of object events 0, 1, 2 and 7 (registered at `0x942FC0`) [verified].
+- Fix: the root's x / z (`+0x00` / `+0x08`) are slots of the object item (`Item::a` = the block, 16-byte aligned blocks
+  only), so snapshot, precheck, one-way want, round trip, rollback and verify cover them like the transform. The page-in
+  shift (`PageShiftEnd`) moves them with the transform. Shape entries `0x941BD8`, `0x9405C3`.
+
+G-688, steering history:
+- `0x85B430` is `thiscall` on the avoidance field, no argument, plain `ret`: it frees every node of the circular list at
+  `+0x14` (EA's free `0x4E3F70`), resets the head and sets `+0xA5` = 1; nothing else [verified].
+- Callers: `0x9549B0` (`mov ecx, [ecx + 0x10C]; jmp 0x85B430`, the steering component's virtual `+0x34` and `+0x38`,
+  vtable `0x1044618`), `0x956833` (agent virtual `0x9566C0`, a mode change other than 3), `0x853E8E` / `0x853F10` and the
+  field update `0x85D980` itself (`0x85DB5C`, on a flag change) [verified]. The agent of the locomotion list is the
+  component + 8: field at agent `+0x104` (`0x956827`), owner at agent `- 4` (`0x9566ED`) [verified].
+- The field update runs from the agent and steering updates (`0x853871`, `0x853DB2`, `0x9573B7`); the slide's gate parks
+  the sim thread, so no field update runs during it [inferred: the same assumption pass M rests on].
+- Fix: after a one-way slide commits, on the sim thread at the gate, each live agent whose component's `+0x34` is
+  `0x9549B0` and whose owner object moved in pass O (object slot with want != old) gets `0x85B430`; an unknown vtable is
+  counted in the proof line (the regex requires 0). A round trip leaves the history alone (positions back bit-exact).
+- Household: the notice is what EA does on a teleport; it only drops the history that would point at old-frame places.
+  A household Sim's position, route and lot are unchanged; its next avoidance steps start without history, as after
+  any EA teleport (bug-fix class, docs/030). Shape entries `0x85B430`, `0x9549B0`, `0x956827`.
