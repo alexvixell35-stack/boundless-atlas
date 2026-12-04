@@ -3160,10 +3160,43 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
   built from an already shifted object from one built from a not yet shifted one (pass O runs in one go while frames
   run). It needs a per-model owner check (model place against its object's place) [inferred, open: I-022-148].
   Rebase self-check: 851 checks, 0 failed (on main after PR #42).
+  **Fast turn: exact view (built 2026-12-04, branch `bugfix/slide-fast-turn-1204`; offline, no game run; SplitRender=1,
+  no new switch).** Replaces the frame-begin catch-up and its 0.27 x distance margin, which tested the last drawn frame's
+  frustum and missed turns over ~15 degrees per frame (I-022-147). Frame order [verified, capstone call scan, Steam 1.67]:
+  MainLoop step 4 `0x588E00` at `0xECAA50` (the S job; `RenderSystemService_Update 0x6E3620`: FrameDb consume `0x693780`,
+  whose camera record handler `0x96D030` rebuilds the camera via `0x961BB0`, then camera follow-ups `0x6E8500` ->
+  `0x96CAE0`), then `Renderer_BeginFrame 0x6EBB70` at `0xECAAE9` (pre-passes on stack cameras, e.g. `0x6DFEC0` ->
+  `0x962940` on `[esp+0x60]`; then the cull jobs), and `Renderer_CullMainView 0x6F1B00` builds its frustum at `0x6F1B1B`
+  with `CullFrustum_FromCamera 0x68D9E0` (this = frustum, arg = camera `[SceneManager+0x24]`, SceneManager
+  `[0x11D1860]` via `0x6E8330` / `0x6E8400`; ret 4) and culls with it. No direct call under BeginFrame (depth 4) writes the
+  main camera [verified; virtual calls not followed, inferred]. `0x68D9E0` stores only into its frustum (highest +0x41F,
+  with `0x68C360`; `0x962D10` writes none into the camera) [verified].
+  Catch-up (`SplitDrawTick`): a call-site hook before every `Renderer_BeginFrame` call (`0xECAAE9` MainLoop, `0xECA047`
+  Frame_RenderCallback / video capture, `0xECA2D4` window-message frame, `0x7EBBBD` scene window; all main thread), while
+  the R-set is unfinished (commit frame written or R-set running): the frustum is built by `0x68D9E0` from that camera
+  into Atlas's own 0x600-byte buffer, the same function on the same input as the cull; every unmoved model whose stale or
+  moved place is in it, and the rest of SplitOrder's in-view part, is written through pass V's writer and read back
+  (ModelCheck). A place is in view if a 16 m sphere at the model position or EA's world bound sphere (model +0x70, the
+  sphere the cull tests, docs/049) moved to that place is. Any turn size is covered: the test is the frame's own view.
+  Detector (`SplitCullSeen`): a hook on the `0x6F1B1B` call (any thread: cull jobs) tests every gate model still at its
+  gate value against the frustum the cull just built (read-only; the most in one cull of the frame); the next
+  frame-begin prints `split R view: frame F drawn with N in-view models unmoved (unmoved U, frustum yes|no)` (frustum no =
+  the cull site was not seen that frame). Working = N 0 on every line and `at draw: in-view unmoved 0` on the `Rd view`
+  line. Startup: `SplitRender view: pre-draw sites 4/4, cull detector on|off, exact catch-up on|off`; with fewer than 4
+  sites, or `0x68D9E0` / `0x68D130` bytes not as expected, the rest of the R-set is written at the first frame-begin (one
+  longer frame, never drawn stale). Not covered [inferred]: shadow / reflection passes cull with their own light cameras
+  (`0x6EBE30`, `0x6EA260`, `0x6EBF50`): a stale off-screen model could cast a stale shadow for a frame; the detector reads
+  the main cull only. Self-check: `no stale model at draw: the view jumps every frame (90 / 180 degree turns), every drawn
+  frame shows 0 in-view unmoved models, result equals the serial pass V`; contrasts `without the catch-up ...` and
+  `a catch-up on the last drawn frame's view (PR #43) shows stale models on a fast turn and the detector counts them
+  (mutation)` (detector = ground truth, 300 = 300); `EA's bound sphere +0x70 is tested at the place`; with the stale-place test removed (mutation) the first check fails (240 stale). Rebase self-check:
+  899 checks, 0 failed (rebased on main after PR #51).
+  Claims: V-022-162 with SplitRender=1 every model the main view draws while the R-set is unfinished is at its moved
+  place, for any camera turn [verified in code + self-check; frame order verified in disassembly; live: detector 0].
   Claims: V-022-160 with SplitRender=1 every not-yet-moved model whose stale or moved place is in the last drawn frustum
   (widened) is written before the next frame draws, and the detector counts exactly the stale in-view models a frame drew
   [verified in code + self-check]. I-022-147 a per-frame camera turn of up to 15 degrees is covered by the 0.27 x distance
-  margin [inferred; live: `split R view: ... drawn with 0 ...` on every line]. V-022-161 the late R-set start never shifts
+  margin [closed 2026-12-04: replaced by the exact view below, V-022-162]. V-022-161 the late R-set start never shifts
   a model, effect or fog record that was not listed at the end of the main S job [verified in code + self-check; closes
   I-022-145]. I-022-148 a model built by EA's frame update from an already shifted object during the sim passes O / Rt / M
   is shifted twice [inferred, open].
