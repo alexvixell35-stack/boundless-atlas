@@ -780,7 +780,25 @@ namespace Atlas
                 }
                 if (g.ItemComp != null && g.ItemComp.InventoryParent != null && g.ItemComp.InventoryParent.Owner is Sim) return at + "in a Sim's inventory";
             }
-            return null;
+            return PageSetGap(lot, ids);
+        }
+
+        // Seed writes every non-Sim object whose LotCurrent is the lot into the page, but drop, census and the id clash
+        // guard only know the native lot vector. An object in the first set and not the second (2026-12-04 SV dense lot:
+        // inventory contents suspected; verify found 2 extra objects and ErrorTrap found bookshelf inventories holding
+        // windows and a fridge) is paged in again while it still lives: never page such a lot.
+        static string PageSetGap(Lot lot, List<ulong> ids)
+        {
+            Dictionary<ulong, bool> vec = new Dictionary<ulong, bool>();
+            foreach (ulong id in ids) vec[id] = true;
+            int n = 0; StringBuilder first = new StringBuilder();
+            foreach (GameObject o in Sims3.Gameplay.Queries.GetObjects<GameObject>())
+            {
+                if (o == null || o.HasBeenDestroyed || o is Sim || o.LotCurrent != lot || vec.ContainsKey(o.ObjectId.Value)) continue; // same test as Seed
+                if (n++ < 4) first.Append(n == 1 ? "" : ", ").Append(o.GetType().Name).Append(' ').Append(o.ObjectId.Value.ToString("X16"))
+                    .Append(o.Parent != null ? " parent " + o.Parent.GetType().Name : "").Append(o.ItemComp != null && o.ItemComp.InventoryParent != null ? " in an inventory" : "");
+            }
+            return n == 0 ? null : n + " objects of the lot are outside the native lot vector (" + first + "): the page would hold them, the drop would not remove them";
         }
 
         // distance from a point to the lot: with [PagedLots] LotRect=1 (docs/058 G-666) to the nearest point of the lot
@@ -1355,7 +1373,7 @@ namespace Atlas
             {
                 Dictionary<string, bool> b = new Dictionary<string, bool>();
                 foreach (string s in sBefore) b[s] = true;
-                foreach (string s in now) { if (!b.Remove(s) && diffs++ < 20) Say("p1 verify: extra " + s); }
+                foreach (string s in now) { if (!b.Remove(s) && diffs++ < 20) Say("p1 verify: extra " + s + " " + TokenWhat(ulong.Parse(s.Substring(0, 16), System.Globalization.NumberStyles.HexNumber))); }
                 foreach (string s in b.Keys) if (diffs++ < 20) Say("p1 verify: missing " + s);
             }
             bool complete;
