@@ -171,7 +171,8 @@ namespace Atlas
             }
             Simulator.AddObject(t);
             Say("atlas:mw on track " + MwTrackCore.kVersion + " slots " + MwSlotsCore.kVersion + " world '" + world + "' TestTier=" + asked
-                + (why != null ? " REFUSED (" + why + ")" : t.mForced > 0 ? " (honoured: every location " + t.mForced + " m)" : "") + "; logging only");
+                + (why != null ? " REFUSED (" + why + ")" : t.mForced > 0 ? " (honoured: every location " + t.mForced + " m)" : "") + "; logging only"
+                + (t.mIsolate ? " except render isolation (Isolate=1)" : ""));
         }
 
         public static void Halt()
@@ -331,9 +332,12 @@ namespace Atlas
         void IsolateSet()
         {
             if (!AtlasNative.Has(AtlasNative.kMultiWindow)) return; // never call a missing internal call (icall-guard-check)
+            // the selected Sim as of now, not as of the last sample: the player may pick another Sim while the game is paused
+            Sim sel = PlumbBob.SelectedActor;
+            ulong id = sel != null ? sel.ObjectId.Value : 0;
             MwTrackCore.Location cam = null;
-            foreach (MwTrackCore.Location l in mTrack.Locations) if (l.Camera) cam = l;
-            if (cam == null) { IsolateOff("no camera location"); return; }
+            foreach (MwTrackCore.Location l in mTrack.Locations) if (id != 0 && l.Sims.Contains(id)) cam = l;
+            if (cam == null) { IsolateOff("no camera location (the selected Sim is in no location)"); return; }
             MwPageCore.Rect r = MwPageCore.LiveRect(cam.MinX, cam.MinZ, cam.MaxX, cam.MaxZ, cam.Tier / 2f);
             MultiWindowNative.Isolate(r.X0, r.Z0, r.X1, r.Z1, 1);
             mIsoApplied = true; mIsoSets++;
@@ -535,8 +539,15 @@ namespace Atlas
                         if (mFaults > 10) { Say("atlas:mw stopped after 10 faults"); mRunning = false; break; }
                     }
                 }
+                else if (mIsolate && now - mLast >= kEveryMs && IsolateState())
+                {
+                    // paused or in build mode: no sample, but the rectangle still follows the selected Sim
+                    mLast = now;
+                    try { IsolateSet(); } catch (Exception) { IsolateOff("fault"); }
+                }
                 Simulator.Sleep(1);
             }
+            IsolateOff("the tracker stopped");   // never leave a rectangle behind
             Simulator.DestroyObject(ObjectId);
         }
     }

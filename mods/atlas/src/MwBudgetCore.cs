@@ -150,9 +150,10 @@ namespace Atlas
                 }
                 Wins = next;
                 if (Camera() == null) RenderCutM = 0;
-                // required tiers are charged without asking; Pressure tells the caller to ask the §6.5 policy
+                // required tiers are charged without asking. Pressure tells the caller to ask the §6.5 policy: the required
+                // tiers do not fit Q, B does not cover their growth, or (below) B stays short with nothing optional left
                 float need = Math.Max(0f, Live() - HighWaterMB);
-                Pressure = (Known && BudgetMB - need < 0) || (fits != null && !fits(Tiers()));
+                Pressure = (Known && need > 0f && BudgetMB - need < 0) || (fits != null && !fits(Tiers()));
                 HighWaterMB = Math.Max(HighWaterMB, Live());
                 ChargedMB += need;
                 float spent = need;
@@ -183,6 +184,14 @@ namespace Atlas
                     }
                 }
                 LiveMB = Live();
+                if (Known && BudgetMB + Headroom < 0 && !Shrinkable()) Pressure = true;
+            }
+
+            bool Shrinkable()
+            {
+                foreach (Win w in Wins) if (!w.Camera && w.Tier > w.Required) return true;
+                Win cam = Camera();
+                return cam != null && (cam.Tier > cam.Normal || cam.Tier / 2 - RenderCutM > kRenderFloorM);
             }
 
             // one step down per update: the largest optional secondary tier, then the camera window to its normal tier,
@@ -216,6 +225,7 @@ namespace Atlas
                 return true;
             }
 
+            // B, live and the mark in one line; PRESSURE = ask the §6.5 policy
             public string Describe()
             {
                 System.Text.StringBuilder s = new System.Text.StringBuilder();

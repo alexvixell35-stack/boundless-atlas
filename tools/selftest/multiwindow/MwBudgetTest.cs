@@ -72,7 +72,7 @@ static partial class MwTest
         c.Update(In(39000, 870, 0), two, 0, 4096, Fits8192);
         Chk(c.Shrinks == 0, "budget: 9 s below zero: still nothing");
         c.Update(In(40000, 870, 0), two, 0, 4096, Fits8192);
-        Chk(c.Find(2).Tier == 1024 && c.Find(1).Tier == 2048 && c.Shrinks == 1 && c.BudgetMB == -30 && c.HighWaterMB == hw && c.Headroom > 30, "budget: after 10 s one step down, the secondary first; B and the high-water mark unchanged: " + c.Describe());
+        Chk(c.Find(2).Tier == 1024 && c.Find(1).Tier == 2048 && c.Shrinks == 1 && c.BudgetMB == -30 && c.HighWaterMB == hw && c.Headroom > 30 && !c.Pressure, "budget: after 10 s one step down, the secondary first; B and the high-water mark unchanged: " + c.Describe());
         c.Update(In(70000, 870, 0), two, 0, 4096, Fits8192);
         Chk(c.Find(2).Tier == 1024 && c.Shrinks == 1, "budget: B + headroom >= 0: the shrink stops");
         c.Update(In(71000, 3000, 0), two, 0, 4096, Fits8192);
@@ -86,13 +86,13 @@ static partial class MwTest
         c.Update(In(0, 3000, 0), lone, 0, 4096, null);
         long t = 0;
         for (int i = 0; i < 12; i++) { t += 21000; c.Update(In(t, 0, 0), lone, 0, 4096, null); }
-        Chk(c.Find(1).Tier == 2048 && c.RenderR == 768 && c.FogStartM == 640 && c.FogEndM == 1024 && c.Shrinks == 2, "budget: camera 4096 -> 2048, then the render radius to 768 m, no further: " + c.Describe());
+        Chk(c.Find(1).Tier == 2048 && c.RenderR == 768 && c.FogStartM == 640 && c.FogEndM == 1024 && c.Shrinks == 2 && c.Pressure, "budget: camera 4096 -> 2048, then the render radius to 768 m, no further: " + c.Describe());
         c.Clear();
         c.Update(In(0, 3000, 0), lone, 0, 4096, null);
         c.Update(In(1000, 0, 0), lone, 0, 4096, null); c.Update(In(21000, 0, 0), lone, 0, 4096, null);   // the grow at 0 holds the window to 20000
         int lim = c.Limited;
         c.Update(In(23000, 0, 0), lone, 0, 4096, null);
-        bool held = c.Shrinks == 1 && c.Limited == lim + 1 && c.RenderCutM == 0;
+        bool held = c.Shrinks == 1 && c.Limited == lim + 1 && c.RenderCutM == 0 && !c.Pressure;   // B short, but the render radius can still go: no pressure yet
         c.Update(In(41000, 0, 0), lone, 0, 4096, null);
         Chk(held && c.Shrinks == 2 && c.RenderCutM == 256, "budget: no second shrink step of a window within 20 s");
         c.Clear();
