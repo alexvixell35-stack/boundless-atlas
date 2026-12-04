@@ -60,4 +60,10 @@ const pkg = writePackage([
     '<?xml version="1.0" encoding="utf-8"?>\n<base>\n  <Current_Tuning>\n    <kInstantiator value="True" />\n  </Current_Tuning>\n</base>\n', 'utf8') },
 ]);
 writeFileSync(join(out, 'atlas.package'), pkg);
+// log-format manifest next to the package (tools/log-formats.ts); an extraction failure fails the build
+{
+  const { extract, fsSrc } = await import(pathToFileURL(join(ROOT, 'tools', 'log-formats.ts')).href);
+  try { writeFileSync(join(out, 'log-formats.json'), JSON.stringify(extract(fsSrc(ROOT)), null, 1) + '\n'); }
+  catch (e: any) { console.error(`log-formats extraction failed: ${e.message}`); process.exit(1); }
+}
 console.log(`built ${join(out, 'atlas.package')} (${pkg.length} bytes, assembly ${readFileSync(dll).length} bytes, pkg=${PKG_ID})`);
