@@ -182,7 +182,7 @@ async function slideSet(o: { root: string; staging: boolean; carry: string; work
     for (;;) { await waitQuiet(wr, before); if (takeLock(lock)) break; console.log('--run-caw: chain-run.lock held, waiting'); await new Promise(r => setTimeout(r, 30000)); }
     process.on('exit', () => { try { if (readFileSync(join(lock, 'pid'), 'utf8').trim() === String(process.pid)) rmSync(lock, { recursive: true, force: true }); } catch { /* gone */ } });
     console.log(`[${new Date().toLocaleTimeString()}] --run-caw: holding ${lock}`);
-  } else wr.refuseIfBusy(); // every step writes; CAW or the game holds files open
+  } else if (!o.staging) wr.refuseIfBusy(); // every step writes; CAW or the game holds files open (a staging root the game never reads: split's own rule)
   const work = resolve(o.work), carry = resolve(o.carry), world = join(work, `${SLIDE.set}_4096.world`), jobFile = join(work, `${SLIDE.job}.json`);
   const mf = join(wr.NAMES.setDir(resolve(o.root), SLIDE.set), wr.NAMES.manifest(SLIDE.set)), routingId = `region-routing-${SLIDE.set}`;
   mkdirSync(work, { recursive: true });
