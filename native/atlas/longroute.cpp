@@ -39,7 +39,7 @@
 #include <float.h>
 #include "atlas_oop.h"
 
-extern const int g_verLr = 2;  // feature integer on atlas.cpp's start line; 2: NpcSet bound at +8 (G-720), corridor calls (LR-6a)
+extern const int g_verLr = 3;  // feature integer on atlas.cpp's start line; 2: NpcSet bound at +8 (G-720), corridor calls (LR-6a); 3: Drive (LR-6b)
 
 void AtlasLogV(const char* fmt, va_list a);
 bool AtlasOopArmed();
@@ -392,6 +392,7 @@ static int __cdecl IcLrHhJoin(uint64_t id) { AtlasLrHhJoin(id); return 1; }
 // corridor". The far graph is the offline store of tools/lr-cut.ts (LRS1), <page root>lr\store\<name>.lrts, which the
 // host reads on its own thread when asked (op 29).
 static int g_legs;
+static int g_drive;  // [LongRoute] Drive=1 (needs Legs=1): the script half may queue EA's go-here per leg for a trip it is asked for (docs/046 §4.11)
 static volatile LONG c_routes, c_routeBad, c_storeLoads;
 static const uint32_t kLrMaxHops = 64;  // LongRouteCore.kMaxHops
 // >= 0: AoLrFound | hops << 8 (x, z pairs in world metres in hopsXz, the cost in *cost); -1 arguments, -2 off or the
@@ -420,6 +421,7 @@ int AtlasLrRoute(uint32_t mode, float sx, float sz, float gx, float gz, float* c
   return (int)(r.found | (r.count << 8));
 }
 static int __cdecl IcLrLegsOn() { return g_legs; }
+static int __cdecl IcLrDriveOn() { return g_drive; }
 // Route(int mode, float[] q, float[] out, int cap): q = start x, z, goal x, z in world metres; out = the cost, then x, z
 // per hop (1 + 2 * cap floats). EA Mono 1.2.3.1 array: max_length +8, data +16 (G-720).
 static int __cdecl IcLrRoute(int mode, const BYTE* q, BYTE* out, int cap) {
@@ -509,8 +511,8 @@ static DWORD WINAPI LrIcBoot(LPVOID) {
   static const AtlasIcall kIcs[] = { { "Atlas.LongRouteNative::GuardOn", (const void*)IcLrGuardOn }, { "Atlas.LongRouteNative::NpcSet", (const void*)IcLrNpcSet },
                                      { "Atlas.LongRouteNative::HhJoin", (const void*)IcLrHhJoin }, { "Atlas.LongRouteNative::LegsOn", (const void*)IcLrLegsOn },
                                      { "Atlas.LongRouteNative::Route", (const void*)IcLrRoute }, { "Atlas.LongRouteNative::Store", (const void*)IcLrStore },
-                                     { "Atlas.LongRouteNative::StoreLoad", (const void*)IcLrStoreLoad } };
-  if (!AtlasIcallsAdd(kIcGroupLongRoute, "longroute", kIcs, 7)) Log("script calls not registered: every follower passes (no NPC set)");
+                                     { "Atlas.LongRouteNative::StoreLoad", (const void*)IcLrStoreLoad }, { "Atlas.LongRouteNative::DriveOn", (const void*)IcLrDriveOn } };
+  if (!AtlasIcallsAdd(kIcGroupLongRoute, "longroute", kIcs, 8)) Log("script calls not registered: every follower passes (no NPC set)");
   return 0;
 }
 
@@ -533,6 +535,9 @@ bool AtlasLongRouteInstall(const char* ini) {
   if (!g_pack && !g_guard && !g_legs) { Log("off ([LongRoute] Pack=0 Guard=0)"); return false; }
   if (g_guard || g_legs) { HANDLE t = AtlasIcBoot(LrIcBoot); if (t) CloseHandle(t); }  // the script half's NPC set (G-654) and corridor calls (LR-6a)
   if (g_legs) Log("Legs on: corridor calls for the script half (ops %u-%u, up to %u hops), read-only", kAoLrLoad, kAoLrRoute, kLrMaxHops);
+  g_drive = g_legs && GetPrivateProfileIntA("LongRoute", "Drive", 0, ini) == 1;
+  if (!g_legs && GetPrivateProfileIntA("LongRoute", "Drive", 0, ini) == 1) Log("Drive off: needs Legs=1");
+  if (g_drive) Log("Drive on: explicit trips of household-scope Sims, one EA go-here per leg");
   Log("on: Pack %d (protocol %u ops %u-%u), Guard %d (call 0x%08lX -> Route_PlanLocked 0x82C6E0 in Route_PlanCommon 0x7606E0)", g_pack, kAtlasOopProto,
       kAoLrPut, kAoLrDrop, g_guard, kGuardSite);
   return true;

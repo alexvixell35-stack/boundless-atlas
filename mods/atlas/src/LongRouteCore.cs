@@ -67,4 +67,70 @@ namespace Atlas
             return r;
         }
     }
+
+    // Pure trip rule of the leg driver (docs/046 §4.11): what happens next on one Sim's trip to a goal past the window.
+    // The only answers are "queue EA's own go-here to this point", "keep waiting" and "end". No teleport, no fake, no
+    // retry: when a pushed go-here ends short of its point (EA's route failure, or the player cancelled it), the trip
+    // ends and EA's result stands.
+    public static class LongRouteDriveCore
+    {
+        public const int kMaxLegs = 64;      // legs of one trip
+        public const int kWaitMs = 120000;   // real ms on the window's edge without a slide before the trip ends
+        public const int kPush = 0, kIdle = 1, kEnd = 2;
+
+        public sealed class Trip
+        {
+            public float GoalX, GoalZ;       // world metres
+            public bool InFlight, Final;     // a pushed go-here not yet seen finished; it is the plan to the goal itself
+            public float LegX, LegZ;         // world metres of the pushed point
+            public int Legs;
+            public long WaitSince = -1;      // ms of the first wait answer on this window; -1 not waiting
+            public float WaitOx, WaitOz;
+        }
+
+        public struct Step { public int Act; public float X, Z; public bool Final; public string Why; }
+
+        static Step Make(int act, float x, float z, bool final, string why)
+        {
+            Step s = new Step(); s.Act = act; s.X = x; s.Z = z; s.Final = final; s.Why = why;
+            return s;
+        }
+
+        // legQueued: the pushed go-here is still in the Sim's queue. routeRc, hops, count: the corridor asked now, read
+        // only when no leg is in flight (routeRc below 0 = no answer). sim in world metres; the window as in
+        // LongRouteCore.Pick; nowMs real time. A push answer's X, Z are in the window frame.
+        public static Step Next(Trip t, bool legQueued, float simX, float simZ, int routeRc, float[] hops, int count, float ox, float oz, float w, float h, long nowMs)
+        {
+            if (t == null) return Make(kEnd, 0f, 0f, false, "no-trip");
+            if (t.InFlight)
+            {
+                if (legQueued) return Make(kIdle, 0f, 0f, false, null);   // EA is routing
+                t.InFlight = false;
+                float dx = simX - t.LegX, dz = simZ - t.LegZ;
+                bool there = dx * dx + dz * dz <= LongRouteCore.kReachedM * LongRouteCore.kReachedM;   // NaN: not there
+                if (t.Final) return Make(kEnd, 0f, 0f, false, there ? "arrived" : "final-ended-short");
+                if (!there) return Make(kEnd, 0f, 0f, false, "leg-ended-short");   // EA's failure or the player's cancel stands
+            }
+            bool ok = routeRc >= 0;
+            LongRouteCore.Leg leg = LongRouteCore.Pick(ok ? hops : null, ok ? count : 0, simX, simZ, t.GoalX, t.GoalZ, ox, oz, w, h);
+            if (leg.Kind == LongRouteCore.kDirect)
+            {
+                t.WaitSince = -1; t.InFlight = true; t.Final = true; t.LegX = t.GoalX; t.LegZ = t.GoalZ;
+                return Make(kPush, leg.X, leg.Z, true, null);
+            }
+            if (leg.Kind == LongRouteCore.kLeg || leg.Kind == LongRouteCore.kEdge)
+            {
+                if (t.Legs >= kMaxLegs) return Make(kEnd, 0f, 0f, false, "too-many-legs");
+                t.Legs++; t.WaitSince = -1; t.InFlight = true; t.Final = false; t.LegX = leg.X + ox; t.LegZ = leg.Z + oz;
+                return Make(kPush, leg.X, leg.Z, false, null);
+            }
+            if (leg.Kind == LongRouteCore.kWait)
+            {
+                if (t.WaitSince < 0 || t.WaitOx != ox || t.WaitOz != oz) { t.WaitSince = nowMs; t.WaitOx = ox; t.WaitOz = oz; }   // a slide restarts the clock
+                if (nowMs - t.WaitSince > kWaitMs) return Make(kEnd, 0f, 0f, false, "slide-timeout");
+                return Make(kIdle, 0f, 0f, false, null);
+            }
+            return Make(kEnd, 0f, 0f, false, ok ? "no-corridor" : "route-refused");
+        }
+    }
 }

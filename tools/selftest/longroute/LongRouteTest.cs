@@ -15,6 +15,60 @@ static class LongRouteTest
     }
     static bool Is(LongRouteCore.Leg l, int kind, int hop, float x, float z) { return l.Kind == kind && l.Hop == hop && l.X == x && l.Z == z; }
 
+    static LongRouteDriveCore.Step N(LongRouteDriveCore.Trip t, bool queued, float simX, float simZ, int rc, float[] hops, float ox, long now)
+    {
+        return LongRouteDriveCore.Next(t, queued, simX, simZ, rc, hops, hops == null ? 0 : hops.Length / 2, ox, 0, W, W, now);
+    }
+    static bool Push(LongRouteDriveCore.Step s, float x, float z, bool final) { return s.Act == LongRouteDriveCore.kPush && s.X == x && s.Z == z && s.Final == final; }
+    static bool End(LongRouteDriveCore.Step s, string why) { return s.Act == LongRouteDriveCore.kEnd && s.Why == why; }
+    static LongRouteDriveCore.Trip T(float gx, float gz) { LongRouteDriveCore.Trip t = new LongRouteDriveCore.Trip(); t.GoalX = gx; t.GoalZ = gz; return t; }
+
+    // the trip rule (docs/046 §4.11): one walk from (200, 1000) to (5000, 1000) with the window sliding under it
+    static void Drive(float[] east, float[] fresh)
+    {
+        const int ok = 1;   // any answer of 0 or more is a corridor
+        LongRouteDriveCore.Trip t = T(5000, 1000);
+        Chk(Push(N(t, false, 200, 1000, ok, east, 0, 0), 1900, 1000, false) && t.InFlight && t.Legs == 1, "trip: first leg pushed");
+        Chk(N(t, true, 900, 1000, ok, east, 0, 500).Act == LongRouteDriveCore.kIdle && t.Legs == 1, "trip: EA is routing, nothing pushed");
+        Chk(Push(N(t, false, 1900, 1000, ok, east, 0, 1000), 2048, 1000, false) && t.Legs == 2, "trip: at the leg point, next is the window-side entrance");
+        Chk(N(t, false, 2048, 1000, ok, east, 0, 2000).Act == LongRouteDriveCore.kIdle && !t.InFlight && t.WaitSince == 2000, "trip: on the edge, waiting for the slide");
+        Chk(N(t, false, 2048, 1000, ok, east, 0, 2000 + LongRouteDriveCore.kWaitMs).Act == LongRouteDriveCore.kIdle, "trip: still waiting at the limit");
+        Chk(Push(N(t, false, 2048, 1000, ok, fresh, 1024, 50000), 1536, 1000, false) && t.Legs == 3 && t.WaitSince == -1, "trip: the window slid, next leg in the new frame");
+        Chk(Push(N(t, false, 2560, 1000, ok, new float[] { 2560, 1000, 3072, 1000, 3584, 1000 }, 1024, 60000), 2048, 1000, false), "trip: arrival is tested in world metres (2560), then the edge of the slid window");
+        Chk(Push(N(t, false, 3072, 1000, ok, new float[] { 3072, 1000, 3584, 1000 }, 3072, 70000), 1928, 1000, true) && t.Final, "trip: the goal is in the window: EA's own plan to the goal");
+        Chk(N(t, true, 4000, 1000, ok, null, 3072, 71000).Act == LongRouteDriveCore.kIdle, "trip: final plan running");
+        Chk(End(N(t, false, 4998, 1001, ok, null, 3072, 80000), "arrived"), "trip: arrived at the goal");
+
+        // a go-here that ends short is EA's failure or the player's cancel: the trip ends, nothing is pushed again
+        t = T(5000, 1000);
+        N(t, false, 200, 1000, ok, east, 0, 0);
+        Chk(End(N(t, false, 700, 1000, ok, east, 0, 1000), "leg-ended-short") && !t.InFlight, "trip: a leg that ended short ends the trip (no retry over a cancel)");
+        t = T(1500, 1000);
+        Chk(Push(N(t, false, 200, 1000, -2, null, 0, 0), 1500, 1000, true), "trip: a goal in the window needs no corridor");
+        Chk(End(N(t, false, 900, 1000, -2, null, 0, 1000), "final-ended-short"), "trip: a final plan that ended short is not an arrival");
+        t = T(5000, 1000);
+        N(t, false, 200, 1000, ok, east, 0, 0);
+        Chk(End(N(t, false, float.NaN, 1000, ok, east, 0, 1000), "leg-ended-short"), "trip: an unreadable position is not an arrival");
+
+        // waiting has an end; a slide restarts the clock
+        t = T(5000, 1000);
+        float[] edge = { 2048, 1000, 2560, 1000 };
+        Chk(N(t, false, 2048, 1000, ok, edge, 0, 1000).Act == LongRouteDriveCore.kIdle, "trip: starts on the edge: wait");
+        Chk(End(N(t, false, 2048, 1000, ok, edge, 0, 1001 + LongRouteDriveCore.kWaitMs), "slide-timeout"), "trip: no slide within the limit: ends");
+        t = T(9000, 1000);
+        float[] edge2 = { 2048, 1000, 2060, 1000, 2560, 1000 };
+        N(t, false, 2048, 1000, ok, edge2, 0, 1000);
+        Chk(N(t, false, 2048, 1000, ok, new float[] { 2048, 1000, 2560, 1000 }, -512, 100000).Act == LongRouteDriveCore.kIdle && t.WaitSince == 100000, "trip: the window moved while waiting: the clock restarts");
+
+        // no answer, no corridor, too many legs, no trip
+        t = T(5000, 1000);
+        Chk(End(N(t, false, 200, 1000, -3, east, 0, 0), "route-refused") && t.Legs == 0, "trip: a refused call never uses the hops left in the buffer");
+        Chk(End(N(T(5000, 1000), false, 200, 1000, ok, new float[0], 0, 0), "no-corridor"), "trip: no corridor: ends, EA's result stands");
+        t = T(5000, 1000); t.Legs = LongRouteDriveCore.kMaxLegs;
+        Chk(End(N(t, false, 200, 1000, ok, east, 0, 0), "too-many-legs"), "trip: leg cap");
+        Chk(End(LongRouteDriveCore.Next(null, false, 0, 0, ok, east, 6, 0, 0, W, W, 0), "no-trip"), "trip: none");
+    }
+
     static int Main()
     {
         // a trip east along z = 1000 from (200, 1000) to (5000, 1000): entrances on every tile border, the last ones outside
@@ -83,6 +137,7 @@ static class LongRouteTest
         Chk(a.Kind == b.Kind && a.Hop == b.Hop && a.X == b.X && a.Z == b.Z, "deterministic");
         Chk(LongRouteCore.kKinds.Length == 5 && LongRouteCore.kKinds[LongRouteCore.kWait] == "wait", "kind names");
 
+        Drive(east, fresh);
         Console.WriteLine("longroute selftest: " + (fail == 0 ? "PASS" : "FAIL") + " (" + n + " checks, " + fail + " failed)");
         return fail == 0 ? 0 : 1;
     }

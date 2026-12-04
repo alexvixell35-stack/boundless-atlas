@@ -37,6 +37,15 @@ const mutants: [string, string, string][] = [
   ['|| !(w > 2f * m) || !(h > 2f * m)) return r;', ') return r;', 'a window smaller than its margins used'],
   ['x <= ox + w - m && z <= oz + h - m;', 'x <= ox + w - m;', 'north edge not tested'],
   ['Bad(w) || Bad(h) || !(w > 0f) || !(h > 0f)) return r;', 'Bad(w) || Bad(h)) return r;', 'empty window used'],
+  ['if (legQueued) return Make(kIdle, 0f, 0f, false, null);   // EA is routing', '', 'a leg in flight is replaced'],
+  ['if (!there) return Make(kEnd, 0f, 0f, false, "leg-ended-short");', '', 'a cancelled leg is pushed again'],
+  ['there ? "arrived" : "final-ended-short"', '"arrived"', 'a final plan that ended short counts as arrived'],
+  ['if (t.Legs >= kMaxLegs) return Make(kEnd, 0f, 0f, false, "too-many-legs");', '', 'no leg cap'],
+  ['if (nowMs - t.WaitSince > kWaitMs) return Make(kEnd, 0f, 0f, false, "slide-timeout");', '', 'waits for ever'],
+  ['t.LegX = leg.X + ox; t.LegZ = leg.Z + oz;', 't.LegX = leg.X; t.LegZ = leg.Z;', 'arrival tested in the window frame'],
+  ['LongRouteCore.Pick(ok ? hops : null, ok ? count : 0,', 'LongRouteCore.Pick(hops, count,', 'hops of a refused call used'],
+  ['|| t.WaitOx != ox || t.WaitOz != oz) {', ') {', 'a slide does not restart the wait'],
+  ['t.WaitSince = -1; t.InFlight = true; t.Final = true;', 't.WaitSince = -1; t.InFlight = true; t.Final = false;', 'the final plan is taken for a leg'],
 ];
 const src = readFileSync(core, 'utf8').replace(/\r\n/g, '\n');  // patterns use \n; the working copy may be CRLF
 let caught = 0;

@@ -269,6 +269,7 @@ int main(int argc, char** argv) {
     static struct { void* vt; void* bounds; uint32_t max; uint32_t pad; float d[1 + 2 * 64 + 1]; } o;
     o.max = 1 + 2 * 64, o.d[1 + 2 * 64] = -7.0f;
     CHECK(IcLrLegsOn() == 0 && IcLrRoute(kLrWalk, (const BYTE*)&q, (BYTE*)&o, 64) == -2 && IcLrStore() == -2);   // Legs=0: nothing asked
+    CHECK(IcLrDriveOn() == 0);                                                      // Drive is off unless the ini turns it on
     g_legs = 1;
     std::vector<AoLrHop> hops;
     const AoLrRouteOut want = Route(kLrWalk, 100, 100, 1400, 1400, &hops);

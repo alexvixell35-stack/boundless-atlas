@@ -36,6 +36,8 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int Store();
         // asks the host to read <page root>lr\store\<name>.lrts: 1 asked, 0 no such file, -1 name, -2, -3 as above
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int StoreLoad(string name);
+        // LR-6b ([LongRoute] Drive=1, needs Legs=1, docs/046 §4.11): 1 when explicit trips may queue EA's go-here per leg
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int DriveOn();
     }
 
     // LR-6a (docs/046 §4.10): the corridor of a far goal and the leg LongRouteCore picks for the window as it is now.
@@ -65,6 +67,113 @@ namespace Atlas
             return rc;
         }
 
+        // the window: its size is the terrain extents, its origin the slide's shift, both read now. window = world + shift
+        // (rebase-p3.inl), so the window's (0, 0) is world -shift [inferred: the probe job checks a known spot]
+        static void Window(out float ox, out float oz, out float w, out float h)
+        {
+            ox = 0f; oz = 0f; w = 0f; h = 0f;
+            try { Rect e = World.GetTerrainExtents(); w = e.Width; h = e.Height; } catch (Exception) { }
+            if (AtlasNative.Has(AtlasNative.kRebase)) { ox = -RebaseNative.Window(4); oz = -RebaseNative.Window(5); }
+        }
+
+        // ---- LR-6b: explicit trips ([LongRoute] Drive=1, docs/046 §4.11) ----
+        // A trip is asked for by a harness call (Go); EA's own route requests are not hooked. Each leg is EA's go-here
+        // interaction to a corridor point inside the window, queued user-directed like a player's click, so the player
+        // can cancel it and EA's route failure shows as EA shows it. The rule is LongRouteDriveCore.Next: no teleport,
+        // no retry. Household-scope Sims only (household, selected, unknown scope); an NPC's far trip belongs to the
+        // far-Sim hand-off (docs/046 §3.3, LR-7) and is refused here. No Sim is ever selected.
+        sealed class Rec { public Sim S; public LongRouteDriveCore.Trip T; public Sims3.Gameplay.Interactions.InteractionInstance Leg; }
+        static readonly Dictionary<ulong, Rec> sTrips = new Dictionary<ulong, Rec>();
+        static LongRouteDriveTask sTask;
+        static bool sQuitHooked;
+        static int cTrips, cArrived, cEnded, cPushes;
+        public const int kTickMs = 500;   // real ms between two looks at the trips (one corridor call per waiting trip)
+        public static int Trips { get { return sTrips.Count; } }
+
+        // start (or replace) the walk of one Sim to a goal in world metres: "started", or why not
+        public static string Go(Sim sim, float gx, float gz)
+        {
+            if (!AtlasNative.Has(AtlasNative.kLongRoute) || LongRouteNative.DriveOn() != 1) return "off";
+            if (sim == null || sim.HasBeenDestroyed || sim.InteractionQueue == null) return "no-sim";
+            if (!Rebase.HouseholdScope(sim)) return "npc";
+            ulong id = sim.ObjectId.Value;
+            Rec r = new Rec(); r.S = sim; r.T = new LongRouteDriveCore.Trip(); r.T.GoalX = gx; r.T.GoalZ = gz;
+            sTrips[id] = r; cTrips++;   // a new order replaces the Sim's trip; a go-here already queued stays EA's and the player's
+            AtlasNative.Say("atlas:longroute drive start sim=0x" + id.ToString("X16") + " goal=" + (int)gx + "," + (int)gz);
+            if (!sQuitHooked) { sQuitHooked = true; World.OnWorldQuitEventHandler += delegate { DriveQuit(); }; }
+            if (sTask == null) { sTask = new LongRouteDriveTask(); Simulator.AddObject(sTask); }
+            return "started";
+        }
+
+        // the selected Sim as the player left it (read, never set)
+        public static string GoSelected(float gx, float gz) { return Go(PlumbBob.SelectedActor, gx, gz); }
+
+        static void DriveQuit()
+        {
+            if (cTrips > 0) AtlasNative.Say("atlas:longroute drive quit: trips " + cTrips + ", arrived " + cArrived + ", ended " + cEnded + ", pushes " + cPushes + ", open " + sTrips.Count);
+            sTrips.Clear();
+            if (sTask != null) sTask.Running = false;
+            sTask = null;
+        }
+
+        internal static void TaskDone(LongRouteDriveTask t) { if (sTask == t) sTask = null; }
+
+        internal static void DriveTick()
+        {
+            if (sTrips.Count == 0) return;
+            if (!AtlasNative.Has(AtlasNative.kLongRoute)) { sTrips.Clear(); return; }  // never call a missing internal call
+            float ox, oz, w, h;
+            Window(out ox, out oz, out w, out h);
+            foreach (ulong id in new List<ulong>(sTrips.Keys))
+            {
+                Rec r = sTrips[id];
+                string end = null;
+                try
+                {
+                    if (r.S == null || r.S.HasBeenDestroyed || r.S.InteractionQueue == null) end = "sim-gone";
+                    else if (!Rebase.HouseholdScope(r.S)) end = "scope-changed";
+                    else
+                    {
+                        bool queued = r.Leg != null && r.S.InteractionQueue.HasInteraction(r.Leg);
+                        Vector3 p = r.S.Position;
+                        float sx = p.x + ox, sz = p.z + oz;
+                        int rc = -9, count = 0;
+                        float[] hops = null;
+                        if (!(r.T.InFlight && queued))
+                        {
+                            sQ[0] = sx; sQ[1] = sz; sQ[2] = r.T.GoalX; sQ[3] = r.T.GoalZ;
+                            rc = LongRouteNative.Route(kWalk, sQ, sOut, LongRouteCore.kMaxHops);
+                            if (rc >= 0) { count = rc >> 8; hops = new float[2 * count]; Array.Copy(sOut, 1, hops, 0, 2 * count); }
+                        }
+                        LongRouteDriveCore.Step st = LongRouteDriveCore.Next(r.T, queued, sx, sz, rc, hops, count, ox, oz, w, h, (long)(uint)System.Environment.TickCount);
+                        if (st.Act == LongRouteDriveCore.kPush) { if (!PushLeg(r, id, st.X, st.Z, st.Final)) end = "push-refused"; }
+                        else if (st.Act == LongRouteDriveCore.kEnd) end = st.Why;
+                    }
+                }
+                catch (Exception e) { end = "fault-" + e.GetType().Name; }
+                if (end == null) continue;
+                sTrips.Remove(id); cEnded++;
+                if (end == "arrived") cArrived++;
+                AtlasNative.Say("atlas:longroute drive end sim=0x" + id.ToString("X16") + " why=" + end + " legs=" + r.T.Legs);
+            }
+        }
+
+        // EA's go-here to a point in the window frame, as a player's click (RouteAware.cs uses the same calls)
+        static bool PushLeg(Rec r, ulong id, float x, float z, bool final)
+        {
+            Vector3 to = new Vector3(x, 0f, z);
+            to.y = World.GetTerrainHeight(to.x, to.z);
+            Sims3.Gameplay.Interactions.InteractionInstance ii = Terrain.GoHere.GetSingleton(r.S, to).CreateInstance(Terrain.Singleton, r.S,
+                new Sims3.Gameplay.Interactions.InteractionPriority(Sims3.Gameplay.Interactions.InteractionPriorityLevel.UserDirected), false, true);
+            Terrain.GoHere gh = ii as Terrain.GoHere;
+            if (gh != null) gh.SetDestination(to, false);
+            r.Leg = ii;
+            bool ok = r.S.InteractionQueue.Add(ii);
+            cPushes++;
+            AtlasNative.Say("atlas:longroute drive push sim=0x" + id.ToString("X16") + " n=" + r.T.Legs + " " + (final ? "final" : "leg") + " at=" + (int)x + "," + (int)z + " queued=" + ok);
+            return ok;
+        }
+
         // the walk corridor from (sx, sz) to (gx, gz), world metres, and the leg for the window now. Returns the leg kind
         // (LongRouteCore.kKinds) or the refusal.
         public static string Probe(float sx, float sz, float gx, float gz)
@@ -74,11 +183,8 @@ namespace Atlas
             int rc = LongRouteNative.Route(kWalk, sQ, sOut, LongRouteCore.kMaxHops);
             if (rc < 0) { AtlasNative.Say("atlas:longroute legs probe refused rc=" + rc); return "rc" + rc; }
             int found = rc & 0xFF, count = rc >> 8;
-            // the window: its size is the terrain extents, its origin the slide's shift, both read now. window = world +
-            // shift (rebase-p3.inl), so the window's (0, 0) is world -shift [inferred: the probe job checks a known spot]
-            float ox = 0f, oz = 0f, w = 0f, h = 0f;
-            try { Rect e = World.GetTerrainExtents(); w = e.Width; h = e.Height; } catch (Exception) { }
-            if (AtlasNative.Has(AtlasNative.kRebase)) { ox = -RebaseNative.Window(4); oz = -RebaseNative.Window(5); }
+            float ox, oz, w, h;
+            Window(out ox, out oz, out w, out h);
             float[] hops = new float[2 * count];
             Array.Copy(sOut, 1, hops, 0, 2 * count);
             LongRouteCore.Leg leg = LongRouteCore.Pick(hops, count, sx, sz, gx, gz, ox, oz, w, h);
@@ -86,6 +192,25 @@ namespace Atlas
                 + " leg=" + LongRouteCore.kKinds[leg.Kind] + " hop=" + leg.Hop + " at=" + (int)leg.X + "," + (int)leg.Z
                 + (count > 0 ? " first=" + (int)hops[0] + "," + (int)hops[1] + " last=" + (int)hops[2 * count - 2] + "," + (int)hops[2 * count - 1] : ""));
             return LongRouteCore.kKinds[leg.Kind];
+        }
+    }
+
+    // LR-6b: looks at the open trips every LongRouteLegs.kTickMs; lives only while a trip is open
+    public class LongRouteDriveTask : Task
+    {
+        public bool Running = true;
+
+        public override void Simulate()
+        {
+            int last = System.Environment.TickCount - LongRouteLegs.kTickMs;
+            while (Running && LongRouteLegs.Trips > 0)
+            {
+                int now = System.Environment.TickCount;
+                if (now - last >= LongRouteLegs.kTickMs) { last = now; LongRouteLegs.DriveTick(); }
+                Simulator.Sleep(1);
+            }
+            LongRouteLegs.TaskDone(this);
+            Simulator.DestroyObject(ObjectId);
         }
     }
 
