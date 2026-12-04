@@ -38,6 +38,9 @@ const mutants: [string, string, string, string][] = [
   ['SeedRules.cs', 'return (id & 1UL) != 0 && madeThisSession; }', 'return madeThisSession; }', 'an even id is stripped'],
   ['SeedCore.cs', 'return !eaHousehold || shell; }', 'return !eaHousehold; }', 'a shell with an EA household is no slot (SeedShell does nothing)'],
   ['SeedCore.cs', 'return !eaHousehold || shell; }', 'return true; }', 'an ordinary lot with an EA household is a slot'],
+  ['SeedRules.cs', '+ " " + career + ":" + SeedCore.N(level);', '+ " " + career;', 'the career level is not in the durable line'],
+  ['SeedRules.cs', '(int)((id >> 1) % (ulong)count); }', '(int)(id % (ulong)count); }', 'the branch reads bit 0, set on every generated id'],
+  ['SeedRules.cs', 'return count <= 1 ? 0 : (int)', 'return (int)', 'an empty level list divides by zero'],
   ['SeedCore.cs', 'if (!SlotOpen(eaHousehold, shell)) return kSkipEa;', 'if (!SlotOpen(eaHousehold, false)) return kSkipEa;', 'the slot rule ignores the shell'],
 ];
 const srcDir = join(ROOT, 'mods', 'atlas', 'src');

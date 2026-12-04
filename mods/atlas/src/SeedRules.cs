@@ -113,14 +113,18 @@ namespace Atlas
         // ---- P3: the durable set (docs/361 §1.3 line 4) ----
 
         // one canonical line per member, from the spec or from EA's objects (game side builds the same fields):
-        // id, first and last name, stage, gender, visible traits (sorted names), career name. The career level is left
-        // out: P3 sets the occupation only (G-543).
-        public static string MemberLine(ulong id, string first, string last, string stage, bool female, List<string> traits, string career)
+        // id, first and last name, stage, gender, visible traits (sorted names), career name and level (G-543: the level
+        // the create reached, 0 without a career; a promotion or demotion by EA afterwards makes the household durable).
+        public static string MemberLine(ulong id, string first, string last, string stage, bool female, List<string> traits, string career, int level)
         {
             List<string> t = new List<string>(traits);
             t.Sort(StringComparer.Ordinal);
-            return SeedCore.N(id) + " " + first + " " + last + " " + stage + " " + (female ? "F" : "M") + " " + string.Join(",", t.ToArray()) + " " + career;
+            return SeedCore.N(id) + " " + first + " " + last + " " + stage + " " + (female ? "F" : "M") + " " + string.Join(",", t.ToArray()) + " " + career + ":" + SeedCore.N(level);
         }
+
+        // G-543: which next level a generated Sim takes where a career branches. Not a draw: the member id's bits above
+        // bit 0 (bit 0 is set on every generated id), so the same Sim takes the same branch in every session.
+        public static int Branch(ulong id, int count) { return count <= 1 ? 0 : (int)((id >> 1) % (ulong)count); }
 
         public static List<string> SpecLines(SeedCore.Household h)
         {
@@ -129,7 +133,7 @@ namespace Atlas
             {
                 List<string> t = new List<string>();
                 foreach (int i in m.Traits) t.Add(SeedCore.kTraits[i]);
-                r.Add(MemberLine(m.Id, FirstName(m), SeedCore.kLast[h.Last], SeedCore.kStage[m.Stage], m.Gender == 1, t, SeedCore.kCareers[m.Career]));
+                r.Add(MemberLine(m.Id, FirstName(m), SeedCore.kLast[h.Last], SeedCore.kStage[m.Stage], m.Gender == 1, t, SeedCore.kCareers[m.Career], m.Career == 0 ? 0 : m.Level));
             }
             r.Sort(StringComparer.Ordinal);
             return r;

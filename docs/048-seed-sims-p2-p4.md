@@ -18,7 +18,7 @@ pass `--dry-run`.
 
 Native seed version 2 (`native/atlas/seedsims.cpp`) reads the three switches back (`Switch("SeedShadow")` etc.) and logs
 `atlas:seed native switches SeedLooksBake=.. SeedShadow=.. SeedSave=..`; the script start line ends in
-`looksBake=.. shadow=.. save=..`. SeedSims 0.2.0-seed2 (0.2.1-seed3 since 2026-12-04: G-542, G-547).
+`looksBake=.. shadow=.. save=..`. SeedSims 0.2.0-seed2 (0.2.1-seed3 since 2026-12-04: G-542, G-547; 0.2.2-seed4: `SeedShell`, G-543).
 
 ## 2. P2: looks pool
 
@@ -45,8 +45,8 @@ Native seed version 2 (`native/atlas/seedsims.cpp`) reads the three switches bac
   `IsSimDescriptionIdUnique(id)` before the setter, then `MakeUniqueId()` must return the id of `G` (else
   `idClash`, create undone); names, zodiac from the id, other categories, traits by `TraitNames` name (a missing one
   counts `traitMiss`), `AddSilent` + `OnHouseholdChanged`, `Relationship.Get(a, b, true, false)` for every pair, the
-  tree inside the household (marry, children, siblings, elder parent), occupation by `OccupationNames` name (no
-  level, G-543), funds, `Lot.MoveIn`; `live = 1` also instantiates every member on the lot. The household telemetry
+  tree inside the household (marry, children, siblings, elder parent), occupation by `OccupationNames` name, then
+  the spec's level (G-543, below), funds, `Lot.MoveIn`; `live = 1` also instantiates every member on the lot. The household telemetry
   id (EA's one draw per `new Household`) is overwritten from the lot seed. The allergy draw is left forgettable (C2).
 - **Far** (`SeedRules.IsFar`): every member (Sim object, else the lot) farther than 200 m from every household Sim
   and from the camera target; a distance that cannot be read counts as near.
@@ -94,6 +94,31 @@ Native seed version 2 (`native/atlas/seedsims.cpp`) reads the three switches bac
   Atlas (plain EA load and save), reloaded with Atlas (status ok, regen match), sidecar deleted (new seed, nothing
   lost), travel save (France and back). Not covered yet: autosave, save-as under a new name with a transient
   household, a no-mod load of a save with a promoted household that had Sim objects (G-548).
+
+## 3a. Career level at create and in the durable set (2026-12-04, G-543, offline, no game run)
+
+**EA's promotion path, read in the Steam 1.67 decompile [verified].** `Career.PromoteSim()` sets `ShouldPromote` and
+calls `PromoteIfShould()`. That method: at a fork (`CurLevel.NextLevels.Count` above 1) asks the player when the Sim
+is selectable and otherwise takes `RandomUtil.CoinFlip()`; pays `GivePromotionBonus()` into the family funds for a new
+highest level; gives reward objects (`GivePromotionRewardObjectsIfShould`, a random pick where a level has several);
+then `SetLevel(level)` and `OnPromoteDemote`. `SetLevel` (protected virtual, 11 careers extend it) is the part that
+sets the level: outfit, work alarms, performance reset, highest level, boss check, level skills for a Sim that is not
+selectable. EA's own "create at level N" is the world-builder import (`CharacterImportOnGameLoad`): acquire the
+occupation, then `PromoteSim()` once per level; story progression (`PromoteDemote`) calls `PromoteSim()` too. There is
+no public call that sets a level without the coin, the bonus and the rewards.
+
+**Built.** After `AcquireOccupation`, `SeedHouse.Level` walks `CareerLevel.NextLevels` from the first level to the
+spec's level and calls EA's `SetLevel` once on the level reached (reflection, because it is protected). At a fork it
+takes `SeedRules.Branch(member id, count)`, the id's bits above bit 0: no draw from EA's generator, the same branch in
+every session. No bonus, so the funds stay in the generated band; no reward object. A failure leaves the level EA gave
+(`levelMiss` in the state). The spec kept for the household then holds the level that was reached.
+`SeedRules.MemberLine` ends in `<career>:<level>` (`None:0` without one), from the spec and from EA's objects alike: a
+promotion or demotion by EA afterwards is a durable change, the household is promoted, never evicted.
+
+No new switch: all of it runs only inside `SeedShadow=1` (default 0). SeedSims `0.2.2-seed4`.
+[inferred: `SetLevel` on a description without a Sim object is safe; `AcquireOccupation` runs the same method for
+level 1 on the same description. Game check: the P3 queue, `careerMiss` and `levelMiss` 0, one member's
+`Occupation.CareerLevel` equal to the `career=X:N` of the lot line.]
 
 ## 4a. Shell lots as EA uses them (2026-12-04, `[Regions] SeedShell=0`, offline, no game run; G-247, owner question 6)
 

@@ -49,7 +49,7 @@ namespace Atlas
         static readonly List<WeakReference> sGone = new List<WeakReference>();            // evicted descriptions and households
         static readonly Dictionary<string, int> sPromoted = new Dictionary<string, int>();
         static readonly Dictionary<ulong, bool> sMade = new Dictionary<ulong, bool>();     // every id a create of this session set (G-252: the N2 strip scope)
-        static int cCreated, cCreateFail, cIdClash, cEvicted, cTraitMiss, cCareerMiss, cPasses, cSaveOutside, cRelStripped, cGateRefused, cSavePromoted, cEvictLeft = -1;
+        static int cCreated, cCreateFail, cIdClash, cEvicted, cTraitMiss, cCareerMiss, cLevelMiss, cPasses, cSaveOutside, cRelStripped, cGateRefused, cSavePromoted, cEvictLeft = -1;
         static bool sToldNoBounds;  // one line per session when the terrain extents could not be read at a save
 
         public static int LiveCount { get { return sLive.Count; } }
@@ -114,7 +114,9 @@ namespace Atlas
                     bool ok = false;
                     try { ok = TryEnum(SeedCore.kCareers[m.Career], out on) && made[i].CareerManager != null && made[i].CareerManager.AcquireOccupation(new AcquireOccupationParameters(on, false, false)); }
                     catch (Exception) { ok = false; }
-                    if (!ok) cCareerMiss++;
+                    if (!ok) { cCareerMiss++; continue; }
+                    if (m.Level > 1 && !Level(made[i], m.Level, m.Id)) cLevelMiss++;
+                    try { m.Level = made[i].Occupation.CareerLevel; } catch (Exception) { }   // the spec kept is what was created (durable set)
                 }
                 if (shell) { lot.VirtualMoveIn(x); lot.PlaceInNPCDoor(x); }   // EA's two calls in Household.FindSuitableVirtualHome
                 else lot.MoveIn(x);
@@ -233,12 +235,37 @@ namespace Atlas
             }
         }
 
+        // G-543: the career level of the spec. EA's promotion path (Career.PromoteSim, which its world-builder import
+        // calls once per level) flips a coin at a branch for a Sim that is not selectable, pays a bonus into the funds and
+        // gives reward objects [verified, decompile of Career.PromoteIfShould]. A generated household must not draw from
+        // EA's generator or leave its funds band, so the levels are walked along CareerLevel.NextLevels (branch:
+        // SeedRules.Branch) and set once with EA's own setter Career.SetLevel, the call PromoteIfShould makes after
+        // those. SetLevel is protected, hence reflection; any failure leaves the level EA gave at the start (counted).
+        static MethodInfo sSetLevel;
+        static bool Level(SimDescription d, int level, ulong id)
+        {
+            try
+            {
+                Career c = d.Occupation as Career;
+                if (c == null || c.CurLevel == null) return false;
+                CareerLevel to = c.CurLevel;
+                for (int k = 0; k < SeedCore.kCareerTop && to.Level < level && to.NextLevels != null && to.NextLevels.Count > 0; k++)
+                    to = to.NextLevels[SeedRules.Branch(id, to.NextLevels.Count)];
+                if (to == c.CurLevel) return true;   // the career has no level above the first
+                if (sSetLevel == null) sSetLevel = typeof(Career).GetMethod("SetLevel", BindingFlags.Instance | BindingFlags.NonPublic, null, new Type[] { typeof(CareerLevel) }, null);
+                if (sSetLevel == null) return false;
+                sSetLevel.Invoke(c, new object[] { to });
+                return c.CurLevel == to;
+            }
+            catch (Exception) { return false; }
+        }
+
         static string Line(SimDescription d)
         {
             List<string> t = new List<string>();
             foreach (Trait x in d.TraitManager.List) if (!x.IsHidden) t.Add(x.Guid.ToString());
             string career = d.Occupation != null ? ((OccupationNames)d.Occupation.Guid).ToString() : "None";
-            return SeedRules.MemberLine(d.SimDescriptionId, d.FirstName, d.LastName, Stage(d.Age), d.IsFemale, t, career);
+            return SeedRules.MemberLine(d.SimDescriptionId, d.FirstName, d.LastName, Stage(d.Age), d.IsFemale, t, career, d.Occupation != null ? d.Occupation.CareerLevel : 0);
         }
 
         // ---- go-far pass (hourly, live mode only): evict or promote every far transient household ----
@@ -428,7 +455,7 @@ namespace Atlas
         public static void Fill(Dictionary<string, object> r)
         {
             r["created"] = cCreated; r["createFail"] = cCreateFail; r["idClash"] = cIdClash; r["evicted"] = cEvicted; r["live"] = sLive.Count;
-            r["pending"] = sPending.Count; r["traitMiss"] = cTraitMiss; r["careerMiss"] = cCareerMiss; r["relStripped"] = cRelStripped;
+            r["pending"] = sPending.Count; r["traitMiss"] = cTraitMiss; r["careerMiss"] = cCareerMiss; r["levelMiss"] = cLevelMiss; r["relStripped"] = cRelStripped;
             r["saveOutside"] = cSaveOutside; r["savePromoted"] = cSavePromoted; r["gateRefused"] = cGateRefused;
             int t = 0; foreach (int v in sPromoted.Values) t += v; r["promoted"] = t;
             r["evictLeft"] = cEvictLeft;  // -1 = no leak check yet

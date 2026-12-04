@@ -359,14 +359,20 @@ static class SeedTest
         f = Clean(h); f.Funds = h.Funds / 2; Check(SeedRules.Verdict(f, h) == null, "funds at the band edge: evict");
         f = Clean(h); f.Observed = null; Check(SeedRules.Verdict(f, h) == "unread", "unread members: promote");
         f = Clean(h); f.Observed.RemoveAt(0); Check(SeedRules.Verdict(f, h) == "members", "a member gone: promote");
-        f = Clean(h); f.Observed.Add("1 X Y Adult M  None"); f.Observed.Sort(StringComparer.Ordinal); Check(SeedRules.Verdict(f, h) == "members", "a member joined: promote");
+        f = Clean(h); f.Observed.Add("1 X Y Adult M  None:0"); f.Observed.Sort(StringComparer.Ordinal); Check(SeedRules.Verdict(f, h) == "members", "a member joined: promote");
         f = Clean(h); f.Observed[0] = f.Observed[0] + "x"; Check(SeedRules.Verdict(f, h) == "durable", "a durable field changed: promote");
         // MemberLine: trait order does not matter, names are case-exact
-        string a = SeedRules.MemberLine(3, "A", "B", "Adult", true, new List<string> { "Neat", "Brave" }, "None");
-        string b = SeedRules.MemberLine(3, "A", "B", "Adult", true, new List<string> { "Brave", "Neat" }, "None");
+        string a = SeedRules.MemberLine(3, "A", "B", "Adult", true, new List<string> { "Neat", "Brave" }, "None", 0);
+        string b = SeedRules.MemberLine(3, "A", "B", "Adult", true, new List<string> { "Brave", "Neat" }, "None", 0);
         Check(a == b, "trait order free");
-        Check(a != SeedRules.MemberLine(3, "a", "B", "Adult", true, new List<string> { "Brave", "Neat" }, "None"), "names exact");
-        Check(a != SeedRules.MemberLine(3, "A", "B", "Adult", false, new List<string> { "Brave", "Neat" }, "None"), "gender in the line");
+        Check(a != SeedRules.MemberLine(3, "a", "B", "Adult", true, new List<string> { "Brave", "Neat" }, "None", 0), "names exact");
+        Check(a != SeedRules.MemberLine(3, "A", "B", "Adult", false, new List<string> { "Brave", "Neat" }, "None", 0), "gender in the line");
+        // G-543: the career level is in the line; the branch at a career fork is the id's bits, never a draw
+        string c4 = SeedRules.MemberLine(3, "A", "B", "Adult", true, new List<string>(), "Business", 4);
+        Check(c4.EndsWith(" Business:4") && c4 != SeedRules.MemberLine(3, "A", "B", "Adult", true, new List<string>(), "Business", 5), "career level in the line: a promotion by EA is a durable change");
+        Check(SeedRules.Branch(7, 1) == 0 && SeedRules.Branch(7, 0) == 0, "one next level or none: no branch");
+        Check(SeedRules.Branch(5, 2) == 0 && SeedRules.Branch(7, 2) == 1 && SeedRules.Branch(9, 2) == 0, "branch from the bits above bit 0 (5 -> 0, 7 -> 1)");
+        Check(SeedRules.Branch(ulong.MaxValue, 3) >= 0 && SeedRules.Branch(ulong.MaxValue, 3) < 3 && SeedRules.Branch(7, 2) == SeedRules.Branch(7, 2), "branch in range and the same every time");
         // verdict names are the counter names, all distinct
         Dictionary<string, bool> v = new Dictionary<string, bool>();
         foreach (string s in SeedRules.kVerdicts) v[s] = true;

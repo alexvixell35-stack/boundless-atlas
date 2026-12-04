@@ -52,7 +52,7 @@ namespace Atlas
 
     public static class SeedSims
     {
-        public const string kVersion = "0.2.1-seed3";
+        public const string kVersion = "0.2.2-seed4";   // seed4: SeedShell, career level at create and in the durable line (G-247, G-543)
         public const float kFarBand = 200f;  // m: docs/322 middle band; past it from every household Sim and the camera = far
         static int sShadow, sSave, sBake;   // P3, P4, P2 bake switches as read back (-1 = asi without them)
         static int sShell;                  // SeedShell as read back: 1 = EA's shell lots are slots with a virtual move-in (docs/048, G-247)
