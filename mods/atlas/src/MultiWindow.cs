@@ -19,6 +19,10 @@
 // ParkCore.PlaceKey, never in the .sims3): each location's and pocket's rectangle, offset (0: nothing is moved before
 // MW-2) and household-scope Sims. At load the line is read with the save's clock and checked at the first sample: ok,
 // missing (EA-coordinate clusters, as without it) or DAMAGED; logged only, no save is refused by it yet.
+// MW-6 ([MultiWindow] Isolate=1, default 0): render isolation. The native half installs five hooks (multiwindow.cpp); this
+// half gives them the camera location's live rectangle at every sample and turns the rectangle off without a camera
+// location, in CAS, outside live play and at world quit. Render and on-screen answers only: no Sim, lot or route is
+// changed; a household Sim outside the camera rectangle is off screen, which is a vanilla state.
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -46,6 +50,10 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int SlotsLen(string key);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int SlotsChar(int index);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int SlotsWrite(string key, string text);
+        // MW-6: the camera slot's live rectangle for the hooks (on = 0: off); 1 when the hooks are installed. IsoCount: what
+        // site 0..4 (quadtree cull, linear cull, camera visibility, on-screen call, fog marker) skipped; 5 -> installed
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int Isolate(float x0, float z0, float x1, float z1, int on);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int IsoCount(int site);
     }
 
     public class MultiWindowTask : Task
@@ -83,6 +91,10 @@ namespace Atlas
         int mLastN, mScWritten;
         string mLoadKey = "", mLoadLine, mLoadState = "off";
         long mLoadTicks;
+        // MW-6
+        bool mIsolate, mIsoApplied;
+        string mIsoKey = "";
+        int mIsoSets, mIsoLines;
 
         static void Say(string line)
         {
@@ -107,6 +119,15 @@ namespace Atlas
             t.mForced = MwTrackCore.TestTier(asked, world, release, out why);
             t.mPager = pager; t.mBudgetOn = budget; t.mBudgetTick = System.Environment.TickCount;
             t.mSidecar = sidecar;
+            try
+            {
+                if (MultiWindowNative.Switch("Isolate") == 1)
+                {
+                    t.mIsolate = MultiWindowNative.IsoCount(5) == 1;
+                    if (!t.mIsolate) Say("atlas:mw isolate off: the hooks are not installed (the native half's 'atlas:mw isolate' line says why)");
+                }
+            }
+            catch (Exception) { }
             sInstance = t;
             if (sidecar)
             {
@@ -136,6 +157,17 @@ namespace Atlas
             if (t.mPager)
                 Say("atlas:mw pager quit loads=" + t.mPage.Loads + " drops=" + t.mPage.Drops + " lots=" + t.mPage.LotsLoaded + " lotsDropped=" + t.mPage.LotsDropped
                     + " worldObjs=" + t.mPage.WorldObjsLoaded + " loaded=" + t.mPage.Loaded.Count + " queue=" + t.mPage.Queue.Count);
+            if (t.mIsolate)
+            {
+                t.IsolateOff("world quit");
+                try
+                {
+                    if (AtlasNative.Has(AtlasNative.kMultiWindow))   // never call a missing internal call (icall-guard-check)
+                        Say("atlas:mw isolate quit sets=" + t.mIsoSets + " skipped quadtree=" + MultiWindowNative.IsoCount(0) + " linear=" + MultiWindowNative.IsoCount(1)
+                            + " cameraVisible=" + MultiWindowNative.IsoCount(2) + " onScreen=" + MultiWindowNative.IsoCount(3) + " fogMarkers=" + MultiWindowNative.IsoCount(4));
+                }
+                catch (Exception) { }
+            }
             if (t.mSidecar) Say("atlas:mw sidecar quit written=" + t.mScWritten + " load=" + t.mLoadState);
             if (t.mBudgetOn)
                 Say("atlas:mw budget quit grows=" + t.mBudget.Grows + " shrinks=" + t.mBudget.Shrinks + " limited=" + t.mBudget.Limited + " chargedMB=" + t.mBudget.ChargedMB.ToString("F0")
@@ -187,6 +219,7 @@ namespace Atlas
             foreach (MwSlotsCore.Slot sl in plan.Slots) slots[sl.Id] = sl;
             mSlots = slots;
             mLastN = n;
+            if (mIsolate) IsolateSet();
             if (mLoadPending) { mLoadPending = false; SidecarRebuild(n, e.Width, e.Height); }
             if (mPager) Page(n);
             if (mBudgetOn) Budget(free, MultiWindowNative.CommitMB(), plan, e.Width, e.Height);
@@ -242,6 +275,39 @@ namespace Atlas
             mPageKey = key; mPageLines++; mPageLast = tick;
             Say("atlas:mw pager wanted " + mPage.Wanted + " squares, loaded " + mPage.Loaded.Count + ", queue " + mPage.Queue.Count + ", drop queue " + mPage.DropQueue.Count
                 + " | step +" + (mPage.Loads - l0) + " -" + (mPage.Drops - d0) + " | lots in " + mPage.LotsLoaded + " out " + mPage.LotsDropped + ", world-lot objects " + mPage.WorldObjsLoaded);
+        }
+
+        // MW-6: the camera location's live rectangle to the hooks; off when no location holds the selected Sim
+        void IsolateSet()
+        {
+            if (!AtlasNative.Has(AtlasNative.kMultiWindow)) return; // never call a missing internal call (icall-guard-check)
+            MwTrackCore.Location cam = null;
+            foreach (MwTrackCore.Location l in mTrack.Locations) if (l.Camera) cam = l;
+            if (cam == null) { IsolateOff("no camera location"); return; }
+            MwPageCore.Rect r = MwPageCore.LiveRect(cam.MinX, cam.MinZ, cam.MaxX, cam.MaxZ, cam.Tier / 2f);
+            MultiWindowNative.Isolate(r.X0, r.Z0, r.X1, r.Z1, 1);
+            mIsoApplied = true; mIsoSets++;
+            string key = cam.Id + ":" + cam.Tier;
+            if (key == mIsoKey || mIsoLines >= kMaxLines) return;
+            mIsoKey = key; mIsoLines++;
+            Say("atlas:mw isolate on L" + cam.Id + " tier " + cam.Tier + " rect (" + r.X0.ToString("F0") + ", " + r.Z0.ToString("F0") + ")-(" + r.X1.ToString("F0") + ", " + r.Z1.ToString("F0")
+                + ") skipped quadtree=" + MultiWindowNative.IsoCount(0) + " linear=" + MultiWindowNative.IsoCount(1) + " cameraVisible=" + MultiWindowNative.IsoCount(2)
+                + " onScreen=" + MultiWindowNative.IsoCount(3) + " fogMarkers=" + MultiWindowNative.IsoCount(4));
+        }
+
+        void IsolateOff(string why)
+        {
+            if (!mIsoApplied) return;
+            if (!AtlasNative.Has(AtlasNative.kMultiWindow)) return; // never call a missing internal call (icall-guard-check)
+            mIsoApplied = false; mIsoKey = "";
+            try { MultiWindowNative.Isolate(0f, 0f, 0f, 0f, 0); } catch (Exception) { }
+            if (mIsoLines < kMaxLines) { mIsoLines++; Say("atlas:mw isolate off: " + why); }
+        }
+
+        // the rectangle only holds in live play outside CAS: the CAS room and the menus are not in the camera slot
+        static bool IsolateState()
+        {
+            try { return GameStates.IsLiveState && !GameStates.IsCasState; } catch (Exception) { return false; }
         }
 
         static string LoadedSaveId()
@@ -406,6 +472,7 @@ namespace Atlas
         {
             while (mRunning)
             {
+                if (mIsoApplied && !IsolateState()) IsolateOff("not live play (CAS, menu or load)");
                 int now = System.Environment.TickCount;
                 if (now - mLast >= kEveryMs && Allowed())
                 {

@@ -14,6 +14,7 @@ the check that settles it.
 | MW-4 content pager per 64 m square | built, logging only | `mods/atlas/src/MwPageCore.cs` (pure), `MultiWindow.cs` (`Page`, `BuildMap`, `AddRoute`), `multiwindow.cpp` | `[MultiWindow] Pager=0` | `tools/selftest/multiwindow` (`MwPageTest.cs`), 10 mutants |
 | MW-5 budget controller | built, logging only | `mods/atlas/src/MwBudgetCore.cs` (pure), `MultiWindow.cs` (`Budget`), `multiwindow.cpp` (icall `CommitMB`) | `[MultiWindow] Budget=0` | `MwBudgetTest.cs` (28 checks), 13 mutants; native self-check 9 checks |
 | MW-8 sidecar `slots` | built: write after a save, read and verdict at load, logged only | `mods/atlas/src/MwSidecarCore.cs` (pure), `MultiWindow.cs` (`SidecarLoad`, `SidecarRebuild`, `SavePost`), `multiwindow.cpp` (icalls `SlotsLen` / `SlotsChar` / `SlotsWrite`), `SaveBracket.cs` (order note) | `[MultiWindow] Sidecar=0` | `MwSidecarTest.cs` (18 checks), 14 mutants; native self-check 14 checks |
+| MW-6 render isolation | built in part, default off, **never run in the game**: the five cull and on-screen hooks. Not built: audio drop, ray clip, lot scoring, camera clamp and cut, node reject | `native/atlas/multiwindow.cpp` (stubs, shapes, install through the patch registry), `MultiWindow.cs` (`IsolateSet`, `IsolateOff`), `sites-ea169.json` / `.h` (9 rows), `tools/selfcheck-standdown-check.ts` | `[MultiWindow] Isolate=0` | native `MwIsoSelfCheck` 24 checks (stub test against the C rule on 20000 spheres, edge cases, hook bytes and roll-back); it also runs at install and stands the hooks down on a fail |
 
 ## 2. MW-4: content pager per 64 m square (G-569 narrowed)
 
@@ -98,7 +99,53 @@ the check that settles it.
   (`ReadyCore.kFallback`) that can be later than the load step, and the line is then *missing (stale)*. Check: the
   job below on a normal load, plus one forced-fallback load.
 
-## 5. Game jobs (none run)
+## 5. MW-6: render isolation (G-561 / G-575 / G-577 built as hooks, not run)
+
+One rectangle, the camera location's live rectangle in EA metres, set by the script half at every sample
+(`MultiWindowNative.Isolate`). Five hooks take EA's own "not this one" path for whatever lies wholly outside it.
+Sites re-read today in the Steam 1.67 image (link stamp `0x52DEC247`, size `0xE5A000`) with capstone [verified]:
+
+| # | Site | EA code there | Tested | Outside -> |
+|---|---|---|---|---|
+| 0 | quadtree cull loop `0x6E4F90`, object fetch `0x6E513D` (10 bytes: load the model, load edx) | loop head `0x6E5130`; the frustum box reject jumps to `0x6E582C` | bound sphere `model+0x70` = (x, y, z, r); the layout is the argument of the plane test `0x68D130` (x, y, z times the plane lanes, plus w) | `0x6E582C`, next object (reloads all it needs from the stack) |
+| 1 | linear cull loop `0x6E5880`, its layer-mask reject `jne 0x6E6295` at `0x6E5A07` (6 bytes) | the model is in ecx and stored at `[esp+0x98]` just before | the same sphere | `0x6E6295`: the very jump EA's own reject takes, from the same state |
+| 2 | camera visibility helper `0x980D50` entry (6 bytes), cdecl (camera, sphere*) -> al | feeds the agent on-screen byte (s3 docs/143) | its sphere argument | `al = 0`, EA's "not visible" return (`0x980D8C`) |
+| 3 | `IC_World_IsObjectOnScreenImpl` `0x78AAB0`, the call of `0x68D130` at `0x78ABD3` | thiscall (frustum, sphere*), `ret 4` | its sphere argument | 0 = off screen |
+| 4 | fog compute `0x6FE890`, marker loop, radius read at `0x6FE978` (5 bytes) | marker position at `+0x10`, radius at `+0x38`, next marker `0x6FEB74` | the marker's point | `0x6FEB74`, next marker |
+
+- **Rule** [verified, self-check]: skipped only when the sphere lies wholly outside (touching stays). A radius <= 0 or
+  any NaN keeps EA's path: an unset bound is never culled (sky, ocean and owner-less effects must stay, docs/049
+  §3.4). Every reject test is an "a > b" compare, false on NaN. The two loop stubs save and restore xmm0 / xmm1; the
+  flags are dead at each site (the next flag user is a `call`, a `test` or an `add`). No jump in the image targets
+  the inside of a hooked byte range (whole-image scan of rel8 / rel32 branches).
+- **Install**: `AtlasPatchRegister("multiwindow-isolate")`, the 15th of 16 registry slots. Steam 1.67 only. In order:
+  switch, link stamp, `MwIsoSelfCheck` (FAIL = `atlas:mw isolate SKIP self-check failed (first: ...)`, nothing
+  written), byte check of the 5 hook sites and 11 read-only shapes (any mismatch = SKIP, e.g. another module's patch
+  on a site), then all five writes with a roll-back if one fails. With the rectangle off (the start state, CAS,
+  outside live play, no camera location, world quit) each stub costs one load and one compare.
+- **Household rule**: render and on-screen answers only; no sim state is written. A household Sim outside the camera
+  rectangle is off screen, a vanilla state that depends only on the camera (docs/049 §3.4).
+- **EA 1.69** [docs/034 method, s3 pair table]: `0x68D130` -> `0x68E720` (pair row), `0x78ABD3` -> `0x78BD53`
+  (neighbours agree, +0x1180); the cull, camera-visibility and fog sites are **not found** (neighbour deltas differ).
+  The hooks stand down on any other build, as every Atlas feature does today.
+- **Open, before the first game run** [inferred, each needs a read or the T-MW3 job]:
+  1. **Other scenes.** Both loops run with `this` = the Scene (its object vector at `+4` / `+8`). docs/049 §3.4 lists
+     thumbnails among their callers. A thumbnail or CAS scene whose objects sit outside the rectangle would lose them
+     (blank portraits). The script half turns the rectangle off in CAS; thumbnails are untested. Fix if seen: compare
+     the loop's Scene pointer (quadtree: `[esp+0x9C]` at the hook, from the store at `0x6E4FC3`; linear: `[esp+0x94]`, from `0x6E58A9`; both offsets to be confirmed) with the world scene.
+  2. **CAS while the simulator is held.** The off-switch runs in the tracker task; if the task does not tick on the
+     way into CAS, the rectangle stays on for that time.
+  3. **Install time.** With `[PagedLots] Oop=1` the registry releases on the sim thread while the main thread may be
+     drawing; the five writes are not atomic. Same exposure as the other registry hooks; no frame runs these loops
+     under a loading screen [inferred].
+  4. **Before MW-2** nothing is moved into slots, so the rectangle sits at the location's real place: with one
+     location and `TestTier=512` everything beyond 256 m of the household's extent is not drawn. That is the test,
+     not a play mode.
+- **Not built (docs/049 §11 MW-6 remainder)**: audio drop at `0x9442D0` / `0x9436A0` (G-564), the ray clip wrapper at
+  `0x686FD0` (G-565), the lot scoring I-patch `0xC62D80` (G-570), the camera clamp per slot `0x978CA7` and the camera
+  cut (G-571), the optional quadtree node reject at `0x705FA4`, the imposter veto per slot. None was re-read today.
+
+## 6. Game jobs (none run)
 
 All on Apex + bridge (Bin state `apex`), s3 current builds, world `AtlasCawStitchedWN_4096.world`, the docs/069 §3
 steps (two household Sims, `place_sim` b far away, then back), ini `[MultiWindow] Track=1 TestTier=512` plus the
@@ -109,3 +156,5 @@ package's switch.
 | MW-4 | `Pager=1`, docs/069 steps A-D, then a walk of a across 3 squares | `atlas:mw pager on core 1: map of N lots and M world-lot objects in S squares of 64 m (T ms); logging only`; `atlas:mw pager wanted W squares, loaded L, queue Q, drop queue D \| step +a -b \| lots in X out Y, world-lot objects Z`; `atlas:mw pager quit ...` | N = the world's lot count (461 named lots, docs/063); W near 52 per 512 m location (52 on a grid corner, self-test; the camera target adds its clipped disc), about double at step B; queue reaches 0; at step D drops follow; T under one frame budget is not expected (one scan, report it); `scriptErrorsMax: 0`; no page-in or slide line caused by the pager |
 | MW-5 | `Budget=1` (with `Pager=1` for the queue input), same steps; second arm on an EA world without TestTier (one location) for 20 min of play | `atlas:mw budget B <n> MB pending <n> live <n> high-water <n> headroom <n>; L1* <tier> (required <tier>); ...; fog a..b ring r d1 0 \| free F MB growth G MB queue Q lots; logged, not applied`; `atlas:mw budget quit ...` | growth G rises with play and never below 0; B = min(F - 800, 700 - G) - 100 - pending by hand from the line; no tier below its required tier; with TestTier every tier = 512; the G-572 stress job proper (grow / shrink cycles against the free block) needs the pager to act, so it waits for MW-2 |
 | MW-8 (T-MW5 small) | `Sidecar=1`, steps A-B (two locations), save, quit to menu, load the save, wait 15 s; arms: load an older save of the same game; delete the file and load; edit one `rect` in the file and load | `atlas:mw sidecar write save key=K slots=2 sims=2 ticks=T rc=0`; after the load `atlas:mw sidecar load key=K status=ok slots=2 listed=2 joined=0 strays=0 gone=0 sims=2; logged only`; arms: `status=missing (stale ...)`, `status=missing (no sidecar)`, `status=DAMAGED (Sim .. of slot .. is outside it ...)` | the four verdicts as listed; the file sits beside the other sidecars and the `.sims3` folder holds no file of ours; `sim_at` of both Sims unchanged by the load; `scriptErrorsMax: 0`; the save dialog shows no error (the gate returns 0) |
+| MW-6 (T-MW3 small), job 1: install and off-state | `Isolate=1`, Track=1, no TestTier, an EA world, 10 min of play, CAS once, a save | `patches: multiwindow-isolate installed (...)`; `atlas:mw isolate self-check PASS (24 checks, 0 failed)`; `atlas:mw isolate installed: 5 hooks ..., 11 shapes`; `atlas:mw isolate on L1 tier 2048 rect (...)`; `atlas:mw isolate off: not live play ...` on CAS; quit line with the five tallies | no crash, no `shape-mismatch`; frame time within noise of an `Isolate=0` run of the same queue (compare inside the run); portraits, thumbnails, CAS and the map view look as without it inside the rectangle; `scriptErrorsMax: 0` |
+| MW-6 (T-MW3 small), job 2: two locations | `Isolate=1 TestTier=512` on `AtlasCawStitchedWN_4096`, docs/069 steps A-D, screenshots at A and B, select b at B | `atlas:mw isolate on L1 ...` then `on L2 ...` after selecting b; tallies rising | at B nothing of a's location is drawn from b's (screenshot), shadows and fog of the other location absent; `IsObjectOnScreen` false for a Sim of the other location (harness probe); household `sim_at` unchanged; a control arm `Isolate=0` draws both |

@@ -4,10 +4,13 @@
 //   Atlas.MultiWindowNative::Log(string)    -> one line in atlas.log
 //   Atlas.MultiWindowNative::FreeMB()       -> largest free block of the process's user range in MB
 //   Atlas.MultiWindowNative::CommitMB()     -> private commit of the process in MB, -1 unknown (MW-5: growth since load)
+//   Atlas.MultiWindowNative::Isolate(float x0, float z0, float x1, float z1, int on) -> the camera slot's live rectangle for the
+//     MW-6 hooks; 1 when they are installed. IsoCount(int site) -> what site 0..4 skipped so far; 5 -> installed
 //   Atlas.MultiWindowNative::SlotsLen(string key) / SlotsChar(int) / SlotsWrite(string key, string text) -> the MW-8 sidecar
 //     <Documents>\Electronic Arts\The Sims 3\ts3native\atlas\<key>.slots.jsonl (never in the .sims3), as freeze.cpp's place file
-// Registered whatever the switches say (Track defaults to 0: the script half then starts nothing). Nothing here writes
-// game memory or patches code; the only file written is the slots sidecar, and only with [MultiWindow] Sidecar=1.
+// Registered whatever the switches say (Track defaults to 0: the script half then starts nothing). The only file written
+// is the slots sidecar, and only with [MultiWindow] Sidecar=1. The only code patched is MW-6's five hook sites, and only
+// with [MultiWindow] Isolate=1 (through the patch registry, after its self-check and every shape matched).
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #define PSAPI_VERSION 2   // GetProcessMemoryInfo from kernel32 (K32GetProcessMemoryInfo): no psapi.lib
@@ -20,12 +23,12 @@
 #include "selfscope.h"
 #include "atlas_icall.h"
 
-#define MW_VERSION 4   // 4: [MultiWindow] Sidecar, Slots* (MW-8); 3: [MultiWindow] Budget, CommitMB (MW-5); 2: [MultiWindow] Pager (MW-4)
+#define MW_VERSION 5   // 5: [MultiWindow] Isolate, render isolation hooks (MW-6); 4: [MultiWindow] Sidecar, Slots* (MW-8); 3: [MultiWindow] Budget, CommitMB (MW-5); 2: [MultiWindow] Pager (MW-4)
 
 static const DWORD kMwHostStamp = 0x52DEC247, kMwHostSize = 0x00E5A000;  // TS3W.exe Steam 1.67 (as houseboat.cpp)
 
 static wchar_t g_mwDir[MAX_PATH];
-static int g_mwTrack, g_mwTestTier, g_mwRelease, g_mwPager, g_mwBudget, g_mwSidecar;
+static int g_mwTrack, g_mwTestTier, g_mwRelease, g_mwPager, g_mwBudget, g_mwSidecar, g_mwIsolate;
 
 void AtlasLogV(const char* fmt, va_list a);   // atlas.cpp: the one writer of atlas.log
 static void MwLog(const char* fmt, ...) { va_list a; va_start(a, fmt); AtlasLogV(fmt, a); va_end(a); }
@@ -49,6 +52,7 @@ static int MwSwitchByName(const char* s) {
   if (!strcmp(s, "Pager")) return g_mwPager;
   if (!strcmp(s, "Budget")) return g_mwBudget;
   if (!strcmp(s, "Sidecar")) return g_mwSidecar;
+  if (!strcmp(s, "Isolate")) return g_mwIsolate;
   if (!strcmp(s, "Version")) return MW_VERSION;
   return -1;
 }
@@ -77,6 +81,348 @@ static int __cdecl IcMwCommitMB() {
   if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, sizeof pmc)) return -1;
   return (int)(pmc.PrivateUsage >> 20);
 }
+
+// ---- MW-6: render isolation (docs/049 §3.4, G-561 / G-575 / G-577; Steam 1.67 sites, docs/handoff/mw-next-1204.md §6) ----
+// Only the camera slot is drawn and counts as on screen. Five hooks test a position against one rectangle, the camera
+// slot's live rectangle in EA metres (set by the script half), and take EA's own "not this one" path when it lies outside:
+//   0 quadtree cull loop 0x6E4F90, at the object fetch 0x6E513D: bound sphere model+0x70 (x, y, z, r) -> next object 0x6E582C
+//   1 linear cull loop 0x6E5880, at its layer-mask reject 0x6E5A07: the same sphere -> EA's reject target 0x6E6295
+//   2 camera visibility helper 0x980D50 (feeds the agent on-screen byte): its sphere argument -> EA's "not visible" return
+//   3 IC_World_IsObjectOnScreenImpl 0x78AAB0, the plane test call 0x78ABD3: its sphere argument -> 0 (off screen)
+//   4 fog compute 0x6FE890, marker loop 0x6FE978: marker position +0x10 -> next marker 0x6FEB74
+// A sphere is skipped only when it lies wholly outside the rectangle; a radius <= 0 or any NaN keeps EA's path (an unset
+// bound is never culled). Render and on-screen answers only: no sim state is written. Rectangle off (the default, CAS,
+// no camera location): every stub runs EA's path after one load and one compare.
+struct MwRect { float x0, z0, x1, z1; DWORD on; };
+static MwRect g_mwIsoBuf[2];
+static MwRect* volatile g_mwIsoCur = &g_mwIsoBuf[0];   // the writer fills the idle buffer, then stores the pointer: no torn rectangle
+static DWORD g_mwIsoCulled[5];                         // per site; plain adds on the render thread: a tally, not exact
+static bool g_mwIsoInstalled;
+
+static void MwIsoSet(float x0, float z0, float x1, float z1, int on) {
+  MwRect* idle = g_mwIsoCur == &g_mwIsoBuf[0] ? &g_mwIsoBuf[1] : &g_mwIsoBuf[0];
+  idle->x0 = x0; idle->z0 = z0; idle->x1 = x1; idle->z1 = z1;
+  idle->on = on && x0 < x1 && z0 < z1 ? 1 : 0;   // an empty or NaN rectangle never isolates
+  g_mwIsoCur = idle;
+}
+// the rule the stubs code, in C (the self-check holds the assembly to it)
+static bool MwIsoRejects(const MwRect* r, float x, float z, float rad) {
+  if (!r->on || !(rad > 0)) return false;
+  return r->x0 - rad > x || x - rad > r->x1 || r->z0 - rad > z || z - rad > r->z1;
+}
+static bool MwIsoRejectsPoint(const MwRect* r, float x, float z) { return r->on && (r->x0 > x || x > r->x1 || r->z0 > z || z > r->z1); }
+
+// rc: a register holding g_mwIsoCur; jumps to keep when the rectangle is off
+#define MW_ISO_ON(rc, keep) __asm mov rc, g_mwIsoCur __asm cmp dword ptr [rc + 16], 0 __asm je keep
+// X, Z, R: the sphere's memory operands. Every reject test is "a > b" (ja), which is false on NaN. Uses xmm0, xmm1.
+#define MW_ISO_SPHERE(X, Z, R, rc, keep, reject) \
+  __asm movss xmm1, dword ptr R  __asm xorps xmm0, xmm0  __asm comiss xmm1, xmm0  __asm jbe keep \
+  __asm movss xmm0, dword ptr [rc]  __asm subss xmm0, xmm1  __asm comiss xmm0, dword ptr X  __asm ja reject \
+  __asm movss xmm0, dword ptr X  __asm subss xmm0, xmm1  __asm comiss xmm0, dword ptr [rc + 8]  __asm ja reject \
+  __asm movss xmm0, dword ptr [rc + 4]  __asm subss xmm0, xmm1  __asm comiss xmm0, dword ptr Z  __asm ja reject \
+  __asm movss xmm0, dword ptr Z  __asm subss xmm0, xmm1  __asm comiss xmm0, dword ptr [rc + 12]  __asm ja reject
+// a point (fog marker): uses xmm0 only
+#define MW_ISO_POINT(X, Z, rc, reject) \
+  __asm movss xmm0, dword ptr [rc]  __asm comiss xmm0, dword ptr X  __asm ja reject \
+  __asm movss xmm0, dword ptr X  __asm comiss xmm0, dword ptr [rc + 8]  __asm ja reject \
+  __asm movss xmm0, dword ptr [rc + 4]  __asm comiss xmm0, dword ptr Z  __asm ja reject \
+  __asm movss xmm0, dword ptr Z  __asm comiss xmm0, dword ptr [rc + 12]  __asm ja reject
+// the cull loops are mid-function: xmm0 / xmm1 are kept (lea leaves the flags alone)
+#define MW_ISO_SAVE __asm lea esp, [esp - 32] __asm movups xmmword ptr [esp], xmm0 __asm movups xmmword ptr [esp + 16], xmm1
+#define MW_ISO_RESTORE __asm movups xmm0, xmmword ptr [esp] __asm movups xmm1, xmmword ptr [esp + 16] __asm lea esp, [esp + 32]
+
+// 0: quadtree loop. At 0x6E513D EA loads the model (ecx) and then edx; eax, edi, the stack and the flags are as EA left
+// them, flags are dead (the next flag user follows a call). Skipping lands on 0x6E582C, where EA's own box-test reject
+// goes: it reloads everything it needs from the stack.
+static __declspec(naked) void MwQuadStub() {
+  __asm mov ecx, dword ptr [eax + edi * 4]   // displaced
+  MW_ISO_ON(edx, q_keep)                     // edx is written by the displaced lea below
+  MW_ISO_SAVE
+  MW_ISO_SPHERE([ecx + 70h], [ecx + 78h], [ecx + 7Ch], edx, q_in, q_out)
+  __asm q_in:
+  MW_ISO_RESTORE
+  __asm q_keep:
+  __asm lea edx, [esp + 0C0h]                // displaced
+  __asm push 0x006E5147
+  __asm ret
+  __asm q_out:
+  MW_ISO_RESTORE
+  __asm inc dword ptr [g_mwIsoCulled]
+  __asm push 0x006E582C
+  __asm ret
+}
+// 1: linear loop. The hook replaces EA's layer-mask reject "jne 0x6E6295" (flags from its cmp; ecx = the model, stored at
+// [esp+0x98] just before; edx is dead). Our reject takes the same jump from the same state, so it is EA's own reject.
+static __declspec(naked) void MwLinStub() {
+  __asm jne l_ea                             // displaced: EA's layer mask says no
+  MW_ISO_ON(edx, l_keep)
+  MW_ISO_SAVE
+  MW_ISO_SPHERE([ecx + 70h], [ecx + 78h], [ecx + 7Ch], edx, l_in, l_out)
+  __asm l_in:
+  MW_ISO_RESTORE
+  __asm l_keep:
+  __asm push 0x006E5A0D                      // EA's any-mask test (sets the flags itself)
+  __asm ret
+  __asm l_out:
+  MW_ISO_RESTORE
+  __asm inc dword ptr [g_mwIsoCulled + 4]
+  __asm l_ea:
+  __asm push 0x006E6295
+  __asm ret
+}
+// 2: cdecl 0x980D50(camera, sphere*) -> al. Function entry: eax, edx, xmm and the flags are free.
+static __declspec(naked) void MwSeenStub() {
+  __asm mov eax, dword ptr [esp + 8]
+  MW_ISO_ON(edx, s_in)
+  MW_ISO_SPHERE([eax], [eax + 8], [eax + 12], edx, s_in, s_out)
+  __asm s_in:
+  __asm push ebp                             // displaced
+  __asm mov ebp, esp
+  __asm and esp, 0FFFFFFF0h
+  __asm push 0x00980D56
+  __asm ret
+  __asm s_out:
+  __asm inc dword ptr [g_mwIsoCulled + 8]
+  __asm xor al, al                           // EA's own "not visible" answer (0x980D8C)
+  __asm ret
+}
+// 3: in place of "call 0x68D130" (thiscall frustum, sphere*; ret 4) at 0x78ABD3
+static __declspec(naked) void MwIcStub() {
+  __asm mov eax, dword ptr [esp + 4]
+  MW_ISO_ON(edx, i_in)
+  MW_ISO_SPHERE([eax], [eax + 8], [eax + 12], edx, i_in, i_out)
+  __asm i_in:
+  __asm push 0x0068D130                      // EA's plane test with the arguments as they were
+  __asm ret
+  __asm i_out:
+  __asm inc dword ptr [g_mwIsoCulled + 12]
+  __asm xor al, al
+  __asm ret 4
+}
+// 4: fog marker loop, eax = the marker. The displaced movss loads xmm0, so xmm0 is free; ecx is kept.
+static __declspec(naked) void MwFogStub() {
+  __asm push ecx
+  MW_ISO_ON(ecx, f_in)
+  MW_ISO_POINT([eax + 10h], [eax + 18h], ecx, f_out)
+  __asm f_in:
+  __asm pop ecx
+  __asm movss xmm0, dword ptr [eax + 38h]    // displaced
+  __asm push 0x006FE97D
+  __asm ret
+  __asm f_out:
+  __asm pop ecx
+  __asm inc dword ptr [g_mwIsoCulled + 16]
+  __asm movss xmm0, dword ptr [eax + 38h]    // as on EA's own skip path
+  __asm push 0x006FEB74
+  __asm ret
+}
+// the same macros on a C call, for the self-check: bit 0 = rejected, bit 1 = xmm0 / xmm1 came back unchanged
+static __declspec(naked) int __cdecl MwIsoAsmSphere(const float*) {
+  __asm mov ecx, dword ptr [esp + 4]
+  __asm mov eax, 3F800000h
+  __asm movd xmm0, eax
+  __asm mov eax, 40000000h
+  __asm movd xmm1, eax
+  MW_ISO_ON(edx, a_keep)
+  MW_ISO_SAVE
+  MW_ISO_SPHERE([ecx], [ecx + 8], [ecx + 12], edx, a_in, a_out)
+  __asm a_in:
+  MW_ISO_RESTORE
+  __asm a_keep:
+  __asm xor ecx, ecx
+  __asm jmp a_end
+  __asm a_out:
+  MW_ISO_RESTORE
+  __asm mov ecx, 1
+  __asm a_end:
+  __asm movd eax, xmm0
+  __asm cmp eax, 3F800000h
+  __asm jne a_ret
+  __asm movd eax, xmm1
+  __asm cmp eax, 40000000h
+  __asm jne a_ret
+  __asm or ecx, 2
+  __asm a_ret:
+  __asm mov eax, ecx
+  __asm ret
+}
+static __declspec(naked) int __cdecl MwIsoAsmPoint(const float*) {
+  __asm mov eax, dword ptr [esp + 4]
+  __asm push ecx
+  MW_ISO_ON(ecx, p_in)
+  MW_ISO_POINT([eax], [eax + 8], ecx, p_out)
+  __asm p_in:
+  __asm pop ecx
+  __asm xor eax, eax
+  __asm ret
+  __asm p_out:
+  __asm pop ecx
+  __asm mov eax, 1
+  __asm ret
+}
+
+// op: 0xE9 a jmp to the stub with no-ops after it, 0xE8 a call in place of EA's call
+struct MwHook { const char* name; DWORD addr; BYTE len; BYTE op; BYTE want[10]; void* to; };
+static const MwHook kMwHooks[] = {
+  { "quadtree cull fetch 0x6E513D", 0x006E513D, 10, 0xE9, { 0x8B, 0x0C, 0xB8, 0x8D, 0x94, 0x24, 0xC0, 0x00, 0x00, 0x00 }, (void*)MwQuadStub },
+  { "linear cull mask reject 0x6E5A07", 0x006E5A07, 6, 0xE9, { 0x0F, 0x85, 0x88, 0x08, 0x00, 0x00 }, (void*)MwLinStub },
+  { "camera visibility 0x980D50", 0x00980D50, 6, 0xE9, { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 }, (void*)MwSeenStub },
+  { "on-screen plane test call 0x78ABD3", 0x0078ABD3, 5, 0xE8, { 0xE8, 0x58, 0x25, 0xF0, 0xFF }, (void*)MwIcStub },
+  { "fog marker 0x6FE978", 0x006FE978, 5, 0xE9, { 0xF3, 0x0F, 0x10, 0x40, 0x38 }, (void*)MwFogStub } };
+enum { kMwHookN = sizeof kMwHooks / sizeof kMwHooks[0] };
+// EA code the stubs return into or rely on, read only
+struct MwShape { const char* name; DWORD addr; BYTE len; BYTE want[8]; };
+static const MwShape kMwShapes[] = {
+  { "quadtree resume 0x6E5147", 0x006E5147, 4, { 0x89, 0x7C, 0x24, 0x14 } },
+  { "quadtree next object 0x6E582C", 0x006E582C, 7, { 0x8B, 0x44, 0x24, 0x78, 0x83, 0xC0, 0x04 } },
+  { "linear model store 0x6E5A00", 0x006E5A00, 7, { 0x89, 0x8C, 0x24, 0x98, 0x00, 0x00, 0x00 } },
+  { "linear resume 0x6E5A0D", 0x006E5A0D, 4, { 0x85, 0x44, 0x24, 0x74 } },
+  { "linear next object 0x6E6295", 0x006E6295, 7, { 0x8B, 0x8C, 0x24, 0x90, 0x00, 0x00, 0x00 } },
+  { "camera visibility body 0x980D56", 0x00980D56, 3, { 0x83, 0xEC, 0x2C } },
+  { "camera visibility not-visible return 0x980D8C", 0x00980D8C, 7, { 0x32, 0xC0, 0x5E, 0x8B, 0xE5, 0x5D, 0xC3 } },
+  { "frustum plane test 0x68D130", 0x0068D130, 6, { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 } },
+  { "frustum plane test ret 4 0x68D1EF", 0x0068D1EF, 3, { 0xC2, 0x04, 0x00 } },
+  { "fog marker compare 0x6FE97D", 0x006FE97D, 8, { 0x0F, 0x2F, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00 } },
+  { "fog marker next 0x6FEB74", 0x006FEB74, 5, { 0x8B, 0x40, 0x40, 0x85, 0xC0 } } };
+
+// the bytes a hook writes at `at`
+static void MwHookBytes(const MwHook* h, const BYTE* at, BYTE* put) {
+  memset(put, 0x90, 10);
+  put[0] = h->op;
+  DWORD rel = (DWORD)(DWORD_PTR)h->to - ((DWORD)(DWORD_PTR)at + 5);
+  memcpy(put + 1, &rel, 4);
+}
+// NULL = written and read back
+static const char* MwPoke(BYTE* at, const BYTE* bytes, BYTE len) {
+  DWORD old = 0;
+  if (!VirtualProtect(at, len, PAGE_EXECUTE_READWRITE, &old)) return "VirtualProtect failed";
+  memcpy(at, bytes, len);
+  VirtualProtect(at, len, old, &old);
+  FlushInstructionCache(GetCurrentProcess(), at, len);
+  return memcmp(at, bytes, len) ? "read-back differs" : NULL;
+}
+
+static int g_mwChecks, g_mwFails;
+static const char* g_mwFirstFail;   // the first failed check of the last isolation self-check: named on the stand-down line
+static void MwIsoChk(bool ok, const char* what) { g_mwChecks++; if (!ok) { g_mwFails++; if (!g_mwFirstFail) g_mwFirstFail = what; MwLog("atlas:mw isolate self-check FAIL %s", what); } }
+
+// no game needed: at install before any hook is written, and in rundll32 atlas.asi,AtlasSelfCheckMultiWindow
+static bool MwIsoSelfCheck() {
+  g_mwChecks = g_mwFails = 0; g_mwFirstFail = NULL;
+  SelfCheckScope sc("multiwindow-isolate");
+  SC_KEEP(sc, g_mwIsoBuf); SC_KEEP(sc, g_mwIsoCur); SC_KEEP(sc, g_mwIsoCulled);
+  MwRect* const cur0 = g_mwIsoCur; const MwRect buf0[2] = { g_mwIsoBuf[0], g_mwIsoBuf[1] };
+  __declspec(align(16)) float s[4] = { 200, 0, 300, 10 };
+  MwIsoSet(100, 200, 300, 400, 0);
+  MwIsoChk(MwIsoAsmSphere(s) == 2 && !MwIsoRejects(g_mwIsoCur, 5000, 5000, 1), "rectangle off: nothing is skipped");
+  MwRect* a = g_mwIsoCur;
+  MwIsoSet(100, 200, 300, 400, 1);
+  MwIsoChk(g_mwIsoCur != a && g_mwIsoCur->on == 1 && a->on == 0, "a new rectangle goes to the idle buffer, then the pointer flips");
+  struct { float x, z, r; int out; const char* what; } t[] = {
+    { 200, 300, 10, 0, "inside" }, { 95, 300, 10, 0, "overlaps the low x edge" }, { 89, 300, 10, 1, "wholly below x0" }, { 90, 300, 10, 0, "touching x0 stays" },
+    { 311, 300, 10, 1, "wholly above x1" }, { 310, 300, 10, 0, "touching x1 stays" }, { 200, 189, 10, 1, "wholly below z0" }, { 200, 411, 10, 1, "wholly above z1" },
+    { 200, 405, 10, 0, "overlaps the high z edge" }, { 5000, 5000, 0, 0, "radius 0: an unset bound is kept" }, { 5000, 5000, -1, 0, "negative radius kept" },
+    { 5000, 5000, 6000, 0, "a huge sphere overlaps" }, { 50, 300, 1e30f, 0, "radius 1e30 kept" } };
+  for (int i = 0; i < (int)(sizeof t / sizeof t[0]); i++) {
+    s[0] = t[i].x; s[2] = t[i].z; s[3] = t[i].r;
+    MwIsoChk(MwIsoAsmSphere(s) == (t[i].out | 2) && MwIsoRejects(g_mwIsoCur, t[i].x, t[i].z, t[i].r) == (t[i].out != 0), t[i].what);
+  }
+  const DWORD nanBits = 0x7FC00000; float nan; memcpy(&nan, &nanBits, 4);
+  s[0] = nan; s[2] = 300; s[3] = 10; bool n1 = MwIsoAsmSphere(s) == 2 && !MwIsoRejects(g_mwIsoCur, nan, 300, 10);
+  s[0] = 5000; s[2] = nan; bool n2 = MwIsoAsmSphere(s) == 3 && MwIsoRejects(g_mwIsoCur, 5000, nan, 10);
+  s[2] = 5000; s[3] = nan; bool n3 = MwIsoAsmSphere(s) == 2 && !MwIsoRejects(g_mwIsoCur, 5000, 5000, nan);
+  MwIsoChk(n1 && n3, "NaN x or NaN radius: kept");
+  MwIsoChk(n2, "a NaN z with x wholly outside is still skipped by x alone");
+  // the assembly against the C rule: values on a 0.25 grid, so both compute them exactly
+  DWORD seed = 561; int diff = 0, outs = 0, kept = 0, edge = 0;
+  for (int i = 0; i < 20000; i++) {
+    seed = seed * 1664525 + 1013904223; s[0] = (float)((int)(seed >> 16) % 2400 - 400) * 0.25f;
+    seed = seed * 1664525 + 1013904223; s[2] = (float)((int)(seed >> 16) % 2400 - 400) * 0.25f;
+    seed = seed * 1664525 + 1013904223; s[3] = (float)((int)(seed >> 16) % 300 - 20) * 0.25f;
+    const int r = MwIsoAsmSphere(s); const bool c = MwIsoRejects(g_mwIsoCur, s[0], s[2], s[3]);
+    if (r != ((c ? 1 : 0) | 2)) diff++;
+    if (c) outs++; else kept++;
+    // mutation case: a rule that also skips a touching sphere (>=) must differ somewhere, or the set has no edge cases
+    const MwRect* q = g_mwIsoCur;
+    if (s[3] > 0 && !c && (q->x0 - s[3] >= s[0] || s[0] - s[3] >= q->x1 || q->z0 - s[3] >= s[2] || s[2] - s[3] >= q->z1)) edge++;
+  }
+  MwIsoChk(diff == 0 && outs > 2000 && kept > 2000, "20000 spheres: the stub test equals the C rule and keeps xmm0 / xmm1");
+  MwIsoChk(edge > 0, "the 20000 spheres include touching ones (a >= rule would be caught)");
+  __declspec(align(16)) float p[4] = { 200, 0, 300, 0 };
+  bool pt = MwIsoAsmPoint(p) == 0 && !MwIsoRejectsPoint(g_mwIsoCur, 200, 300);
+  p[0] = 99; pt = pt && MwIsoAsmPoint(p) == 1 && MwIsoRejectsPoint(g_mwIsoCur, 99, 300);
+  p[0] = 100; pt = pt && MwIsoAsmPoint(p) == 0;
+  p[0] = 301; pt = pt && MwIsoAsmPoint(p) == 1;
+  p[0] = 200; p[2] = 199; pt = pt && MwIsoAsmPoint(p) == 1;
+  p[2] = 401; pt = pt && MwIsoAsmPoint(p) == 1 && MwIsoRejectsPoint(g_mwIsoCur, 200, 401);
+  p[2] = nan; pt = pt && MwIsoAsmPoint(p) == 0;
+  MwIsoChk(pt, "fog marker point: outside each edge skipped, on an edge or NaN kept");
+  MwIsoSet(100, 200, 300, 400, 0);
+  p[0] = 99; p[2] = 300;
+  MwIsoChk(MwIsoAsmPoint(p) == 0, "rectangle off: no marker is skipped");
+  MwIsoSet(300, 200, 100, 400, 1); bool e1 = g_mwIsoCur->on == 0;
+  MwIsoSet(nan, 200, 100, 400, 1);
+  MwIsoChk(e1 && g_mwIsoCur->on == 0, "an empty or NaN rectangle never isolates");
+  // hook bytes on a buffer
+  BYTE buf[16], put[10]; bool hk = true;
+  for (int i = 0; i < kMwHookN; i++) {
+    const MwHook* h = &kMwHooks[i];
+    memcpy(buf, h->want, h->len);
+    MwHookBytes(h, buf, put);
+    hk = hk && h->len >= 5 && h->len <= 10 && (h->op == 0xE9 || h->op == 0xE8) && h->addr >= 0x00401000 && h->addr < 0x0125A000 && h->to
+      && !MwPoke(buf, put, h->len) && buf[0] == h->op && (DWORD)(DWORD_PTR)buf + 5 + *(DWORD*)(buf + 1) == (DWORD)(DWORD_PTR)h->to
+      && (h->op == 0xE8 ? h->len == 5 && h->want[0] == 0xE8 : true);
+    for (int k = 5; k < h->len; k++) hk = hk && buf[k] == 0x90;
+    hk = hk && !MwPoke(buf, h->want, h->len) && !memcmp(buf, h->want, h->len);
+  }
+  MwIsoChk(hk, "each hook: a jmp or call rel32 to its stub, no-ops after, and the roll-back restores EA's bytes");
+  g_mwIsoBuf[0] = buf0[0]; g_mwIsoBuf[1] = buf0[1]; g_mwIsoCur = cur0;
+  MwIsoChk(!sc.Finish(), "self-check leaves the live rectangle changed");
+  MwLog("atlas:mw isolate self-check %s (%d checks, %d failed)", g_mwFails ? "FAIL" : "PASS", g_mwChecks, g_mwFails);
+  return g_mwFails == 0;
+}
+
+static bool MwSteam167() {
+  const BYTE* img = (const BYTE*)GetModuleHandleA(NULL);
+  const BYTE* nt = img + *(const LONG*)(img + 0x3C);
+  return *(const DWORD*)(nt + 8) == kMwHostStamp && *(const DWORD*)(nt + 0x50) == kMwHostSize;
+}
+
+// Patch registry install (atlas.cpp): all five hooks or none. false = nothing was written.
+typedef bool (*AtlasInstallFn)();
+void AtlasPatchRegister(const char* name, AtlasInstallFn fn);
+static bool MwIsoInstall() {
+  wchar_t ini[MAX_PATH]; _snwprintf(ini, MAX_PATH, L"%satlas.ini", g_mwDir); ini[MAX_PATH - 1] = 0;
+  g_mwIsolate = (int)GetPrivateProfileIntW(L"MultiWindow", L"Isolate", 0, ini);
+  if (g_mwIsolate != 1) return false;
+  if (!MwSteam167()) { MwLog("atlas:mw isolate SKIP not-steam-1.67: no hook written"); return false; }
+  if (!MwIsoSelfCheck()) { MwLog("atlas:mw isolate SKIP self-check failed (first: %s): no hook written", g_mwFirstFail ? g_mwFirstFail : "?"); return false; }
+  bool ok = true;
+  for (int i = 0; i < kMwHookN; i++)
+    if (!AtlasReadable(kMwHooks[i].addr, kMwHooks[i].len) || memcmp((void*)(DWORD_PTR)kMwHooks[i].addr, kMwHooks[i].want, kMwHooks[i].len)) { ok = false; MwLog("atlas:mw isolate shape-mismatch site=%s (another module's patch or another game build)", kMwHooks[i].name); }
+  for (int i = 0; i < (int)(sizeof kMwShapes / sizeof kMwShapes[0]); i++)
+    if (!AtlasReadable(kMwShapes[i].addr, kMwShapes[i].len) || memcmp((void*)(DWORD_PTR)kMwShapes[i].addr, kMwShapes[i].want, kMwShapes[i].len)) { ok = false; MwLog("atlas:mw isolate shape-mismatch site=%s", kMwShapes[i].name); }
+  if (!ok) { MwLog("atlas:mw isolate SKIP shape mismatch: no hook written"); return false; }
+  for (int i = 0; i < kMwHookN; i++) {
+    BYTE put[10]; BYTE* at = (BYTE*)(DWORD_PTR)kMwHooks[i].addr;
+    MwHookBytes(&kMwHooks[i], at, put);
+    const char* why = MwPoke(at, put, kMwHooks[i].len);
+    if (!why) continue;
+    MwLog("atlas:mw isolate FAULT step=install site=%s %s: rolling back", kMwHooks[i].name, why);
+    for (int k = i; k >= 0; k--) MwPoke((BYTE*)(DWORD_PTR)kMwHooks[k].addr, kMwHooks[k].want, kMwHooks[k].len);
+    return false;
+  }
+  g_mwIsoInstalled = true;
+  MwLog("atlas:mw isolate installed: %d hooks (quadtree and linear cull, camera visibility, on-screen call, fog markers), %d shapes; rectangle off until the script half sets it",
+        (int)kMwHookN, (int)(sizeof kMwShapes / sizeof kMwShapes[0]));
+  return true;
+}
+static int __cdecl IcMwIsolate(float x0, float z0, float x1, float z1, int on) {
+  if (!g_mwIsoInstalled) return 0;
+  MwIsoSet(x0, z0, x1, z1, on);
+  return 1;
+}
+static int __cdecl IcMwIsoCount(int site) { return site >= 0 && site < 5 ? (int)g_mwIsoCulled[site] : site == 5 ? (g_mwIsoInstalled ? 1 : 0) : -1; }
 
 // ---- MW-8: the slots sidecar file ----
 bool AtlasSidecarDir(wchar_t* out);   // seedsims.cpp: <Documents>\Electronic Arts\The Sims 3\ts3native\atlas\ (trailing \)
@@ -147,6 +493,7 @@ static DWORD WINAPI MwBoot(LPVOID) {
   g_mwPager = (int)GetPrivateProfileIntW(L"MultiWindow", L"Pager", 0, ini);
   g_mwBudget = (int)GetPrivateProfileIntW(L"MultiWindow", L"Budget", 0, ini);
   g_mwSidecar = (int)GetPrivateProfileIntW(L"MultiWindow", L"Sidecar", 0, ini);
+  g_mwIsolate = (int)GetPrivateProfileIntW(L"MultiWindow", L"Isolate", 0, ini);
   const BYTE* img = (const BYTE*)GetModuleHandleA(NULL);
   const BYTE* nt = img + *(const LONG*)(img + 0x3C);
   DWORD stamp = *(const DWORD*)(nt + 8), size = *(const DWORD*)(nt + 0x50);
@@ -154,10 +501,11 @@ static DWORD WINAPI MwBoot(LPVOID) {
   static const AtlasIcall kIcs[] = { { "Atlas.MultiWindowNative::Switch", (const void*)IcMwSwitch }, { "Atlas.MultiWindowNative::Log", (const void*)IcMwLog },
                                      { "Atlas.MultiWindowNative::FreeMB", (const void*)IcMwFreeMB }, { "Atlas.MultiWindowNative::CommitMB", (const void*)IcMwCommitMB },
                                      { "Atlas.MultiWindowNative::SlotsLen", (const void*)IcMwSlotsLen }, { "Atlas.MultiWindowNative::SlotsChar", (const void*)IcMwSlotsChar },
-                                     { "Atlas.MultiWindowNative::SlotsWrite", (const void*)IcMwSlotsWrite } };
+                                     { "Atlas.MultiWindowNative::SlotsWrite", (const void*)IcMwSlotsWrite },
+                                     { "Atlas.MultiWindowNative::Isolate", (const void*)IcMwIsolate }, { "Atlas.MultiWindowNative::IsoCount", (const void*)IcMwIsoCount } };
   if (!AtlasIcallsAdd(kIcGroupMultiWindow, "multiwindow", kIcs, sizeof kIcs / sizeof kIcs[0])) { MwLog("atlas:mw internal calls not registered; tracker off"); return 0; }
   MwLog("atlas:mw native %d (Track=%d, TestTier=%d, Release=%d), %d internal calls registered", MW_VERSION, g_mwTrack, g_mwTestTier, g_mwRelease, (int)(sizeof kIcs / sizeof kIcs[0]));
-  MwLog("atlas:mw switches Pager=%d Budget=%d Sidecar=%d (each needs Track=1; logging only)", g_mwPager, g_mwBudget, g_mwSidecar);
+  MwLog("atlas:mw switches Pager=%d Budget=%d Sidecar=%d (each needs Track=1; logging only), Isolate=%d", g_mwPager, g_mwBudget, g_mwSidecar, g_mwIsolate);
   return 0;
 }
 
@@ -165,7 +513,7 @@ static DWORD WINAPI MwBoot(LPVOID) {
 static void MwSelfCheck() {
   int checks = 0, fails = 0;
   SelfCheckScope sc("multiwindow");   // the checks set the switches to read them back: put back to the ini values (selfscope.h)
-  SC_DRIVEN(sc, g_mwTrack); SC_DRIVEN(sc, g_mwTestTier); SC_DRIVEN(sc, g_mwRelease); SC_DRIVEN(sc, g_mwPager); SC_DRIVEN(sc, g_mwBudget); SC_DRIVEN(sc, g_mwSidecar);
+  SC_DRIVEN(sc, g_mwTrack); SC_DRIVEN(sc, g_mwTestTier); SC_DRIVEN(sc, g_mwRelease); SC_DRIVEN(sc, g_mwPager); SC_DRIVEN(sc, g_mwBudget); SC_DRIVEN(sc, g_mwSidecar); SC_DRIVEN(sc, g_mwIsolate);
 #define MW_CHECK(c, what) do { checks++; if (!(c)) { fails++; MwLog("atlas:mw self-check FAIL %s", what); } } while (0)
   g_mwTrack = 1; g_mwTestTier = 512; g_mwRelease = 0;
   MW_CHECK(MwSwitchByName("Track") == 1 && MwSwitchByName("TestTier") == 512 && MwSwitchByName("Release") == 0, "switch names map to their values");
@@ -189,6 +537,9 @@ static void MwSelfCheck() {
   MW_CHECK(IcMwSlotsWrite(&ms, &ms) == 9, "Sidecar=0: nothing is written");
   g_mwSidecar = 1;
   MW_CHECK(IcMwSlotsWrite(&ms, &ms) == 1 && IcMwSlotsLen(&ms) == -2 && IcMwSlotsChar(0) == -1, "a bad key is refused before any path is built");
+  g_mwIsolate = 1;
+  MW_CHECK(MwSwitchByName("Isolate") == 1, "MW-6 switch name");
+  MW_CHECK(IcMwIsolate(0, 0, 10, 10, 1) == 0 && IcMwIsoCount(5) == 0 && IcMwIsoCount(0) == 0 && IcMwIsoCount(6) == -1, "no hooks installed: Isolate answers 0 and sets nothing");
   MW_CHECK(MwSwitchByName("Version") == MW_VERSION && MwSwitchByName("track") == -1 && MwSwitchByName("") == -1, "version, case-sensitive names, unknown -1");
   void* p = VirtualAlloc(NULL, 64 << 20, MEM_RESERVE, PAGE_NOACCESS);
   int whole = IcMwFreeMB();
@@ -206,7 +557,7 @@ static void MwSelfCheck() {
   MwLog("atlas:mw self-check %s (%d checks, %d failed)", fails ? "FAIL" : "PASS", checks, fails);
 }
 #pragma comment(linker, "/EXPORT:AtlasSelfCheckMultiWindow=_AtlasSelfCheckMultiWindow@16")
-extern "C" void CALLBACK AtlasSelfCheckMultiWindow(HWND, HINSTANCE, LPSTR, int) { MwSelfCheck(); }
+extern "C" void CALLBACK AtlasSelfCheckMultiWindow(HWND, HINSTANCE, LPSTR, int) { MwIsoSelfCheck(); MwSelfCheck(); }
 
 // Runs before DllMain; the thread starts after the loader lock is released (as houseboat.cpp). Not a registry boot.
 static struct MwStarter {
@@ -217,6 +568,10 @@ static struct MwStarter {
     while (n && g_mwDir[n - 1] != L'\\') n--;
     if (!n) return;
     g_mwDir[n] = 0;
+    // MW-6 changes game code, so it goes through the patch registry; only inside the game exe (rundll32 runs the self-check)
+    wchar_t exe[MAX_PATH] = L""; GetModuleFileNameW(NULL, exe, MAX_PATH);
+    const wchar_t* base = wcsrchr(exe, L'\\'); base = base ? base + 1 : exe;
+    if (!_wcsicmp(base, L"TS3W.exe")) AtlasPatchRegister("multiwindow-isolate", MwIsoInstall);
     HANDLE t = AtlasIcBoot(MwBoot);
     if (t) CloseHandle(t);
   }

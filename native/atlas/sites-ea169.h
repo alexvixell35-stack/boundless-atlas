@@ -35,13 +35,21 @@ static const AtlasSitePair kAtlasEa169[] = {
     {0x006823EF, 0x0068383F, 4},  // rebase: realm shape vector +8 / +0xC
     {0x00686A90, 0x006880A0, 3},  // rebase: physics world global
     {0x0068719C, 0x0068879C, 4},  // rebase: realm at physics world +8
+    {0x0068D130, 0x0068E720, 2},  // mw: frustum plane test
     {0x00692720, 0x00000000, 0},  // rebase: aRelease
+    {0x006E513D, 0x00000000, 0},  // mw: quadtree cull fetch (hook)
+    {0x006E582C, 0x00000000, 0},  // mw: quadtree cull next object
+    {0x006E5A07, 0x00000000, 0},  // mw: linear cull layer-mask reject (hook)
+    {0x006E6295, 0x00000000, 0},  // mw: linear cull next object
     {0x006E8340, 0x00000000, 0},  // atlas-core: kSceneMgrSetter
+    {0x006FE978, 0x00000000, 0},  // mw: fog marker radius read (hook)
+    {0x006FEB74, 0x00000000, 0},  // mw: fog marker next
     {0x00742A50, 0x007438D0, 5},  // rings: aSave
     {0x00742A56, 0x007438D6, 5},  // rings: stub asm immediate (push)
     {0x007692B0, 0x00000000, 0},  // rings: aSaveImpl
     {0x0076B37F, 0x0076C26F, 5},  // rebase: clock 0x11CDD48
     {0x00784F74, 0x00786144, 4},  // rings: regen call 0x784F74
+    {0x0078ABD3, 0x0078BD53, 4},  // mw: IsObjectOnScreen plane test call (hook)
     {0x007CFC00, 0x007D09A0, 5},  // p1: new id
     {0x007D3C30, 0x00000000, 0},  // p1: aReaderCtor
     {0x007D3C60, 0x00000000, 0},  // p1: aReaderDtor
@@ -89,6 +97,7 @@ static const AtlasSitePair kAtlasEa169[] = {
     {0x0096B551, 0x00000000, 0},  // rebase: camera edit +0xB0
     {0x00971629, 0x00000000, 0},  // rebase: camera target +0x770
     {0x00973B62, 0x00000000, 0},  // rebase: camera controller vtable
+    {0x00980D50, 0x00000000, 0},  // mw: camera visibility helper entry (hook)
     {0x00AB5130, 0x00000000, 0},  // p1: log text
     {0x00AB854F, 0x00AB71BF, 4},  // rebase: lot origin +0x190
     {0x00AB8CF0, 0x00AB7960, 4},  // rebase: aLotMoved
@@ -157,4 +166,4 @@ static const AtlasSitePair kAtlasEa169[] = {
     {0x011ECBC4, 0x01246C54, 3},  // p1+rebase+rings+w8192: kWorldMgrPP
     {0x011EE514, 0x012485A4, 3},  // freeze+oop+p1+rebase+rings: kScriptHostPP
 };
-static const int kAtlasEa169Count = 149;
+static const int kAtlasEa169Count = 158;
