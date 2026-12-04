@@ -93,7 +93,7 @@ function selfCheck(): void {
     assert.throws(() => targetFor(parseArgs(['..']), t), 'name ..');
     assert.throws(() => targetFor(parseArgs(['a/b']), t), 'name with slash');
     assert.throws(() => targetFor(parseArgs([]), t), 'no name');
-    assert.doesNotThrow(() => targetFor(parseArgs(['atlas-main56_1204.b']), t), 'a normal name is accepted');
+    assert.doesNotThrow(() => targetFor(parseArgs(['atlas-main56_1204.b', '--to', join(t, 'game-copy', 'atlas-main56_1204.b')]), t), 'a normal name is accepted');
     const ok = join(t, 'game-copy', 'b1');
     assert.strictEqual(checkTarget(ok), ok);
     assert.strictEqual(checkTarget(join(t, 'game-copy', 'a', 'b')), join(t, 'game-copy', 'a', 'b'));
