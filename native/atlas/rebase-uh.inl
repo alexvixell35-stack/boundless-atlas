@@ -637,17 +637,32 @@ static void UhFrameEnd(int keep) {
 // ---- UH-5: the regional fog map, in pass V on the main thread ----
 
 static const DWORD kUhFogMap = 0x1188;
+// I-022-145 (docs/022 §8.8.29 "Late path: born kept apart"): a late R-set start (NoBlackLayer=0, or the commit frame
+// skipped) shifts only the effects and fog records listed at the S commit (UhGateTake in the S job's end); one made since
+// (script tail cloud, EA streaming) was placed in the new frame and is left where it is. Active only while g_uhGateUse.
+struct UhGateFogRec { DWORD node, k0, k1; };
+static UhGateFogRec* g_uhGateFog; static int g_uhGateFogN = -1;
+static DWORD* g_uhGateFx; static int g_uhGateFxN = -1, g_uhGateFxCap, g_uhGateSnap, g_uhGateUse;
+static long g_uhBornFx, g_uhBornFog;
+static int UhGateFogCmp(const void* a, const void* b) { const DWORD x = *(const DWORD*)a, y = *(const DWORD*)b; return x < y ? -1 : x > y; }
+static bool UhFogGate(DWORD q) {   // true = listed at the S commit (or no filter)
+  if (!g_uhGateUse || g_uhGateFogN < 0) return true;
+  const UhGateFogRec* g = (const UhGateFogRec*)bsearch(&q, g_uhGateFog, (size_t)g_uhGateFogN, sizeof(UhGateFogRec), UhGateFogCmp);
+  return g && g->k0 == RD(q) && g->k1 == RD(q + 4);
+}
 static int UhFogShift(DWORD som, float dx, float dz) {
   DWORD map = som + kUhFogMap, bk = RD(map + 4), nb = RD(map + 8); int n = 0;
   if (!bk || !nb) return 0;
   if (nb > 0x10000) return -1;
   for (DWORD b = 0; b < nb; b++) for (DWORD q = RD(bk + 4 * b); q; q = RD(q + 0x40)) {
     if (++n > 0x10000) return -1;
+    if (!UhFogGate(q)) continue;
     float x = RF(q + 0x10), z = RF(q + 0x18);
     if (!Exact(x, dx) || !Exact(z, dz)) return -2;
   }
   n = 0;
   for (DWORD b = 0; b < nb; b++) for (DWORD q = RD(bk + 4 * b); q; q = RD(q + 0x40)) {
+    if (!UhFogGate(q)) { g_uhBornFog++; continue; }
     if (g_uh.nFog >= g_uh.capFog) {
       int c = g_uh.capFog ? g_uh.capFog * 2 : 32; UhRun::Fog* p = (UhRun::Fog*)realloc(g_uh.fog, (size_t)c * sizeof(UhRun::Fog));
       if (!p) return -3; g_uh.fog = p; g_uh.capFog = c;
@@ -767,10 +782,15 @@ static int UhFxWalk(DWORD mgr, const Win* win, float dx, float dz, int restart, 
       for (DWORD i = ib; i < ie; i += 4) {
         DWORD idx = RD(i); if (idx >= ns) return -12;
         DWORD ve = RD(slots + 4 * idx); if (!ve) continue;
+        if (g_uhGateSnap) {   // UhGateTake: list only
+          if (g_uhGateFxN >= g_uhGateFxCap) { int c = g_uhGateFxCap ? g_uhGateFxCap * 2 : 256; DWORD* p = (DWORD*)realloc(g_uhGateFx, (size_t)c * 4); if (!p) return -13; g_uhGateFx = p; g_uhGateFxCap = c; }
+          g_uhGateFx[g_uhGateFxN++] = ve; continue;
+        }
         if (win) {
           bool top = UhFxIdentity(ve + 0x60);
           float x = RF(ve + (top ? 0x9C : 0x24C)), z = RF(ve + (top ? 0xA4 : 0x254));
           if (!In(*win, x, z)) continue;
+          if (g_uhGateUse && g_uhGateFxN >= 0 && !bsearch(&ve, g_uhGateFx, (size_t)g_uhGateFxN, 4, UhFxCmp)) { g_uhBornFx++; continue; }
           if (rec.n >= rec.cap) { int c = rec.cap ? rec.cap * 2 : 256; DWORD* p = (DWORD*)realloc(rec.ve, (size_t)c * 4); if (!p) return -13; rec.ve = p; rec.cap = c; }
           rec.ve[rec.n++] = ve;
         } else if (!bsearch(&ve, rec.ve, rec.n, 4, UhFxCmp)) continue;
@@ -804,6 +824,29 @@ static void UhFxUndo(int oneWay) {
   }
 }
 static void UhFxFree() { for (auto& r : g_uhFxDir) { free(r.ve); memset(&r, 0, sizeof r); } }
+// I-022-145: the gate lists of effects and fog records (S job end, late R-set start only); -1 = not taken
+static void UhGateFree() {
+  free(g_uhGateFx); g_uhGateFx = NULL; g_uhGateFxN = -1; g_uhGateFxCap = 0; free(g_uhGateFog); g_uhGateFog = NULL; g_uhGateFogN = -1;
+  g_uhGateUse = 0; g_uhBornFx = g_uhBornFog = 0;
+}
+static void UhGateTake(DWORD som) {
+  UhGateFree();
+  if (g_uhFx) {
+    const Win all = { -3.0e38f, 3.0e38f, -3.0e38f, 3.0e38f }; g_uhGateFxN = 0; g_uhGateSnap = 1;
+    const int e = UhFxWalk(g_uhFxMgr(), &all, 0, 0, 0, 0); g_uhGateSnap = 0;
+    if (e < 0) { free(g_uhGateFx); g_uhGateFx = NULL; g_uhGateFxN = -1; g_uhGateFxCap = 0; }
+    else if (g_uhGateFxN > 1) qsort(g_uhGateFx, (size_t)g_uhGateFxN, 4, UhFxCmp);
+  }
+  const DWORD map = som ? som + kUhFogMap : 0, bk = map ? RD(map + 4) : 0, nb = map ? RD(map + 8) : 0;
+  if (!g_uhScene || (bk && nb > 0x10000)) return;
+  int n = 0;
+  if (bk) for (DWORD b = 0; b < nb; b++) for (DWORD q = RD(bk + 4 * b); q; q = RD(q + 0x40)) if (++n > 0x10000) return;
+  g_uhGateFog = (UhGateFogRec*)malloc((size_t)(n ? n : 1) * sizeof(UhGateFogRec)); if (!g_uhGateFog) return;
+  n = 0;
+  if (bk) for (DWORD b = 0; b < nb; b++) for (DWORD q = RD(bk + 4 * b); q; q = RD(q + 0x40)) { g_uhGateFog[n].node = q; g_uhGateFog[n].k0 = RD(q); g_uhGateFog[n++].k1 = RD(q + 4); }
+  if (n > 1) qsort(g_uhGateFog, (size_t)n, sizeof(UhGateFogRec), UhGateFogCmp);
+  g_uhGateFogN = n;
+}
 
 // ---- the unmapped list (rebase.cpp Unmapped): entries UH covers, and what is left of them ----
 // kUnmapped: 1 routing, 2 FrameDatabase, 3 effects, 4 scene maps

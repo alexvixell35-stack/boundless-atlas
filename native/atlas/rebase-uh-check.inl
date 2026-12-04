@@ -64,6 +64,13 @@ static void SelfCheckUhFx() {
     // rollback on the sim thread: left shifted, counted
     UhFxFree(); UhFxApply(win, -64, 32, 0, 1); g_uhFakeMain = false; long b0 = g_uhFxBackSkipped; UhFxUndo(1); g_uhFakeMain = true;
     Chk(g_uhFxBackSkipped == b0 + 1 && RF(UA(ve) + 0x9C) == 2936, "UH-6 rollback off the main thread: left, counted");
+    // I-022-145 (late R-set start): an effect not in the S commit's gate list (made since) is never shifted; with it listed it is
+    UhFxFree(); RF(UA(ve) + 0x9C) = 3000; RD(UA(slots)) = 0; UhGateTake(0); RD(UA(slots)) = UA(ve);   // ve made after the gate list
+    const int gn = g_uhGateFxN; g_uhGateUse = 1; a = UhFxApply(win, -64, 32, 0, 0);
+    Chk(gn == 1 && a == 0 && RF(UA(ve) + 0x9C) == 3000 && g_uhBornFx == 1, "UH-6 late start: an effect made after the gate list is not shifted");
+    UhFxFree(); UhGateTake(0); g_uhGateUse = 1; a = UhFxApply(win, -64, 32, 0, 0);
+    Chk(g_uhGateFxN == 2 && a == 1 && RF(UA(ve) + 0x9C) == 2936 && g_uhBornFx == 0, "UH-6 late start: an effect in the gate list is shifted");
+    UhGateFree();
     // a broken particle list (count too small) stops the walk
     UhFxFree(); RF(UA(ve) + 0x9C) = 3000; RD(UA(po) + 0x24) = 1;
     Chk(UhFxApply(win, -64, 32, 0, 0) < 0, "UH-6: particle list longer than its count refuses");

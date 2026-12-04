@@ -883,6 +883,7 @@ static int g_passMask = (1 << PS_N) - 1;
 static int g_split;            // [Rebase] SplitRender, default 0
 static int g_commitR;          // NoBlackLayer: the R-set starts in the main S job (rebase-split.inl SplitCommitFrame)
 static void SplitCommitFrame();
+static bool g_rPreLive;       // the commit frame wrote, the R-set is not handed over yet (rebase-split.inl SplitViewTick)
 // One slice from the cursor: returns 1 when the whole run is done. budget 0 = no limit. Every 256 items the clock is read.
 static int Slice(double budgetMs) {
   RunState& r = g_r;
@@ -1224,6 +1225,7 @@ static int StripBgDetach(); static int StripBgReattach(); static void StripBgQui
 // 1 = done; 0 = the routing lock was not taken (tables left as they are)
 static bool g_fbRb;   // HoldFallback's rollback: a model that does not read back its gate value fails it (the re-run would double its step)
 static int RollbackBody() {
+  g_rPreLive = false;   // the hook stops writing models ahead (§8.8.29 case 2): this rollback puts them back
   RunState& r = g_r; int wrote = 0;
   // R-9 first: the cells that wrapped in, rebuilt EA's way at their place after R-8's add (main thread), with pass P and
   // the snapshot re-pointed at their new shapes; then the snapshot, R-8 and the rest as for any run
@@ -3043,6 +3045,7 @@ static void SelfCheckHoldFallback() {
   if (!g_qpf.QuadPart) QueryPerformanceFrequency(&g_qpf);
   g_now = QpcNow; g_frame = FakeFrame; g_post = FakePost; g_sliceMs = 1; g_fallbackMs = 50; g_firstSliceMs = 400;
   g_modelWrite = FakeModelWrite; g_isMain = FakeIsMain; g_splitBudgetMs = 1;
+  const int vok0 = g_viewOk; DWORD (*vf0)() = g_viewF; g_viewOk = 1; g_viewF = []() -> DWORD { return 0; };   // no camera: chunked R-set (§8.8.29 case 2)
   if (!g_ev) g_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
   g_fakeMainEv = CreateEventW(NULL, FALSE, FALSE, NULL); g_fakeStartedEv = CreateEventW(NULL, TRUE, FALSE, NULL); g_fakeMainQuit = 0; g_fakeMainOn = 0;
   HANDLE th = CreateThread(NULL, 0, FakeMain, NULL, 0, NULL);
@@ -3121,7 +3124,7 @@ static void SelfCheckHoldFallback() {
   InterlockedExchange(&g_job, 0); InterlockedExchange(&g_hold, 0);
   free(gate); free(ser); _aligned_free(som); _aligned_free(models); ResetRun();
   g_now = now0; g_frame = fr0; g_post = po0; g_sliceMs = sm0; g_fallbackMs = fb0; g_firstSliceMs = fs0;
-  g_modelWrite = mw; g_isMain = im; g_rSomPP = sp; g_rCamPP = cp; g_splitBudgetMs = bud; g_holdFb = hf; g_forceFb = 0;
+  g_modelWrite = mw; g_isMain = im; g_rSomPP = sp; g_rCamPP = cp; g_splitBudgetMs = bud; g_holdFb = hf; g_forceFb = 0; g_viewOk = vok0; g_viewF = vf0;
 }
 
 // ---- internal calls (cdecl) ----
