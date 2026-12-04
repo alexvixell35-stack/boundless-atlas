@@ -38,6 +38,9 @@ typedef void* P;
 
 void AtlasSaveBlock(int src, const char* why);        // rings.cpp: the save guard's shared block list (src 1 = page-out open)
 void AtlasPagedLot(u64 id, DWORD lot, int on);         // rings.cpp: lots whose imposter rebuild and save bake are held
+void AtlasRebaseShiftNow(int out[2]);                  // rebase-pageshift.inl: the window shift (metres) right now
+int AtlasRebasePageInBegin(int recX, int recZ);        //   around EA's lot load: shift the new objects by now - recorded
+int AtlasRebasePageInEnd(int* inexact);
 
 // ---- log ----
 
@@ -371,6 +374,21 @@ static void LogEntry(DWORD type, DWORD group, u64 inst, DWORD size) {
   Log("p1 page: resource type 0x%08X group 0x%08X instance 0x%016I64X, %lu bytes", type, group, inst, size);
 }
 
+// D-set (docs/022 §8.8.27): the window shift a page was written in, in "<page>.shift" ("x z", metres); absent = (0, 0)
+// (born sources and pages of builds before it are in the world frame)
+static bool ShiftWrite(const wchar_t* page) {
+  wchar_t f[MAX_PATH]; int s[2]; AtlasRebaseShiftNow(s);
+  if (_snwprintf(f, MAX_PATH, L"%s.shift", page) < 0) return false;
+  char t[32]; const int n = _snprintf(t, sizeof t, "%d %d", s[0], s[1]);
+  return n > 0 && WriteAll(f, t, (DWORD)n);
+}
+static void ShiftRead(const wchar_t* page, int out[2]) {
+  out[0] = out[1] = 0;
+  wchar_t f[MAX_PATH]; if (_snwprintf(f, MAX_PATH, L"%s.shift", page) < 0) return;
+  DWORD n = 0; BYTE* p = ReadAll(f, &n); if (!p) return;
+  char t[32]; const DWORD k = n < sizeof t - 1 ? n : sizeof t - 1; memcpy(t, p, k); t[k] = 0; free(p);
+  if (sscanf(t, "%d %d", &out[0], &out[1]) != 2) out[0] = out[1] = 0;
+}
 static int OutBegin(u64 lotId, const char* saveId, const char* world, u64 guid, u64 ticks) {
   if (g.stage) return -1;
   if (AtlasOopPagingStopped(true)) return -7; // [PagedLots] Oop=1 and the store is not armed (logged there)
@@ -463,6 +481,7 @@ static int OutWrite(DWORD count, DWORD census) {
   wchar_t hdr[MAX_PATH], last[MAX_PATH];
   if (_snwprintf(hdr, MAX_PATH, L"%s.hdr", g.page) < 0 || _snwprintf(last, MAX_PATH, L"%sp1-last.txt", g_root) < 0) return -23;
   if (!WriteAll(hdr, &h, sizeof h) || !WriteAll(last, hdr, (DWORD)((wcslen(hdr) + 1) * sizeof(wchar_t)))) { Log("p1 out: FAIL header not written (%lu)", GetLastError()); return -23; }
+  if (!ShiftWrite(g.page)) { Log("p1 out: FAIL shift sidecar not written (%lu)", GetLastError()); return -23; }
   Log("p1 out: page %S, %lu bytes, crc 0x%08X, generation %lu, object list %lu bytes, script stream %lu bytes, %d resources", Rel(g.page), len, crc, g.gen, objs, script, entries);
   AtlasOopVerifySubmit(g.lotId, g.gen, g.page, &h); // the host re-reads it before drop may destroy anything
   return 0;
@@ -585,9 +604,14 @@ static int In(u64 guid, const char* world, int mode) {
       DWORD slot = VT(lot, 0x24);
       if (slot != aLotLoad && slot != (DWORD)(DWORD_PTR)BornThunk) Log("p1 in: lot vtable +0x24 is 0x%08X, not 0x%08X (another module's hook; called as it is)", slot, aLotLoad);
       if (mode) LoaderABefore();
+      int rec[2]; ShiftRead(page, rec);
+      const int ps = AtlasRebasePageInBegin(rec[0], rec[1]);
+      if (ps < 0) Log("p1 in: shift: object list not readable (%d), lot objects stay in the page frame (%d, %d)", ps, rec[0], rec[1]);
       tLoad = Now();
       r = T4(slot, lot, g.ctx, g.table, g.set, &flag);
       tLoad = Now() - tLoad;
+      if (ps > 0) { int inexact = 0, now[2]; AtlasRebaseShiftNow(now); const int mv = AtlasRebasePageInEnd(&inexact);   // before EA's scene add
+        Log("p1 in: shift: page frame (%d, %d), window (%d, %d): %d objects moved, %d inexact left in place", rec[0], rec[1], now[0], now[1], mv, inexact); }
       if (mode) LoaderAAfter(lot);
       ctxOk = g.ctx[0x14];
       if (Readable(script, 0x5C)) { eaRaw = *(const unsigned __int64*)(DWORD_PTR)(script + 0x50); eaMode = RD(script + 0x58); } // EA's own stopwatch, before the set goes

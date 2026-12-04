@@ -2735,6 +2735,55 @@ are rebuilt lazily on the sim thread via 0xB852F0 [verified path]. I-022-105 cam
 photo-mode and map-tag icalls [verified path]. I-022-106 the SOM hash is read on the sim thread at houseboat lot
 creation 0xAE3CD0 [verified path].
 
+### 8.8.27 Known-case refusals replaced (2026-12-04, branch `feature/slide-real-fixes-1204`; built, no game run)
+
+Rodney 2026-12-04: no refusal for a known case; refusals stay only as safety nets for unknown or damaged state.
+
+**D-set page shift** (replaces "pages land in the old frame", I-022-102). `pagedlots.cpp` writes `<page>.shift`
+(`"x z"`, the window shift `g_shift` in metres) next to every page at page-out; absent = (0, 0) (born sources and pages of
+older builds are in the world frame). At page-in, around EA's lot load (vtable +0x24, every mode: plain, loader A, born)
+`rebase-pageshift.inl` lists the root transforms that exist before the load (object service, transform bit) and, after
+it, adds `now - recorded` to x / z (+0x20 / +0x28) of every root transform the load created, before EA's scene add
+(`0xAC1130`) and the names pass. Exact check per value (§8.1 `Exact`); a value the step cannot move exactly stays and is
+counted on the line `p1 in: shift: page frame (x, z), window (x, z): N objects moved, M inexact left in place` (safety net).
+Not a new switch: the delta is non-zero only after a slide, which needs `[Rebase] Enable=1`. The script half
+(PagedLots) is unchanged. Self-check 6 checks (page out, slide, page in: new objects at the slid positions, live objects
+untouched, inexact left and counted, no slide = nothing, end frees, end without begin). Claim I-022-107: EA's scene add
+and the later footprint / shape / model builds read the object transform, so shifting the transform before them is
+enough [inferred; the live check is a page-out, slide, page-in job comparing object positions].
+
+**`r7-table-full` replaced: the R-7 side table grows.** Past 3/4 full, `R7Add` (sim thread, before any write) fills a
+table twice the size and publishes it with one interlocked pointer swap. The table carries its own size (entry [-1]), and
+`R7Find` reads `g_r7Tab` once, so a key-site reader on another thread never pairs a pointer with another table's size.
+The old table is freed at the next growth or reset [inferred safe: a key build finishes within its call, far shorter
+than the gap between two growths]. Ceiling 4M cells (safety net; the refusal names it). Self-check: 16384 adds grow the
+table, every entry (source and moved x / z) found again, reset frees the old table.
+
+**Busy workers and born page-in: wait, not refuse.** `Drain(1)` (the script's per-tick poll) now also waits for a born
+page-in in flight (it finishes on the ticks the script yields). In the gate, `route-worker-busy` (-4), `mono-worker-busy`
+(-8) and `born-page-in-in-flight` (-9) wait up to 2 s (`workers: waited N ms ...`); a worker still busy after that is
+refused (safety net) [inferred: route and mono jobs finish without the sim thread; a born page-in that needs the sim
+thread is covered by the Drain wait, not the gate wait].
+
+**`dropped-column-occupied`: parking design (not built).** Items in the dropped column today refuse the slide. Plan:
+- Classify each item by scope with the shared predicate (`Scope.HouseholdExempt`; household, selected and unknown-scope
+  Sims count as household, also their carried and inventory objects and their lot's objects while they are on it).
+- Household-scope item in the dropped column: never moved by us. The hub tries the other directions that reach the
+  same target (x first or z first, or a smaller step) and slides one that leaves no household item in its dropped
+  column; with none, the slide waits (re-checked each hub tick, no timeout refusal while the player can still move the
+  Sim; the hub says "waiting: household Sim in the dropped column").
+- Non-household Sims: EA's own reset-to-home path (the Sim leaves the world view: `Sim.Reset` + go home, the far-Sim
+  store keeps its description) before the gate; the gate re-checks and runs.
+- Non-household objects: lot objects go with their lot's page-out (P1, the lot leaves the window with its column);
+  world objects outside lots (no lot) are parked in a sidecar list (id, class, position in the old frame) and destroyed
+  through EA's destroy; on the slide back they are re-created at position + shift delta (the D-set rule above).
+- The precheck keeps the refusal only for an item of unknown kind (safety net).
+
+**Still refusals, with plans (handoff `docs/handoffs/slide-real-fixes-1204.md`):** `grid-keys-in-dropped-column`
+(call EA's shoreline / blocked-node erase for the dropped entries before the rotation), `routing-rebuild-pending` (run
+EA's whole-graph rebuild 0xC6BCCC -> 0xC6BE53 first), `one-way-unmapped` (map each remaining holder), R-7 cells skipped
+while the run continues (find the owner in the gate, not only from key builds).
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,
