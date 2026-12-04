@@ -18,8 +18,9 @@
 //   dx = dz = 0  identity: every pass runs with a step of 0 (bits written back as read), then every holder is compared
 //                with the snapshot taken at the gate.
 //   otherwise    round trip inside one gate: slide by (dx, dz), slide back by (-dx, -dz), compare. dx and dz must be
-//                whole routing chunks (32 m). Refused before any write when one value of any holder would not come back
-//                bit-exact (the binade rule of §8.1), or when an item outside the window would be caught on the way back.
+//                whole routing chunks (32 m). At the world edge (§8.8.40) a value that would not come back bit-exact
+//                goes back to its gate bits, an item outside the window is left on the way back, and a shape the step
+//                puts outside the physics root keeps its tree node until the way back re-inserts it.
 //   slide        one-way slide by (dx, dz), 0 < |d| <= 2048, whole chunks, and no slide back (P2). Refused before any
 //                write when an item of the window would leave it (dropped-column-occupied: page it out first), when any
 //                holder is still unmapped (one-way-unmapped: the static list kUnmapped plus live unmapped bodies and
@@ -103,7 +104,7 @@
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
 #include <malloc.h>
 
-#define RB_VERSION 15   // 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
+#define RB_VERSION 16   // 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
 extern const int g_verRb = RB_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -148,7 +149,7 @@ static const char* const kHolder[H_N] = { "object", "physics shape", "lot", "cam
   "road element", "road bridge", "pond", "pond lookup node", "locomotion body", "terrain cell" };
 // p = holder block; a = realm (shape), slot offset (camera) or kind (road: 0 spline, 1 intersection, 2 sticker; body:
 // 0 rail, 1 stairs); ox / oz = a scene model's translation x, z read at the gate (its writer target, see Apply)
-struct Item { DWORD p, a; u64 id; BYTE holder; DWORD ox, oz; };
+struct Item { DWORD p, a; u64 id; BYTE holder, rt; DWORD ox, oz; };   // rt: RT_* marks of the last Precheck (§8.8.40)
 // H_MODEL item listed after the commit-frame walk (docs/022 §8.8.29 step 3, SplitRelist): placed in the new frame by
 // whoever made it after the S-set (R-9 background slice, park restore, page-in, EA), so the R-set never shifts it
 static const DWORD kModelBorn = 2;
@@ -234,6 +235,24 @@ static void (*g_fpClear)(DWORD W);                           // G-519: W+0xC0 fo
 struct Stats { int items, shifted; double ms; int slices; };
 static Win g_modelWin;   // window of the first direction: a model's key is its gate value (ox, oz)
 static int g_modelBack;  // 1 in the second direction of a round trip: models go back to their gate value
+// §8.8.40 round trip at the world edge (what the binade rule refused): Precheck marks Item::rt, the gate arms g_rtOn.
+// RT_CAUGHT: outside the window at the gate, inside it on the way back: the way back leaves it. RT_INEXACT: a float slot
+// that does not come back bit-exact: the way back writes its gate bits (g_rtOld, sorted by address). RT_ROOT: a shape the
+// step puts outside the physics root [0, root]: the way out skips EA's re-insert (it would drop the shape from the tree),
+// so it stays in its node until the way back re-inserts it at its gate place.
+enum { RT_CAUGHT = 1, RT_INEXACT = 2, RT_ROOT = 4 };
+struct RtOld { DWORD addr, old; };
+static RtOld* g_rtOld; static int g_rtN, g_rtCap, g_rtOom, g_rtOn, g_rtFwd;
+static void RtOldAdd(DWORD addr, DWORD old) {
+  if (g_rtN == g_rtCap) {
+    const int cap = g_rtCap ? g_rtCap * 2 : 256; RtOld* b = (RtOld*)realloc(g_rtOld, (size_t)cap * sizeof(RtOld));
+    if (!b) { g_rtOom = 1; return; }
+    g_rtOld = b; g_rtCap = cap;
+  }
+  g_rtOld[g_rtN].addr = addr; g_rtOld[g_rtN].old = old; g_rtN++;
+}
+static int RtOldCmp(const void* a, const void* b) { const DWORD x = ((const RtOld*)a)->addr, y = ((const RtOld*)b)->addr; return x < y ? -1 : x > y; }
+static const RtOld* RtOldFind(DWORD addr) { RtOld k = { addr, 0 }; return (const RtOld*)bsearch(&k, g_rtOld, g_rtN, sizeof(RtOld), RtOldCmp); }
 
 static void PondMoved(DWORD pd, int dx, int dz);   // §8.8.34, after RunState: the pond follow-up and its net step
 // one-way: the camera bounds box +0x840 / +0x850 (0xAB4040) is the world box, which the slide does not move
@@ -253,13 +272,16 @@ static int Apply(const Item& it, const Win& w, float dx, float dz) {
     return 1;
   }
   SlotRef s[kMaxSlots]; int n = Slots(it, s);
-  if (!In(w, KeyF(s[0]), KeyF(s[1]))) return 0;
+  const int rt = g_rtOn ? it.rt : 0, back = rt && g_modelBack;
+  if (back && (rt & RT_CAUGHT)) return 0;
+  if (!(back && (rt & RT_INEXACT)) && !In(w, KeyF(s[0]), KeyF(s[1]))) return 0;   // RT_INEXACT: in the window at the gate
   for (int i = 0; i < n; i++) {
     float d = s[i].axis ? dz : dx;
     if (s[i].isInt) *(volatile int*)(DWORD_PTR)s[i].addr += (int)d;
+    else if (back && (rt & RT_INEXACT)) { const RtOld* o = RtOldFind(s[i].addr); if (o) RD(s[i].addr) = o->old; else RF(s[i].addr) = Sh(RF(s[i].addr), d); }
     else RF(s[i].addr) = Sh(RF(s[i].addr), d);
   }
-  if (it.holder == H_SHAPE && g_reinsert && RD(it.p + 0x48)) g_reinsert(it.a, it.p);  // only shapes that are in the tree
+  if (it.holder == H_SHAPE && g_reinsert && RD(it.p + 0x48) && !(g_rtFwd && (rt & RT_ROOT))) g_reinsert(it.a, it.p);  // only shapes that are in the tree
   if (it.holder == H_ROAD && g_elemFix) g_elemFix(it.p);   // box, curve terms, samples or corners again from the points
   if (it.holder == H_POND) PondMoved(it.p, (int)dx, (int)dz);   // §8.8.34: clamp, +0x22C, surface buffer, scene entry
   if (it.holder == H_CELL) { R7Moved(it.p); g_r7Shifted++; }   // the key sites keep the source key (R-7)
@@ -922,7 +944,7 @@ static int Slice(double budgetMs) {
       else {
         Item* it = r.items[p]; int n = r.n[p], k = 0;
         if (p == PS_V && r.cursor == 0 && !r.load && !g_split && UhFxApply(r.win[r.dir], dx, dz, r.dir, r.oneWay) < 0) { r.abortWhy = "uh6-effects-shape"; Log("ERROR pass V dir %d: effect lists of unexpected shape", r.dir); return 0; }
-        g_modelWin = r.win[0]; g_modelBack = r.nDirs == 2 && r.dir == 1;
+        g_modelWin = r.win[0]; g_modelBack = r.nDirs == 2 && r.dir == 1; g_rtFwd = r.nDirs == 2 && r.dir == 0;
         while (r.cursor < n) {
           const Item& x = it[r.cursor];
           if (!(p == PS_L && x.holder == H_CAM && r.camSkip)) st.shifted += Apply(x, r.win[r.dir], dx, dz);
@@ -1055,6 +1077,7 @@ static void Precheck(const Item* it, int n, const Win& w, float dx, float dz, in
   Win back = Moved(w, dx, dz);
   for (int i = 0; i < n; i++) {
     if (only >= 0 && it[i].holder != only) continue;
+    BYTE& mark = const_cast<Item*>(it)[i].rt; mark = 0;   // §8.8.40 marks (our lists, written only here and by RootOut)
     SlotRef s[kMaxSlots]; int k = Slots(it[i], s);
     if (!k) continue;
     float kx = KeyF(s[0]), kz = KeyF(s[1]);
@@ -1069,20 +1092,43 @@ static void Precheck(const Item* it, int n, const Win& w, float dx, float dz, in
     const bool lotDrop = it[i].holder == H_LOT && !(g_r.wm && it[i].p == RD(g_r.wm + 0xB0)) && LotCornerAny(it[i].p, [&](int x, int z) { return In(w, (float)x, (float)z) && !In(w, (float)x + dx, (float)z + dz); });
     if (g_r.oneWay && it[i].holder != H_CAM && !shell && !r9 && ((In(w, kx, kz) && !In(w, Sh(kx, dx), Sh(kz, dz))) || lotDrop)) {
       if (ParkedItem(it[i])) pr->parked++;   // §8.8.37: out of the world, leaves with the step
-      else { pr->dropped++; if (!pr->firstDrop) pr->firstDrop = &it[i]; }
+      else { pr->dropped++; if (!pr->firstDrop) pr->firstDrop = &it[i]; continue; }   // not shifted: paged out first, so no binade test
     }
     if (!In(w, kx, kz)) {
       pr->outside++;
-      if ((dx != 0.0f || dz != 0.0f) && !g_r.oneWay) if (In(back, kx, kz)) { pr->caught++; if (!pr->first) { pr->first = &it[i]; pr->firstOff = s[0].off; pr->firstV = kx; } }
+      if ((dx != 0.0f || dz != 0.0f) && !g_r.oneWay) if (In(back, kx, kz)) { pr->caught++; mark |= RT_CAUGHT; if (!pr->first) { pr->first = &it[i]; pr->firstOff = s[0].off; pr->firstV = kx; } }
       continue;
     }
     for (int j = 0; j < k; j++) {
       if (s[j].isInt) { pr->exact++; continue; }
       float v = RF(s[j].addr), d = s[j].axis ? dz : dx;
       if (Exact(v, d)) pr->exact++;
-      else { pr->inexact++; if (!pr->first) { pr->first = &it[i]; pr->firstOff = s[j].off; pr->firstV = v; } }
+      else {
+        pr->inexact++; if (!pr->first) { pr->first = &it[i]; pr->firstOff = s[j].off; pr->firstV = v; }
+        if (!g_r.oneWay && g_r.nDirs == 2) { mark |= RT_INEXACT; RtOldAdd(s[j].addr, RD(s[j].addr)); }   // round trips only
+      }
     }
   }
+}
+
+// shapes of the window the step puts outside the physics root [0, root] (EA's insert drops those). One-way: a shape
+// that leaves the window is the dropped column's (paged out first, counted there). Round trip: marked RT_ROOT.
+static int RootOut(Item* P, int n, const Win& w, float root, float dx, float dz) {
+  int out = 0;
+  if (dx || dz) for (int i = 0; i < n; i++) {
+    const float x = RF(P[i].p + 0x10), z = RF(P[i].p + 0x18);
+    if (!In(w, x, z) || (g_r.oneWay && !In(w, x + dx, z + dz))) continue;
+    if (x + dx < 0 || x + dx > root || z + dz < 0 || z + dz > root) { out++; if (!g_r.oneWay) P[i].rt |= RT_ROOT; }
+  }
+  return out;
+}
+// round trip: what Precheck and RootOut marked is handled by the write (§8.8.40) instead of refused. 0 = armed (or
+// nothing to do), -1 = the old-bits list could not grow (out of memory)
+static int RtArm(const Pre& pr, int rootOut) {
+  if (g_r.oneWay || !(pr.inexact || pr.caught || rootOut)) return 0;
+  if (g_rtOom) return -1;
+  qsort(g_rtOld, g_rtN, sizeof(RtOld), RtOldCmp); g_rtOn = 1;
+  return 0;
 }
 
 static int g_mis;
@@ -1582,7 +1628,7 @@ static long g_fakeInits, g_fakeClears; static DWORD g_fakeW;
 static void FakeClosedInit(DWORD W) { g_fakeInits++; g_fakeW = W; }
 static void FakeFpClear(DWORD W) { g_fakeClears++; g_fakeW = W; }
 static int FakeLockFail(DWORD) { return -2; }
-static void ResetRun() { memset(&g_r, 0, sizeof g_r); g_r.lastAtomic = -1; g_nSnap = 0; g_mis = 0; }
+static void ResetRun() { memset(&g_r, 0, sizeof g_r); g_r.lastAtomic = -1; g_nSnap = 0; g_mis = 0; g_rtN = g_rtOom = g_rtOn = g_rtFwd = 0; }
 
 static bool SelfCheck() {
   g_checks = g_fails = 0; g_firstFail = NULL;
@@ -1752,6 +1798,34 @@ static bool SelfCheck() {
     *(float*)(comps + 1 * 0x40 + 0x20) = keep;
     memset(&pr, 0, sizeof pr); Win small = { 0, 1024, 0, 2048 }; Precheck(objItems, nObj, small, 32, 0, H_OBJ, &pr);
     Chk(pr.caught > 0, "precheck: unshifted item in the way-back window found"); }
+  // §8.8.40 round trip at the world edge (Sunset Valley's rebase -32 0): a shape at 0.00541703403 m (inexact, leaves
+  // the physics root), shapes the step puts below 0 and one outside the world caught on the way back: written, not refused
+  { ResetRun(); RunState& r = g_r;
+    BYTE* s0 = (BYTE*)(DWORD_PTR)shItems[0].p; BYTE* s1 = (BYTE*)(DWORD_PTR)shItems[1].p;
+    const float k0 = *(float*)(s0 + 0x10), k1 = *(float*)(s1 + 0x10);
+    *(float*)(s0 + 0x10) = 0.00541703403f; *(float*)(s1 + 0x10) = -50.0f;   // shape 1 sits outside the world (x < 0)
+    const float dx = -128.0f;
+    r.nDirs = 2; r.win[0] = w; r.d[0][0] = dx; r.win[1] = Moved(w, dx, 0); r.d[1][0] = -dx;
+    r.items[PS_O] = objItems; r.n[PS_O] = nObj; r.items[PS_P] = shItems; r.n[PS_P] = nSh; r.items[PS_L] = lItems; r.n[PS_L] = nLot + nCam;
+    r.rt.R = A(R); r.rt.w = r.rt.h = 64; r.rt.idxN = 64 * 64; r.rt.tmp = (DWORD*)malloc(64 * 64 * 4);
+    r.rt.tabCopy = (DWORD*)malloc(64 * 64 * 4); r.rt.idxCopy = (DWORD*)malloc(64 * 64 * 4);
+    memcpy(r.rt.tabCopy, tab, 64 * 64 * 4); memcpy(r.rt.idxCopy, idx, 64 * 64 * 4); r.wm = A(wm);
+    SnapTake(objItems, nObj, -1); SnapTake(shItems, nSh, -1); SnapTake(lItems, nLot + nCam, -1);
+    Pre pr; memset(&pr, 0, sizeof pr);
+    Precheck(objItems, nObj, w, dx, 0, -1, &pr); Precheck(shItems, nSh, w, dx, 0, -1, &pr); Precheck(lItems, nLot + nCam, w, dx, 0, -1, &pr);
+    const int root = RootOut(shItems, nSh, w, 4096.0f, dx, 0);
+    int rootLinked = 0; for (int i = 0; i < nSh; i++) rootLinked += (shItems[i].rt & RT_ROOT) && RD(shItems[i].p + 0x48);
+    Chk(pr.inexact >= 1 && pr.caught == 1 && (shItems[0].rt & (RT_INEXACT | RT_ROOT)) == (RT_INEXACT | RT_ROOT) && shItems[1].rt == RT_CAUGHT && root == 27 && g_rtN >= 1,
+        "§8.8.40 edge: precheck marks the inexact root shape, the caught shape and every shape the step puts below 0");
+    Chk(RtArm(pr, root) == 0 && g_rtOn == 1, "§8.8.40 edge: the round trip arms instead of refusing");
+    g_fakeReinserts = 0; int guard = 0, mid = 0;
+    while (!Slice(0.05) && !r.abortWhy && ++guard < 100000)
+      if (!mid && r.dir == 1) { mid = 1; Chk(*(float*)(s1 + 0x10) == -50.0f && *(float*)(s0 + 0x10) == Sh(0.00541703403f, dx), "§8.8.40 edge: way out moves the edge shape (rounded), leaves the outside one"); }
+    int vs = 0; const int mis = Verify((1 << H_OBJ) | (1 << H_SHAPE) | (1 << H_LOT) | (1 << H_CAM) | 0x100, &vs);
+    Chk(guard < 100000 && !r.abortWhy && mid && mis == 0 && vs > 0, "§8.8.40 edge: the round trip comes back bit-identical (0 mismatches)");
+    Chk(g_fakeReinserts == (linked - 1) * 2 - rootLinked && rootLinked == 23, "§8.8.40 edge: re-insert skipped on the way out only for shapes outside the root");
+    *(float*)(s0 + 0x10) = k0; *(float*)(s1 + 0x10) = k1;
+    free(r.rt.tmp); free(r.rt.tabCopy); free(r.rt.idxCopy); ResetRun(); }
   // a routing lock timeout stops the run at Rt; the rollback writes every value back, tables included
   { ResetRun(); RunState& r = g_r;
     r.nDirs = 2; r.win[0] = w; r.d[0][0] = 32; r.win[1] = Moved(w, 32, 0); r.d[1][0] = -32;
@@ -2702,13 +2776,9 @@ static int Session(int dx, int dz, int oneWay) {
       r.n[PS_O], nonRoot, r.n[PS_P], l, other, c, w, h, r.rt.idxN, g_nSnap, g_now() - t0);
   if (r.rt.idxN && r.rt.idxN != w * h) Log("colour index size %d is not w x h %d: index left as is (not rotated)", r.rt.idxN, w * h);
   // proof before the first write
-  Pre pr; memset(&pr, 0, sizeof pr);
+  Pre pr; memset(&pr, 0, sizeof pr); g_rtN = g_rtOom = g_rtOn = 0;
   for (int p = 0; p < PS_N; p++) if (r.items[p]) Precheck(r.items[p], r.n[p], win, (float)dx, (float)dz, -1, &pr);
-  int rootOut = 0;  // physics drops a shape outside [0, root]
-  if (dx || dz) for (int i = 0; i < r.n[PS_P]; i++) {
-    float x = RF(r.items[PS_P][i].p + 0x10), z = RF(r.items[PS_P][i].p + 0x18);
-    if (In(win, x, z) && (x + dx < 0 || x + dx > root || z + dz < 0 || z + dz > root)) rootOut++;
-  }
+  int rootOut = RootOut(r.items[PS_P], r.n[PS_P], win, root, (float)dx, (float)dz);  // physics drops a shape outside [0, root]
   Log("precheck: exact %d, inexact %d, caught on the way back %d, outside the window %d, physics root %g m, outside the root after the step %d",
       pr.exact, pr.inexact, pr.caught, pr.outside, root, rootOut);
   { int bad = 0; DWORD first = 0;   // §8.8.34 safety net: a pond buffer the step would push past int16 quarter metres
@@ -2730,11 +2800,7 @@ static int Session(int dx, int dz, int oneWay) {
       memset(&pr, 0, sizeof pr); g_preR9Own = 1;
       for (int p = 0; p < PS_N; p++) if (r.items[p]) Precheck(r.items[p], r.n[p], win, (float)dx, (float)dz, -1, &pr);
       g_preR9Own = 0;
-      rootOut = 0;
-      for (int i = 0; i < r.n[PS_P]; i++) {
-        float x = RF(r.items[PS_P][i].p + 0x10), z = RF(r.items[PS_P][i].p + 0x18);
-        if (In(win, x, z) && (x + dx < 0 || x + dx > root || z + dz < 0 || z + dz > root)) rootOut++;
-      }
+      rootOut = RootOut(r.items[PS_P], r.n[PS_P], win, root, (float)dx, (float)dz);
       Log("precheck R-9: leaving cells and %d of their shapes owned by the strip step; again: exact %d, inexact %d, outside the root after the step %d", own, pr.exact, pr.inexact, rootOut);
     }
     const char* pg = NULL; g_proveBypass = ProveGuard(&pg);
@@ -2765,7 +2831,12 @@ static int Session(int dx, int dz, int oneWay) {
     if (un) { Log("RESULT REFUSED one-way-unmapped: %d holders would stay in the old frame; nothing written", un); return -10; }
     if (oneWay == 2) { Log("RESULT CHECKED slide step (%d, %d): the precheck passes; nothing written (dry run)", dx, dz); return -11; }
   }
-  if (pr.inexact || pr.caught || rootOut) {
+  if (!oneWay && (pr.inexact || pr.caught || rootOut)) {   // §8.8.40: a round trip writes these instead of refusing
+    if (RtArm(pr, rootOut) < 0) { Log("RESULT REFUSED out-of-memory: round trip edge list (%d old values)", g_rtN); return -1; }
+    Log("round trip edge: %d inexact slots go back to their gate bits, %d items outside the window left on the way back, %d shapes outside the physics root keep their tree node until the way back",
+        pr.inexact, pr.caught, rootOut);
+  }
+  else if (pr.inexact || pr.caught || rootOut) {
     if (pr.first) Log("RESULT REFUSED binade: first %s id 0x%016I64X field +0x%X value %.9g (inexact %d, caught %d, root %d); nothing written",
                       kHolder[pr.first->holder], pr.first->id, pr.firstOff, pr.firstV, pr.inexact, pr.caught, rootOut);
     else Log("RESULT REFUSED physics-root: %d shapes would leave [0, %g]; nothing written", rootOut, root);
