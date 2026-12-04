@@ -64,7 +64,21 @@ namespace Atlas
             public bool IsFromWorld(ulong lot) { return mWorld.ContainsKey(lot); }
             readonly Dictionary<ulong, bool> mWorld = new Dictionary<ulong, bool>();
 
-            public void WorldQuit() { mTouched.Clear(); mAll = 0; mWorld.Clear(); }
+            // Counters of this world's session. A refused ask counts once per ask (a save asks every dropped lot).
+            public int ReBorn, RefusedDirty, RefusedOther, NpcStateLost;
+
+            // An ask that did not end in a re-born. may = May's answer; kMay here = refused later (loader A has the lot,
+            // P1 is busy, born refused it).
+            public void Refused(int may) { if (may == kDirty) RefusedDirty++; else RefusedOther++; }
+
+            // A lot was re-born. changed = at page-out its object count or class census differed from the world file's:
+            // what NPCs changed there (dishes, trash, used objects) is lost, accepted by the decision. Equal numbers do
+            // not prove that nothing was lost (a moved object keeps both).
+            public void Done(bool changed) { ReBorn++; if (changed) NpcStateLost++; }
+
+            public string Counters() { return "reBorn=" + ReBorn + " reBornRefusedDirty=" + RefusedDirty + " reBornRefusedOther=" + RefusedOther + " npcStateLost=" + NpcStateLost; }
+
+            public void WorldQuit() { mTouched.Clear(); mAll = 0; mWorld.Clear(); ReBorn = RefusedDirty = RefusedOther = NpcStateLost = 0; }
         }
 
         // May a dropped lot come back re-born, rebuilt from the world file with its live state lost; kMay = yes.

@@ -183,24 +183,33 @@ namespace Atlas
         // A lot P1 dropped (its current cycle or a parked one) goes back to born: the page and the kept contents are given
         // up, born pages the lot in from the world file on approach and lists it in the save manifest, so a save writes
         // it as world-file state. What NPCs changed on it is lost (accepted, decision of 2026-12-04). False = nothing
-        // changed, the lot stays P1's.
-        public static bool Do(ulong lot, string why)
+        // changed, the lot stays P1's. loaderHasIt: loader A is paging the lot in (the save gate knows); never taken then.
+        public static bool Do(ulong lot, string why) { return Do(lot, why, false); }
+        internal static bool Do(ulong lot, string why, bool loaderHasIt)
         {
+            if (!AtlasNative.Has(AtlasNative.kBorn)) return false;   // never call a missing internal call (icall-guard-check)
             int may = May(lot);
-            string no = may != ReBornCore.kMay ? ReBornCore.kWhy[may] + (may == ReBornCore.kDirty ? " (" + ReBornCore.Names(sSession.Mask(lot)) + ")" : "") : PagedLots.GiveUpRefusal(lot);
+            string no = may != ReBornCore.kMay ? ReBornCore.kWhy[may] + (may == ReBornCore.kDirty ? " (" + ReBornCore.Names(sSession.Mask(lot)) + ")" : "")
+                : !ReBornCore.Take(may, loaderHasIt) ? "loader A is paging the lot in" : PagedLots.GiveUpRefusal(lot);
             int born = no == null ? Ask(lot, true) : 0;
             if (no == null && born <= 0) no = "born refused the lot (" + born + ")";
             if (no != null)
             {
-                if (sLim.Take("refused", kLines)) Say("atlas:reborn refused lot=0x" + lot.ToString("X16") + " for=" + why + ": " + no);
+                sSession.Refused(may);
+                if (sLim.Take("refused", kLines)) Say("atlas:reborn refused lot=0x" + lot.ToString("X16") + " for=" + why + ": " + no + " (" + sSession.Counters() + ")");
                 return false;
             }
-            int objects, kept = PagedLots.GiveUp(lot, out objects);
-            Say("atlas:reborn done lot=0x" + lot.ToString("X16") + " for=" + why + " objects=" + objects + " kept-destroyed=" + kept + ": the lot is an empty born lot, its live state is lost (accepted)");
+            int objects; uint census;
+            int kept = PagedLots.GiveUp(lot, out objects, out census);
+            uint wantN = Native.BornExpect(lot, 0), wantC = Native.BornExpect(lot, 1);   // the lot is in born's set now
+            bool changed = objects != (int)wantN || census != wantC;
+            sSession.Done(changed);
+            Say("atlas:reborn done lot=0x" + lot.ToString("X16") + " for=" + why + " objects=" + objects + " vanilla=" + wantN + " kept-destroyed=" + kept
+                + " npc-state=" + (changed ? "lost" : "census-equal") + " accepted: the lot is an empty born lot (" + sSession.Counters() + ")");
             return true;
         }
 
-        static string Status() { return "dirty-lots=" + sSession.Lots + " every-lot=" + ReBornCore.Names(sSession.All); }
+        static string Status() { return sSession.Counters() + " dirty-lots=" + sSession.Lots + " every-lot=" + ReBornCore.Names(sSession.All); }
 
         // probe commands (PagedLots.Command): "reborn status"; "reborn <lot>" re-borns a dropped lot, or says whether a
         // lot that is not dropped may

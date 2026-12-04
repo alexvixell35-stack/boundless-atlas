@@ -92,6 +92,21 @@ static class ReBornTest
             Chk(left == 2, "switch off: every dropped lot stays out, the gate is the old gate");
         }
 
+        // ---- counters ----
+        ReBornCore.Session c = new ReBornCore.Session();
+        Chk(c.Counters() == "reBorn=0 reBornRefusedDirty=0 reBornRefusedOther=0 npcStateLost=0", "counters start at 0");
+        c.Refused(ReBornCore.kDirty);
+        Chk(c.RefusedDirty == 1 && c.RefusedOther == 0 && c.ReBorn == 0, "a dirty refusal counts as dirty");
+        c.Refused(ReBornCore.kHistoryUnknown); c.Refused(ReBornCore.kNotBornMarked); c.Refused(ReBornCore.kOff); c.Refused(ReBornCore.kMay);
+        Chk(c.RefusedDirty == 1 && c.RefusedOther == 4, "every other refusal counts as other");
+        c.Done(false);
+        Chk(c.ReBorn == 1 && c.NpcStateLost == 0, "a re-born with the vanilla census: no loss seen");
+        c.Done(true); c.Done(true);
+        Chk(c.ReBorn == 3 && c.NpcStateLost == 2 && c.RefusedDirty == 1, "a re-born of a changed lot counts the lost NPC state");
+        Chk(c.Counters() == "reBorn=3 reBornRefusedDirty=1 reBornRefusedOther=4 npcStateLost=2", "the counters line");
+        c.WorldQuit();
+        Chk(c.ReBorn == 0 && c.RefusedDirty == 0 && c.RefusedOther == 0 && c.NpcStateLost == 0, "world quit: the counters start again");
+
         // ---- names ----
         Chk(ReBornCore.Names(0) == "clean" && ReBornCore.Names(ReBornCore.kSimOnLot | ReBornCore.kInteraction) == "sim-on-lot+interaction", "mask names");
         Chk(ReBornCore.kTouch.Length == 6 && (1 << (ReBornCore.kTouch.Length - 1)) == ReBornCore.kLotUnknown, "a name per touch bit");

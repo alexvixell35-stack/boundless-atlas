@@ -986,12 +986,12 @@ namespace Atlas
         // The lot is born's again (BornMark op 5 passed): its cycle is given up; the page stays on disk until 'clean'.
         // The kept contents would be a second copy of what the world file rebuilds, so they are destroyed. Rings and the
         // store are told the lot is no longer P1's, as after a page-in, and an imposter rebuild owed from its paged time is
-        // dropped (the lot stays empty). Returns the kept objects destroyed, -1 = the lot was not dropped; objects = the
-        // lot's object count at page-out.
-        internal static int GiveUp(ulong lot, out int objects)
+        // dropped (the lot stays empty). Returns the kept objects destroyed, -1 = the lot was not dropped; objects and
+        // census = the lot's object count and class census at page-out (as Born.ClassCensus).
+        internal static int GiveUp(ulong lot, out int objects, out uint census)
         {
             List<Kept> kept; List<string> before; Cycle c;
-            objects = 0;
+            objects = 0; census = 0;
             if (sStage == kDropped && sLot == lot)
             {
                 kept = sKept; before = sBefore;
@@ -1000,6 +1000,10 @@ namespace Atlas
             else if (sParked.TryGetValue(lot, out c)) { kept = c.Kept; before = c.Before; sParked.Remove(lot); }
             else return -1;
             objects = before == null ? 0 : before.Count;
+            List<string> classes = new List<string>();
+            if (before != null) foreach (string l in before) classes.Add(l.Substring(17));
+            classes.Sort(string.CompareOrdinal);
+            census = Hash(classes);
             int n = 0, all = kept == null ? 0 : kept.Count;
             if (kept != null) foreach (Kept k in kept) try { if (!k.Item.HasBeenDestroyed) { k.Item.Destroy(); n++; } } catch (Exception) { }
             if (AtlasNative.Has(AtlasNative.kP1)) try { Native.Imposter(lot, 3); } catch (Exception) { }   // never call a missing internal call (icall-guard-check)
@@ -1572,7 +1576,7 @@ namespace Atlas
             bool inFlight = false;
             if (sStage == kDropped && AtlasNative.Has(AtlasNative.kP1)) try { inFlight = Native.LoadAStatus() != 0; } catch (Exception) { }
             if (ReBorn.On())
-                foreach (ulong lot in DroppedLots()) if (ReBornCore.Take(ReBorn.May(lot), inFlight && lot == sLot)) ReBorn.Do(lot, kind);
+                foreach (ulong lot in DroppedLots()) ReBorn.Do(lot, kind, inFlight && lot == sLot);
             if (!PageSetCore.SaveRefused(sStage, inFlight, sParked.Count)) return 0;
             sDropRefused++;
             Say("p1: save-refused kind=" + kind + " lot=0x" + (sStage == kDropped ? sLot : DroppedLots()[0]).ToString("X16") + " is dropped: its page is the only copy of its objects (run 'in' or 'loadA', then save)" + (sParked.Count == 0 ? "" : "; " + sParked.Count + " more lots parked"));
