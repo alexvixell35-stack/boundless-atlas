@@ -3,7 +3,7 @@
 //   node tools/asi-selfcheck.ts --self-check     argument parsing and failure detection on sample logs
 // Replaces the inline bash loop (rm/cd/$(...)) that needed a permission prompt each time. Never touches the source folder.
 // Exports of native/atlas (extern "C" void CALLBACK, run as rundll32 atlas.asi,<name>):
-const EXPORTS = ['AtlasRebaseSelfCheck (default)', 'AtlasSelfCheck', 'AtlasSelfCheck8192', 'AtlasSelfCheckConfigProbe', 'AtlasSelfCheckHouseboat',
+const EXPORTS = ['AtlasRebaseSelfCheck (default)', 'AtlasSelfCheck', 'AtlasSelfCheck8192', 'AtlasSelfCheckConfigProbe', 'AtlasSelfCheckHouseboat', 'AtlasSelfCheckMultiWindow',
   'AtlasSelfCheckOopD2', 'AtlasSelfCheckOopD6', 'AtlasSelfCheckPhysics', 'AtlasSelfCheckReady', 'AtlasSelfCheckRings', 'AtlasSelfCheckSceneBox',
   'AtlasBornSelfCheck', 'AtlasLoaderASelfCheck', 'AtlasReaderSelfCheck', 'AtlasCawSelfCheck (CAW dll)'];
 import { execFileSync } from 'node:child_process';

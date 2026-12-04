@@ -148,6 +148,12 @@ points) follows its object's anchor, counted on `precheck slide owners:`; househ
 hold the hub's step (smaller step or wait), never cut. Offline only. Next: the owners line in s3 `atlas-oneway-binade-1204`
 (pond re-entry, Sunset Valley edge) and I-022-154 / I-022-155 there.
 
+0v. Multi-window MW-1 + MW-3 built 2026-12-04, after the 12-10 release in priority (docs/069, branch
+`feature/mw-slots-tracker-1204`, `[MultiWindow] Track=0`, test-only `TestTier=0`, native group 15): slot packer and
+location tracker, logging only. Self-tests 65/65 + native 6/6, not run. Next (after the release): the docs/069 §3 live
+repro on `AtlasCawStitchedWN_4096` with TestTier=512 (two household Sims 1.5-3 km apart), then MW-6 / MW-4 on the same
+setup (docs/069 §4).
+
 0t. One-way binade built 2026-12-04 (docs/022 §8.8.43, branch `bugfix/oneway-binade-1204`, `RB_VERSION` 17, no switch:
 inside `rebase slide` only): one-way slides round instead of refusing (native, UH, page-in), parked shapes outside the
 physics root leave the tree by EA's remove and come back, items outside the window stay. Self-check 910/910, not run.
