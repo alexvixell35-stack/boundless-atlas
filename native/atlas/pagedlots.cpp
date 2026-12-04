@@ -842,6 +842,8 @@ static int __cdecl IcVersion() { return P1_VERSION; }
 static int __cdecl IcFarM() { return g_farM; }
 static int g_lotRect;   // [PagedLots] LotRect (docs/058 G-666): the script's PagedLots.Dist measures to the lot rectangle
 static int __cdecl IcLotRect() { return g_lotRect; }
+static int g_routeAware;   // [PagedLots] RouteAware (docs/020 §12): route-aware page-out in the script (RouteAware.cs)
+static int __cdecl IcRouteAware() { return g_routeAware; }
 static void __cdecl IcLog(const void* line) { char s[1024]; Str(line, s, sizeof s); Log("%s", s); }
 static u64 g_pollArg;
 static int __cdecl IcPoll() {
@@ -905,6 +907,7 @@ static DWORD WINAPI Boot(LPVOID) {
   if (g_farM < 150) g_farM = 150;                            // measured to the lot corner (or rectangle, LotRect=1): stays well past a lot's diagonal
   g_lotRect = (int)GetPrivateProfileIntW(L"PagedLots", L"LotRect", 0, ini) == 1;
   g_tileLocal = (int)GetPrivateProfileIntW(L"PagedLots", L"TileLocal", 0, ini) == 1;
+  g_routeAware = (int)GetPrivateProfileIntW(L"PagedLots", L"RouteAware", 0, ini) == 1;
   if (probe != 1) { Log("paged lots: off (Probe=%d)", probe); return 0; }
   const BYTE* img = (const BYTE*)GetModuleHandleA(NULL);
   const BYTE* nt = img + *(const LONG*)(img + 0x3C);
@@ -919,6 +922,7 @@ static DWORD WINAPI Boot(LPVOID) {
     { "Atlas.Native::Inspect", (const void*)IcInspect }, { "Atlas.Native::OutBegin", (const void*)IcOutBegin }, { "Atlas.Native::OutWrite", (const void*)IcOutWrite },
     { "Atlas.Native::PageOk", (const void*)IcPageOk }, { "Atlas.Native::In", (const void*)IcIn }, { "Atlas.Native::Last", (const void*)IcLast },
     { "Atlas.Native::FarM", (const void*)IcFarM }, { "Atlas.Native::Clean", (const void*)IcClean }, { "Atlas.Native::LotRect", (const void*)IcLotRect },
+    { "Atlas.Native::RouteAware", (const void*)IcRouteAware },
     { "Atlas.Native::Imposter", (const void*)IcImposter }, { "Atlas.Native::Mem", (const void*)IcMem },
     { "Atlas.Native::Micros", (const void*)IcMicros },
     { "Atlas.Native::LoadABegin", (const void*)IcLoadABegin }, { "Atlas.Native::LoadAStep", (const void*)IcLoadAStep },
@@ -951,6 +955,7 @@ static DWORD WINAPI Boot(LPVOID) {
   AtlasIcallsAdd(kIcGroupStream, "stream", kStreamIcs, (int)(sizeof kStreamIcs / sizeof kStreamIcs[0]));  // false: its line says why; P1 stays on
   Log("paged lots: probe on (Probe=1, FarM=%d), %d internal calls registered, command file atlas-cmd.txt next to the asi", g_farM, (int)(sizeof kIcs / sizeof kIcs[0]));
   Log("paged lots: LotRect=%d (docs/058 G-666: distance to the lot rectangle)", g_lotRect);
+  Log("paged lots: RouteAware=%d (docs/020 12: route-aware page-out, needs [Rings] CrossGate=1)", g_routeAware);
   Log("paged lots: TileLocal=%d (docs/022 8.8.29: page sidecar as tile id + tile origin)", g_tileLocal);
   wcscpy(g_laIni, ini);
   AtlasPatchRegister("loader-a", LoaderAInstall);

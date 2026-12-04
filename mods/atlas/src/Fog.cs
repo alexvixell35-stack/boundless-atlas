@@ -99,7 +99,7 @@ namespace Atlas
                     if (buH != null && buS != null) { sBuH = buH.MethodHandle.Value; sBuS = buS.MethodHandle.Value; }
                     sOurH = typeof(FgSimRouteHook).GetMethod("DoRouteHook", all).MethodHandle.Value;
                     sOurS = typeof(FgSimRouteHook).GetMethod("DoRouteOrig", all).MethodHandle.Value;
-                    sTgt = typeof(SimRoutingComponent).GetMethod("DoRoute", all, null, new Type[] { typeof(Route) }, null).MethodHandle.Value;   // the name is kept by a swap: found as before
+                    sTgt = typeof(SimRoutingComponent).GetMethod("DoRoute", all, null, new Type[] { typeof(Route) }, null).MethodHandle.Value;   // swap-safe: only its MethodHandle is read (chain read-back), never invoked; the name is kept by a swap: found as before
                 }
                 long ourH = Id(sOurH), buHook = sBuH == IntPtr.Zero ? 0 : Id(sBuH);
                 List<long> walk = FogCore.ChainWalk(Id(sTgt), ourH, Id(sOurS), buHook, sBuH == IntPtr.Zero ? 0 : Id(sBuS));
@@ -217,9 +217,9 @@ namespace Atlas
         sealed class Held { public ulong Lot; public int Tx, Tz, AtM, LenM, HeldMs; public bool Household, Top, Terrain, Approached; public int T0; public Route Edge; }
         static readonly Dictionary<ulong, Held> sHeld = new Dictionary<ulong, Held>();   // by Sim object id
 
-        static bool Waited(ulong lotId) { foreach (Held h in sHeld.Values) if (h.Lot == lotId) return true; return false; }
+        internal static bool Waited(ulong lotId) { foreach (Held h in sHeld.Values) if (h.Lot == lotId) return true; return false; }
 
-        static bool HouseholdOf(Sim s)
+        internal static bool HouseholdOf(Sim s)
         {
             try
             {
@@ -262,7 +262,7 @@ namespace Atlas
         }
 
         // The route's path, sampled every FogCore.kPathStepM from where the Sim stands to the end (index 0 = the Sim)
-        static int Samples(Sim sim, Route r, out float[] px, out float[] pz, out float step)
+        internal static int Samples(Sim sim, Route r, out float[] px, out float[] pz, out float step)
         {
             float len = r.GetRouteLength();
             int n = len > 0f ? Math.Min(512, (int)Math.Ceiling(len / FogCore.kPathStepM) + 1) : 1;
@@ -536,9 +536,11 @@ namespace Atlas
     {
         public bool DoRouteHook(Route r)
         {
-            if (Fog.sGate)
+            if (!Fog.sGate) return DoRouteOrig(r);
+            Sim s = ((SimRoutingComponent)(object)this).OwnerSim;
+            object ra = RouteAware.Begin(this, s, r, false);   // route-aware paging: the route's record (and a plan our mark failed)
+            try
             {
-                Sim s = ((SimRoutingComponent)(object)this).OwnerSim;
                 for (int k = 0; k < Fog.kRounds; k++)
                 {
                     Route edge;
@@ -549,8 +551,9 @@ namespace Atlas
                     bool walked = false;
                     try { DoRouteOrig(edge); walked = true; } finally { if (!walked) Fog.Drop(s); }   // a reset during the walk: no hold left behind
                 }
+                return DoRouteOrig(r);
             }
-            return DoRouteOrig(r);
+            finally { RouteAware.End(ra); }
         }
         public bool DoRouteOrig(Route r) { return false; }
     }
@@ -558,12 +561,15 @@ namespace Atlas
     {
         public bool DoRouteHook(Route r)
         {
-            if (Fog.sGate)
+            if (!Fog.sGate) return DoRouteOrig(r);
+            Vehicle v = ((CarRoutingComponent)(object)this).OwnerVehicle;
+            object ra = RouteAware.Begin(this, v == null ? null : v.Driver, r, true);
+            try
             {
-                Vehicle v = ((CarRoutingComponent)(object)this).OwnerVehicle;
                 if (v != null && !Fog.HoldVehicle(v.Driver, r)) return false;
+                return DoRouteOrig(r);
             }
-            return DoRouteOrig(r);
+            finally { RouteAware.End(ra); }
         }
         public bool DoRouteOrig(Route r) { return false; }
     }
@@ -571,12 +577,15 @@ namespace Atlas
     {
         public bool DoRouteHook(Route r)
         {
-            if (Fog.sGate)
+            if (!Fog.sGate) return DoRouteOrig(r);
+            Sims3.Gameplay.Interfaces.IBoat b = ((BoatRoutingComponent)(object)this).OwnerVehicle;
+            object ra = RouteAware.Begin(this, b == null ? null : b.GetDriver() as Sim, r, true);
+            try
             {
-                Sims3.Gameplay.Interfaces.IBoat b = ((BoatRoutingComponent)(object)this).OwnerVehicle;
                 if (b != null && !Fog.HoldVehicle(b.GetDriver(), r)) return false;
+                return DoRouteOrig(r);
             }
-            return DoRouteOrig(r);
+            finally { RouteAware.End(ra); }
         }
         public bool DoRouteOrig(Route r) { return false; }
     }
@@ -584,8 +593,14 @@ namespace Atlas
     {
         public bool DoRouteHook(Sim driver, Route r)
         {
-            if (Fog.sGate && !Fog.HoldVehicle(driver, r)) return false;
-            return DoRouteOrig(driver, r);
+            if (!Fog.sGate) return DoRouteOrig(driver, r);
+            object ra = RouteAware.Begin(this, driver, r, true);
+            try
+            {
+                if (!Fog.HoldVehicle(driver, r)) return false;
+                return DoRouteOrig(driver, r);
+            }
+            finally { RouteAware.End(ra); }
         }
         public bool DoRouteOrig(Sim driver, Route r) { return false; }
     }

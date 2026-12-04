@@ -306,6 +306,7 @@ namespace Atlas
                 try
                 {
                     PagedLots.RunQueued();
+                    RouteAware.Tick();                         // route-aware paging (docs/020 §12): marks, replans, priority page-in
                     if (n % 300 == 0) Oop.NoticeIfNeeded(); // a host loss in play
                     Born.Tick();                               // paced on Native.Micros inside; Edit Town and build mode at once
                     if (++n % 3 == 0)
@@ -488,6 +489,7 @@ namespace Atlas
             else if (sStage == kIn) sStage = kInReloaded;
             // docs/031 §7: the statics map holds strong refs to the world's objects; rebuilt on the next page-out (BuildStatics)
             if (sStatics != null) Say("p1: world quit, statics map dropped (" + sStatics.Count + " entries)");
+            try { RouteAware.WorldQuit(); } catch (Exception) { }
             sStatics = null; sBefore = null; sQueued = null; sBusy = false; sTokenClass = null; sTokenObject = null; sTokenDesc = null; sTokenHousehold = null; sKept = null; sKeptLayout = null; PageMarshaler.sMissing.Clear();
             Born.WorldQuit();
         }
@@ -752,10 +754,19 @@ namespace Atlas
                     string why = SimRefers(sim, lot);
                     if (why != null) return "Sim reference: " + why;
                 }
-                // routing: only Sims going to or through this lot block it
-                if (s.RouteLots.ContainsKey(lot)) return "a routing Sim refers to the lot";
-                foreach (Sim sim in s.Routing) if (Dist(sim.Position, lot) < s.Far || HouseboatGuard.Near(sim, lot, s.Far)) return "a Sim is routing within " + s.Far + " m";
-                if (!s.RouteComplete && s.Routing.Count > 0) return "routing reference walk incomplete (unknown scope)";
+                // routing: [PagedLots] RouteAware=1 classifies each route (target defers, through goes around the marked lot,
+                // RouteAware.cs); off: only Sims going to or through this lot block it, and any routing Sim within FarM
+                if (RouteAware.On)
+                {
+                    string ra = RouteAware.Check(lot, s);
+                    if (ra != null) return ra;
+                }
+                else
+                {
+                    if (s.RouteLots.ContainsKey(lot)) return "a routing Sim refers to the lot";
+                    foreach (Sim sim in s.Routing) if (Dist(sim.Position, lot) < s.Far || HouseboatGuard.Near(sim, lot, s.Far)) return "a Sim is routing within " + s.Far + " m";
+                    if (!s.RouteComplete && s.Routing.Count > 0) return "routing reference walk incomplete (unknown scope)";
+                }
                 List<ulong> ids = new List<ulong>();
                 int n = Native.LotCount(lot.LotId);
                 if (n < 0) return "native lot not found";
@@ -849,6 +860,31 @@ namespace Atlas
 
         // live rebase P2 (Rebase.cs): the lot whose page is out and dropped, else 0; its Lot object stays in the world
         public static ulong DroppedLot() { return sStage == kDropped ? sLot : 0; }
+        // route-aware paging: the lot whose page is written or dropped (its mark stays while so), else 0
+        internal static ulong OutLot() { return sStage == kWritten || sStage == kDropped ? sLot : 0; }
+        // route-aware paging: a Sim waits for the dropped lot: page it in now through the dispatch (loader A or EA's path),
+        // unless a command runs. The result line, or null when nothing ran.
+        internal static string PriorityIn()
+        {
+            if (!AtlasNative.Has(AtlasNative.kP1)) return null; // never call a missing internal call (icall-guard-check)
+            if (sBusy || sQueued != null || sStage != kDropped) return null;
+            sBusy = true;
+            try { string r = LoadA(0); Say("p1: RESULT " + r + " (route-aware priority page-in)"); return r; }
+            finally { sBusy = false; }
+        }
+
+        // Out / Drop: the page-out check that may wait. A route-aware deferral (a route targets the lot, no way around,
+        // unknown state) is retried until the route ends, bounded (RouteAware.Wait); through Sims are planned around the lot.
+        static string Committed(Lot lot, Scope scope)
+        {
+            RouteAware.sCommit = true;
+            try
+            {
+                string why = Refusal(lot, scope);
+                return RouteAware.Wait(why, delegate { return Refusal(lot, BuildScope()); });
+            }
+            finally { RouteAware.sCommit = false; }
+        }
         public static Lot FindLot(ulong id) { return Find(id); }
 
         internal static Lot Find(ulong id)
@@ -1112,7 +1148,7 @@ namespace Atlas
             Scope scope = BuildScope();
             Lot lot = lotId == 0 ? Auto(scope) : Find(lotId);
             if (lotId == 0 && lot == null) return "REFUSED no pageable lot in this world right now";
-            string why = Refusal(lot, scope);
+            string why = Committed(lot, scope);
             if (why != null) return "REFUSED lot 0x" + lotId.ToString("X16") + ": " + why;
             List<ulong> vector = new List<ulong>();
             List<string> before = Census(lot.LotId, vector);
@@ -1276,7 +1312,7 @@ namespace Atlas
             if (sStage != kWritten) return "REFUSED no written page (stage " + sStage + ")";
             Lot lot = Find(sLot);
             // checked again, lot and every object: ticks may have passed since 'out'
-            string why = Refusal(lot, BuildScope());
+            string why = Committed(lot, BuildScope());
             if (why != null) return "REFUSED lot 0x" + sLot.ToString("X16") + ": " + why + " (page stays on disk, lot untouched)";
             int page = Native.PageOk(sLot); // header, length, CRC and index of the page on disk, and that it is this lot's
             // [PagedLots] Oop=1: 3 = the store's verify of the new page is still running; wait for it, bounded (docs/025 §4.3)
