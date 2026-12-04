@@ -752,8 +752,8 @@ static void SelfCheckSplit() {
       g_inView = FakeInSlabR; g_uhScene = 0; g_noBlack = 1; const int dp = g_drawP, pp = g_passP; DWORD (*df)() = g_drawF; g_drawP = 1; g_passP = 1; g_drawF = FakeViewF;
       static const float pslab[6][2] = { { 10, 40 }, { 60, 90 }, { 180, 200 }, { 270, 290 }, { 470, 490 }, { 140, 160 } };   // pass cameras: narrow, elsewhere
       BYTE* fakeR = Z(0x400);
-      for (int pass = 0; pass < 4; pass++) {
-        g_viewCatch = pass != 1; g_passCatch = pass == 0;
+      for (int pass = 0; pass < 5; pass++) {   // 3, 4: with the pass culls (3 = their catch-up off)
+        g_viewCatch = pass != 1; g_passCatch = pass != 3; const bool pc = pass >= 3;
         plan(1); g_sc = SplitCost(); g_rRetried = 0; g_rPre = false; free(g_items[3]); g_items[3] = (Item*)calloc(1, sizeof(Item)); g_r.items[PS_V] = g_items[3];
         const LONG dm0 = g_rDamaged; int cur = 0, prev = 0, truth = 0, frames = 0, truthP = 0, truthK[PK_N] = {}, inl = 0;
         auto view = [&](int k) { g_fkLo = slab[k][0]; g_fkHi = slab[k][1]; };
@@ -761,11 +761,11 @@ static void SelfCheckSplit() {
         auto passCull = [&](int k) { g_fkP[k][0] = pslab[(cur + k) % 6][0]; g_fkP[k][1] = pslab[(cur + k) % 6][1]; SplitCullSeen(0x2000 + k, k); const int t = inSlab(g_fkP[k]); truthP += t; truthK[k] += t; };
         auto draw = [&]() {   // pre-draw hook, the mirror pre-pass, the job choice, then the inline culls with this frame's slabs
           view(pass == 2 ? prev : cur); SplitDrawTick();
-          view(cur); passCull(PK_RTT);
-          fakeR[0x28F] = 1; fakeR[0x28E] = 1; SplitJobsTick(A(fakeR)); inl += fakeR[0x28F] == 0;
-          passCull(PK_SHADOW);
+          view(cur); if (pc) passCull(PK_RTT);
+          if (pc) { fakeR[0x28F] = 1; fakeR[0x28E] = 1; SplitJobsTick(A(fakeR)); inl += fakeR[0x28F] == 0; }
+          if (pc) passCull(PK_SHADOW);
           SplitCullSeen(0x1234, PK_MAIN); frames++; truth += inSlab(slab[cur]);
-          passCull(PK_REFL); passCull(PK_SHADOW2);
+          if (pc) { passCull(PK_REFL); passCull(PK_SHADOW2); }
           prev = cur; cur = (cur + 1) % 6;
         };
         view(cur); g_commitR = 1; SplitCommitFrame(); g_commitR = 0; draw();   // the commit frame (S job at step 4)
@@ -777,10 +777,11 @@ static void SelfCheckSplit() {
             pass, truth, g_sc.viewStale, frames, g_sc.viewFrames, g_sc.viewAhead, (int)same, ticks, truthP, truthK[1], truthK[2], truthK[3], truthK[4],
             g_sc.passStale, g_sc.passKind[1], g_sc.passKind[2], g_sc.passKind[3], g_sc.passKind[4], g_sc.passCulls, g_sc.passAhead, g_sc.passInline, inl);
         const bool kindsEq = truthK[1] == g_sc.passKind[1] && truthK[2] == g_sc.passKind[2] && truthK[3] == g_sc.passKind[3] && truthK[4] == g_sc.passKind[4];
-        if (pass == 0) {
+        if (pass == 0)
           Chk(!g_rq && g_rDamaged == dm0 && same && truth == 0 && g_sc.viewStale == 0 && g_sc.viewFrames == frames && g_sc.viewUntested == 0 && frames >= 3 && g_sc.viewAhead > 0,
               "no stale model at draw: the view jumps every frame (90 / 180 degree turns), every drawn frame shows 0 in-view unmoved models, result equals the serial pass V");
-          Chk(!g_rq && same && truthP == 0 && g_sc.passStale == 0 && kindsEq && g_sc.passCulls == 4 * frames && g_sc.passAhead > 0 && g_sc.passInline == frames && inl == frames,
+        else if (pass == 4) {
+          Chk(!g_rq && same && truthP == 0 && g_sc.passStale == 0 && kindsEq && g_sc.passCulls == 4 * frames && frames >= 2 && g_sc.passAhead > 0 && g_sc.passInline == frames && inl == frames && truth == 0 && g_sc.viewStale == 0 && g_rDamaged == dm0,
               "no stale model in mirror, shadow and reflection culls: every pass cull of every frame sees 0 unmoved models (own frustum, inline), result equals the serial pass V");
         } else if (pass == 3) {
           Chk(!g_rq && same && truth == 0 && g_sc.viewStale == 0 && truthP > 0 && g_sc.passStale == truthP && kindsEq && g_sc.passInline == 0 && inl == 0,

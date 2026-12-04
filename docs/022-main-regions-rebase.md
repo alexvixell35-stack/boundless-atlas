@@ -3245,10 +3245,12 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
   - `culls 0` on a frame line means no pass cull ran that frame (shadows and reflections off, no mirror pre-pass), not a
     miss. To prove the passes were exercised, require `culls seen [1-9]` on the `Rd passes` line in a job with shadows on.
   Self-check: `no stale model in mirror, shadow and reflection culls: every pass cull of every frame sees 0 unmoved
-  models (own frustum, inline), result equals the serial pass V` (each frame also turns the four pass cameras to other
-  narrow slabs); mutation `... without the pass catch-up those culls see unmoved models and the detector counts them per
+  models (own frustum, inline), result equals the serial pass V` (a second fast-turn run where each frame also turns the
+  four pass cameras to other narrow slabs); mutation `... without the pass catch-up those culls see unmoved models and the detector counts them per
   kind (mutation)` (detector = ground truth per kind); `pass cull stub (jmp entry): ...` and `job choice stub: ...` run
-  the generated stubs on fake code. With the pass catch-up off, the first check fails (stale > 0).
+  the generated stubs on fake code. With the pass catch-up off the pass culls see 390 unmoved models (mirror 120, shadow
+  150, reflection 60, shadow2 60; detector = truth), so the first check fails. Rebase self-check: 916 checks, 0 failed
+  (rebased on main after PR #54).
   Claims: V-022-168 with SplitRender=1 every model the mirror, shadow, reflection and second shadow culls see while the
   R-set is unfinished is at its moved place [verified in code + self-check; sites and frame order verified in
   disassembly; no game run yet]. V-022-169 clearing `Renderer+0x28F` after `0x6EBA90` puts that frame on EA's inline
