@@ -37,6 +37,8 @@ namespace Fake
     public enum HitType { None, Obj }
     public struct Hit { public HitType mType; public Vector3 mPoint; }
     public class HitHolder { public Hit mHit; public Vector3 mPrev; public Vector3 mFacingDirection; public Vector3 mOther; public Vector3[] mPts; }
+    // §8.8.45 RdDirty: a static that is re-pointed after the census (no type initializer)
+    public class LateStatic { public static Holder sHolder; public static Vector3 sPoint; }
 }
 
 static class RebaseWalkTest
@@ -408,11 +410,127 @@ static class RebaseWalkTest
         Console.WriteLine("slice bound: " + s.Slices + " slices, max " + s.MaxSliceMs + " ms");
         Chk(s.Slices > 1 && s.MaxSliceMs <= 12 && !s.Truncated, "delta: slices bounded inside a 1M-element array (" + s.Slices + " slices, max " + s.MaxSliceMs + " ms, " + s.Ms + " ms)");
     }
+    // §8.8.45 RdDirty: a fake write-watch oracle. Each object gets its own page at first sight; Write marks the pages a real
+    // store would dirty. Pages written since arm stay in the union (no reset), as the native contract says.
+    sealed class FakePages
+    {
+        sealed class Ref : IEqualityComparer<object> { public new bool Equals(object a, object b) { return ReferenceEquals(a, b); } public int GetHashCode(object o) { return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(o); } }
+        readonly Dictionary<object, int> mPage = new Dictionary<object, int>(new Ref());
+        readonly Dictionary<Type, int> mStatic = new Dictionary<Type, int>();
+        readonly SortedDictionary<int, bool> mDirty = new SortedDictionary<int, bool>();
+        int mNext = 0x10000;
+        public object Unknown;   // ObjSpan 0 for this one
+        public int Reads;
+        int PageOf(object o) { int p; if (!mPage.TryGetValue(o, out p)) mPage[o] = p = mNext++; return p; }
+        public long Span(object o) { if (ReferenceEquals(o, Unknown)) return 0; long p = PageOf(o); return p << 32 | p; }
+        public long StaticSpan(Type t) { int p; if (!mStatic.TryGetValue(t, out p)) mStatic[t] = p = mNext++; return (long)p << 32 | (uint)p; }
+        public void Write(object o) { mDirty[PageOf(o)] = true; }
+        public void WriteStatic(Type t) { StaticSpan(t); mDirty[mStatic[t]] = true; }
+        public int[] Read() { Reads++; int[] r = new int[mDirty.Count]; mDirty.Keys.CopyTo(r, 0); return r; }
+    }
+    static Atlas.RebaseWalk LateWalk(List<object> roots, FakePages pg)
+    {
+        Atlas.RebaseWalk w = New(0, 32); w.Record = true; w.KeepRoots = pg != null;
+        foreach (string r in new string[] { "shift Fake.Holder.mPos", "shift Fake.Holder.mFar", "shift Fake.Holder.mPath[]", "shift Fake.Holder.mArr[]", "shift Fake.Hit.mPoint if mType", "shift Fake.LateStatic.sPoint" }) w.AddRow(r);
+        if (pg != null) { w.Span = pg.Span; w.StaticSpanOf = pg.StaticSpan; w.DirtyPages = pg.Read; }
+        w.Run(roots, null, new Type[] { typeof(Fake.LateStatic) });
+        return w;
+    }
+    static Sims3.SimIFace.Vector3 V(float x) { return new Sims3.SimIFace.Vector3(x, 0, x); }
+    static void LateHolders()
+    {
+        Fake.LateStatic.sHolder = null; Fake.LateStatic.sPoint = new Sims3.SimIFace.Vector3();
+        Fake.Holder a = new Fake.Holder(), b = new Fake.Holder(), c = new Fake.Holder(), d = new Fake.Holder(), e = new Fake.Holder(), u = new Fake.Holder();
+        Fake.HitHolder hh = new Fake.HitHolder(); hh.mHit.mPoint = V(300);   // tag None: an unset leave value at the census
+        c.mArr = new Sims3.SimIFace.Vector3[4]; d.mFar = V(5000); e.mPos = V(270); u.mPos = V(5000);
+        List<object> roots = new List<object>(new object[] { a, b, c, d, e, u, hh });
+        FakePages pg = new FakePages(); pg.Unknown = u;
+        Atlas.RebaseWalk w = LateWalk(roots, pg);
+        int r0 = w.Recorded;
+        Chk(r0 == 1 && w.Block() == null, "late: census records only e.mPos (" + r0 + ", block " + w.Block() + ")");
+        // after the census: holders attached under visited objects, and the pages those stores dirty
+        a.mNext = new Fake.Holder(); a.mNext.mPos = V(200); pg.Write(a);                                     // field set
+        b.mPath.Add(V(210)); pg.Write(b.mPath);
+        pg.Write(typeof(List<Sims3.SimIFace.Vector3>).GetField("_items", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(b.mPath));   // List.Add
+        c.mArr[2] = V(220); pg.Write(c.mArr);                                                                  // array store
+        d.mFar = V(230); pg.Write(d);                                                                          // out of the window -> in it
+        hh.mHit.mType = Fake.HitType.Obj; pg.Write(hh);                                                        // tag set (if row)
+        Fake.LateStatic.sHolder = new Fake.Holder(); Fake.LateStatic.sHolder.mPos = V(240); Fake.LateStatic.sPoint = V(250); pg.WriteStatic(typeof(Fake.LateStatic));   // static re-point
+        u.mPos = V(260);                                                                                       // unknown span: no page, re-visited anyway
+        pg.Write(e);                                                                                           // (b) a dirty page whose holder is recorded already
+        w.Delta(roots, null, -1);
+        Atlas.RebaseWalk fresh = LateWalk(roots, null);
+        List<string> dk = w.RecordedKeys(), fk = fresh.RecordedKeys();
+        bool equal = dk.Count == fk.Count; for (int i = 0; equal && i < dk.Count; i++) equal = dk[i] == fk[i];
+        int dup = 0; for (int i = 1; i < dk.Count; i++) if (dk[i] == dk[i - 1]) dup++;
+        Chk(w.NewHolders == 8 && w.Recorded == 9 && w.DirtyStatics == 1 && w.UnknownSpan == 1 && w.DirtyOff == null && w.Block() == null,
+            "late: dirty pass records the 8 late holders (" + w.DirtyLine() + ", recorded " + w.Recorded + ", block " + w.Block() + ")");
+        Chk(equal && fk.Count == 9, "late: RecordedKeys equal a fresh full walk (" + dk.Count + " vs " + fk.Count + ")");
+        Chk(dup == 0, "late: a dirty page with an already-recorded holder adds no duplicate (" + dup + " duplicates)");
+        Chk(w.Apply() == 9 && w.Errors == 0 && a.mNext.mPos.x == 232 && b.mPath[0].x == 242 && c.mArr[2].x == 252 && d.mFar.x == 262 && hh.mHit.mPoint.x == 332
+            && Fake.LateStatic.sHolder.mPos.x == 272 && Fake.LateStatic.sPoint.x == 282 && u.mPos.x == 292 && e.mPos.x == 302,
+            "late: Apply shifts every late holder by the step (field, List.Add, array, entered window, tag set, static, unknown span)");
+        // a new dropped-column hit after the census still refuses (row counts stay honest for Block)
+        Atlas.RebaseWalk w2 = LateWalk(roots, pg = new FakePages());
+        a.mNext.mPos = V(2040); pg.Write(a.mNext);
+        w2.Delta(roots, null, -1);
+        Chk(w2.Block() != null && w2.Block().StartsWith("shift positions in the dropped column"), "late: a holder moved into the dropped column after the census refuses (" + w2.Block() + ")");
+        Fake.LateStatic.sHolder = null; Fake.LateStatic.sPoint = new Sims3.SimIFace.Vector3();
+    }
+    // §8.8.45 RdIdle on a fake sim loop: frame counter, the limiter's idle per iteration (base idle minus the walk's own
+    // work in it), 2 us of fake clock per visited object; no work in a tick whose reading had no slack
+    static void Idle()
+    {
+        // the gate alone: own work is added back while the limiter still idled; an iteration with no idle is heavy
+        long now = 0; long frame = 0; long[] idleOf = new long[8];
+        Atlas.RebaseWalk.IdleGate g = new Atlas.RebaseWalk.IdleGate();
+        g.NowUs = delegate { return now; }; g.Sleep = delegate { frame++; now += 100; };
+        g.Read = delegate(int i) { return i == 1 ? frame : i == 3 ? idleOf[(int)frame - 1] : 1; };
+        idleOf[0] = 1000; idleOf[1] = 1000; idleOf[2] = 0; idleOf[3] = 2000;
+        long b0 = g.Next(); now += 3000;   // 3 ms of walk in iteration 1
+        long b1 = g.Next();                // reads iteration 1: idle 1000 + own 3000; then 3 ms again in iteration 2, which reads idle 0
+        now += 3000;
+        long b2 = g.Next();                // iteration 2 idle 0: heavy (waits), iteration 3 idle 2000: own work not added (not the worked iteration)
+        Chk(b0 == 750 && b1 == 3750 && g.Waited == 1 && b2 == 1750 && g.Ticks == 3, "idle gate: slack = idle + own work while the limiter idled, heavy tick waits (" + b0 + ", " + b1 + ", " + b2 + ", waited " + g.Waited + ")");
+        g.Read = delegate(int i) { return -1; };
+        Chk(g.Next() == -1 && g.Lost, "idle gate: a missing reading is a lost signal (fallback)");
+
+        // the walk on a fake loop: light (4 ms base idle), heavy (0), light (6 ms)
+        List<object> roots = new List<object>(); for (int i = 0; i < 60000; i++) roots.Add(new Fake.Leaf());
+        Atlas.RebaseWalk w = New(0, 32); w.MaxTotalMs = 600000;
+        long tick = 0; int it = 0, last = 0; List<int> visits = new List<int>(); List<long> idle = new List<long>();
+        Atlas.RebaseWalk.IdleGate ig = new Atlas.RebaseWalk.IdleGate();
+        w.NowUs = delegate { return tick + w.Objects * 2L; };
+        ig.NowUs = w.NowUs;
+        ig.Sleep = delegate
+        {
+            int v = w.Objects - last; last = w.Objects; visits.Add(v);
+            long bas = it < 10 ? 4000 : it < 30 ? 0 : 6000;
+            idle.Add(Math.Max(0, bas - v * 2L)); it++; tick += 16000 - v * 2L;
+        };
+        ig.Read = delegate(int i) { return i == 1 ? it : i == 3 ? (it > 0 ? idle[it - 1] : 0) : 1; };
+        w.BudgetMs = 8; w.Yield = delegate { long b = ig.Next(); w.BudgetUs = b < 0 ? 8000 : b; };
+        w.Yield();
+        w.Run(roots, null, null);
+        visits.Add(w.Objects - last);
+        int heavyWork = 0, lightIdle = 0, resumed = 0;
+        for (int k = 1; k < visits.Count; k++)
+        {
+            long bas = k - 1 < 10 ? 4000 : k - 1 < 30 ? 0 : 6000;
+            if (bas == 0 && visits[k] > 0) heavyWork++;
+            if (bas > 0 && k - 1 != 30 && visits[k] == 0) lightIdle++;   // iteration 31 reads 30, the first light one: works
+            if (k > 31 && visits[k] > 0) resumed++;
+        }
+        Console.WriteLine("idle walk: " + w.Objects + " objects in " + visits.Count + " ticks, " + ig.Line(w.Objects));
+        Chk(heavyWork == 0 && ig.Waited >= 20, "idle walk: zero visits in every tick after a heavy reading (" + heavyWork + " ticks with work, waited " + ig.Waited + ")");
+        Chk(lightIdle == 0 && resumed > 0 && w.Objects == 60000 && !w.Truncated, "idle walk: works every light tick (own work added back), resumes after the heavy run, completes (" + lightIdle + " idle light ticks, " + resumed + " resumed)");
+    }
     static int Bits(float f) { return BitConverter.ToInt32(BitConverter.GetBytes(f), 0); }
 
     static int Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "bench") return Bench();
+        if (args.Length > 0 && args[0] == "late") { LateHolders(); Idle(); Console.WriteLine("rebasewalk late/idle: " + (sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)"); return sFails == 0 ? 0 : 1; }   // §8.8.45 mutation runs
         DeltaTick();
         Fake.Holder a = new Fake.Holder(), b = new Fake.Holder();
         a.mPos = new Sims3.SimIFace.Vector3(100, 1, 200);
@@ -562,6 +680,8 @@ static class RebaseWalkTest
 
         Sentinels();
         Registry();
+        LateHolders();
+        Idle();
         Console.WriteLine("rebasewalk selftest: " + (sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)");
         return sFails == 0 ? 0 : 1;
     }

@@ -125,6 +125,7 @@ namespace Atlas
         public float X0, X1, Z0, Z1;
         public int Dx, Dz, Mode, MaxObjects = 2000000, MaxDepth = int.MaxValue;
         public int BudgetMs = -1, MaxTotalMs = 20000;   // BudgetMs < 0: one slice; 0: yield after every object (self-check)
+        public long BudgetUs = -1;                       // >= 0 (with BudgetMs >= 0): the slice budget in microseconds (§8.8.45 RdIdle)
         public bool Record;                              // mode 0: keep the shift hits for Validate / Apply
         public Tick Yield;
         public delegate long Clock();                    // microseconds
@@ -198,7 +199,7 @@ namespace Atlas
                 mPk = false;
             }
             Drain();
-            if (staticTypes != null) foreach (Type t in staticTypes) { if (!Slice()) break; Statics(t); Drain(); }
+            if (staticTypes != null) foreach (Type t in staticTypes) { if (!Slice()) break; if (Statics(t) && StaticSpanOf != null) IndexStatic(t); Drain(); }
             int last = SliceMs(); if (last > MaxSliceMs) MaxSliceMs = last;
             Ms = TotalMs();
         }
@@ -228,7 +229,7 @@ namespace Atlas
             if (Yield == null || BudgetMs < 0) return true;
             if (Truncated && TotalMs() > MaxTotalMs) return false;
             int ms = SliceMs();
-            if (ms < BudgetMs) return true;
+            if (BudgetUs >= 0 ? Now() - mSlice0 < BudgetUs : ms < BudgetMs) return true;
             if (ms > MaxSliceMs) MaxSliceMs = ms;
             Slices++; Yield();
             mSlice0 = Now();
@@ -244,6 +245,7 @@ namespace Atlas
                 Work w = mQ.Dequeue();
                 Objects++;
                 if (!Slice()) { mQ.Clear(); return; }
+                if (Span != null) IndexWork(w);
                 mDepth = w.Depth; mPk = w.Pk;
                 try { Visit(w); } catch (Exception) { Errors++; }
                 mDepth = -1; mPk = false;
@@ -505,12 +507,14 @@ namespace Atlas
             Set(l, box);
         }
 
-        void Statics(Type t)
+        // true: at least one static field was read (a type whose statics can be re-read after a write, §8.8.45)
+        bool Statics(Type t)
         {
-            if (t == null || t.ContainsGenericParameters) return;
+            if (t == null || t.ContainsGenericParameters) return false;
             FieldInfo[] fs;
             try { fs = t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly); }
-            catch (Exception) { Errors++; return; }
+            catch (Exception) { Errors++; return false; }
+            int read = StaticFields;
             bool any = false, init = t.TypeInitializer != null, unread = false;
             foreach (FieldInfo f in fs)
             {
@@ -535,6 +539,7 @@ namespace Atlas
             }
             if (any) StaticTypes++;
             if (unread) UnreadTypes++;
+            return StaticFields > read;
         }
 
         // ---- registry (§8.8.29) ----
@@ -708,8 +713,8 @@ namespace Atlas
         // a gone holder is dropped, a value that moved is taken as it is now (dropped when it left the window, a block when
         // it is now inexact or in the dropped column and not parked). The result is the census a fresh walk would record
         // for every root and holder the census or the delta reached; a removed root's holders stay recorded (shifting a
-        // destroyed object is harmless). Gap [inferred]: a holder attached after the census under an object the census
-        // already visited (not a new root) is not seen: the same gap as the sliced census with its root check.
+        // destroyed object is harmless). A holder attached after the census under an object the census already visited (not a
+        // new root) is seen only with the dirty-page pass (§8.8.45, DirtyPages set); without it that gap stays [inferred].
         public bool KeepRoots;
         readonly Dictionary<object, bool> mRoots = new Dictionary<object, bool>(new RefEq());
         string mLate;
@@ -726,8 +731,9 @@ namespace Atlas
             GoneRoots = mRoots.Count - (live - add.Count); NewRoots += add.Count;
             int ms = Ms, b = BudgetMs, total = MaxTotalMs; BudgetMs = budgetMs; if (budgetMs < 0) MaxTotalMs = int.MaxValue;
             Run(add, scope, null);
-            Ms = ms; BudgetMs = b; MaxTotalMs = total;
             RootCheckUs = Now() - t0;
+            if (DirtyPages != null && DirtyOff == null) DirtyPass();
+            Ms = ms; BudgetMs = b; MaxTotalMs = total;
             Refresh();
             return add.Count;
         }
@@ -748,6 +754,131 @@ namespace Atlas
                 if (!In((float)(x + Dx), (float)(z + Dz)) && !r.Pk && mLate == null) mLate = "shift position moved into the dropped column after the census: (" + x + ", " + z + ")";
             }
         }
+        // ---- late holders (docs/022 §8.8.45, [Rebase] RdDirty): the census indexes every visited object by the pages of its
+        // span and every read static type by its static storage page; Delta re-visits what sits on pages written since the
+        // census was armed (the native write-watch union, DirtyPages), so a holder attached under a visited object (field
+        // set, collection add, array store), a value that entered the window or got its tag set, and a re-pointed static
+        // are recorded exactly as a fresh walk would. Unknown span (0): re-visited at every Delta. Detached subgraphs keep
+        // their records like gone roots (shifting an object no root reaches any more is harmless).
+        // Row counts: a re-visit counts its hits again (Hits, Household, InWindow and Fields grow per pass; Dropped and
+        // Inexact grow only for a hit that is dropped or inexact now), so Block() refuses for every new dropped, inexact,
+        // unclassified or refuse hit; the counts are no longer a census of distinct holders after a dirty pass.
+        public delegate long SpanOf(object o);         // firstPage << 32 | lastPage, 0 = unknown
+        public delegate long StaticSpan(Type t);
+        public delegate int[] Pages();                 // pages written since arm, ascending; null = not available
+        public SpanOf Span; public StaticSpan StaticSpanOf; public Pages DirtyPages;
+        public string DirtyOff;                        // set when DirtyPages failed: Delta is the root check and refresh only
+        public int DirtyPageCount, DirtyObjects, DirtyStatics, NewHolders, UnknownSpan; public long DirtyUs;   // the last Delta's pass
+        readonly List<Work> mWorks = new List<Work>();
+        readonly Dictionary<int, List<int>> mPageIdx = new Dictionary<int, List<int>>();   // page -> index in mWorks
+        readonly List<int> mUnknown = new List<int>();
+        readonly Dictionary<int, List<Type>> mStaticIdx = new Dictionary<int, List<Type>>();
+        readonly List<Type> mStaticUnknown = new List<Type>();
+        static bool PageRange(long s, out int a, out int b)
+        {
+            a = (int)(s >> 32); b = (int)(s & 0xFFFFFFFFL);
+            return s != 0 && b >= a && b - a <= 65536;   // more than 256 MB: not a real span, treated as unknown
+        }
+        void IndexWork(Work w)
+        {
+            long s = 0; try { s = Span(w.O); } catch (Exception) { }
+            int id = mWorks.Count, a, b; mWorks.Add(w);
+            if (!PageRange(s, out a, out b)) { mUnknown.Add(id); return; }
+            for (int p = a; p <= b; p++) { List<int> l; if (!mPageIdx.TryGetValue(p, out l)) mPageIdx[p] = l = new List<int>(2); l.Add(id); }
+        }
+        void IndexStatic(Type t)
+        {
+            long s = 0; try { s = StaticSpanOf(t); } catch (Exception) { }
+            int a, b;
+            if (!PageRange(s, out a, out b)) { mStaticUnknown.Add(t); return; }
+            for (int p = a; p <= b; p++) { List<Type> l; if (!mStaticIdx.TryGetValue(p, out l)) mStaticIdx[p] = l = new List<Type>(1); l.Add(t); }
+        }
+        static Loc Top(Loc l) { while (l.P != null) l = l.P.L; return l; }
+        void DirtyPass()
+        {
+            long t0 = Now();
+            int[] pages = null;
+            try { pages = DirtyPages(); } catch (Exception) { }
+            if (pages == null) { DirtyOff = "dirty pages not readable"; return; }
+            Dictionary<object, bool> objs = new Dictionary<object, bool>(new RefEq());
+            List<int> ids = new List<int>();
+            Dictionary<Type, bool> st = new Dictionary<Type, bool>();
+            foreach (int p in pages)
+            {
+                List<int> l; List<Type> lt;
+                if (mPageIdx.TryGetValue(p, out l)) foreach (int id in l) if (!objs.ContainsKey(mWorks[id].O)) { objs[mWorks[id].O] = true; ids.Add(id); }
+                if (mStaticIdx.TryGetValue(p, out lt)) foreach (Type t in lt) st[t] = true;
+            }
+            foreach (int id in mUnknown) if (!objs.ContainsKey(mWorks[id].O)) { objs[mWorks[id].O] = true; ids.Add(id); }
+            foreach (Type t in mStaticUnknown) st[t] = true;
+            // the re-visit records every holder of these objects and types again: their old records go first (no duplicates)
+            int before = mRec.Count;
+            mRec.RemoveAll(delegate(Rec r) { Loc top = Top(r.L); return top.H != null ? objs.ContainsKey(top.H) : top.F != null && st.ContainsKey(top.F.DeclaringType); });
+            foreach (int id in ids)
+            {
+                if (!Slice()) { mQ.Clear(); break; }
+                Work w = mWorks[id];
+                mDepth = w.Depth; mPk = w.Pk;
+                try { Visit(w); } catch (Exception) { Errors++; }   // pushes unseen references: Drain walks and indexes them
+                mDepth = -1; mPk = false;
+            }
+            Drain();
+            foreach (Type t in st.Keys) { if (!Slice()) break; Statics(t); Drain(); }
+            DirtyPageCount = pages.Length; DirtyObjects = ids.Count; DirtyStatics = st.Count; UnknownSpan = mUnknown.Count;
+            NewHolders = mRec.Count - before; DirtyUs = Now() - t0;
+        }
+        public string DirtyLine()
+        {
+            return DirtyOff != null ? "off (" + DirtyOff + ")" : "pages " + DirtyPageCount + ", objects " + DirtyObjects + ", statics " + DirtyStatics + ", new holders " + NewHolders
+                + ", unknown-span " + UnknownSpan + ", ms " + (DirtyUs / 1000.0).ToString("0.0");
+        }
+
+        // ---- idle slack (docs/022 §8.8.45, [Rebase] RdIdle, Rodney 12-04: background work only in a light tick's slack) ----
+        // At each yield of the walk: sleep one tick, read the sim loop's frame counter and the frame limiter's idle time of
+        // the last iteration (s3 ts3native_simframe). Slack = that idle + the time the walk itself spent in that iteration
+        // (our work ate that idle), added back only while the limiter still idled (idle > 0): an iteration with no idle was
+        // full, by an unknown amount, so it counts as heavy. Slack under FloorUs: no work, sleep again (a heavy tick does no
+        // census work). The budget leaves FloorUs / 2 of the slack as headroom so the limiter keeps idling (the reading stays
+        // alive) [inferred: tune by measurement]. Never refuses: the slide waits behind the gate.
+        public sealed class IdleGate
+        {
+            public delegate long Frame(int i);   // 1 frames, 3 lastIdleUs; < 0 missing
+            public Frame Read; public Clock NowUs; public Tick Sleep;
+            public long CapUs = 8000, FloorUs = 500; public int StuckYields = 600;
+            public int Ticks, Waited; public long WorkUs, WaitUs, SlackSumUs, SlackMaxUs, LastSlackUs; public bool Lost;
+            long mRun0 = -1, mOwnUs, mFrames = long.MinValue;
+            // the next slice's budget in microseconds after sleeping through every tick without slack; -1: signal lost
+            // (a read failed or the frame counter stopped for StuckYields yields): the caller falls back to its fixed rule
+            public long Next()
+            {
+                if (Lost) return -1;
+                long now = NowUs();
+                if (mRun0 >= 0) { mOwnUs += now - mRun0; WorkUs += now - mRun0; mRun0 = -1; }
+                int same = 0;
+                for (;;)
+                {
+                    long y0 = NowUs();
+                    Sleep();
+                    long f = Read(1), idle = Read(3);
+                    if (f < 0 || idle < 0) { Lost = true; return -1; }
+                    if (f == mFrames) { if (++same > StuckYields) { Lost = true; return -1; } continue; }   // same iteration: no new reading
+                    long slack = idle + (idle > 0 && f == mFrames + 1 ? mOwnUs : 0);
+                    mFrames = f; mOwnUs = 0; LastSlackUs = slack;
+                    if (slack > CapUs) slack = CapUs;
+                    if (slack < FloorUs) { Waited++; WaitUs += NowUs() - y0; continue; }
+                    Ticks++; SlackSumUs += slack; if (slack > SlackMaxUs) SlackMaxUs = slack;
+                    mRun0 = NowUs();
+                    return slack - FloorUs / 2;
+                }
+            }
+            public string Line(int objects)
+            {
+                if (mRun0 >= 0) { long now = NowUs(); WorkUs += now - mRun0; mOwnUs += now - mRun0; mRun0 = now; }
+                return "census objects " + objects + ", worked " + (WorkUs / 1000) + " ms in " + Ticks + " ticks, waited " + Waited + " ticks (" + (WaitUs / 1000) + " ms) with no slack, slack mean "
+                    + (Ticks > 0 ? SlackSumUs / Ticks / 1000.0 : 0).ToString("0.00") + " ms / max " + (SlackMaxUs / 1000.0).ToString("0.00") + " ms" + (Lost ? ", signal lost (fixed target)" : "");
+            }
+        }
+
         // recorded holders as (holder identity, x, z) for the self-check: equal sets = equal shifts
         public List<string> RecordedKeys()
         {

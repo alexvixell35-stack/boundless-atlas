@@ -4767,6 +4767,70 @@ after it, delta, RoundTrip: every other holder back bit for bit, the inexact one
 Queue: s3 `atlas-slide-bounds-1204` SV job requires the `Rd tick` line and `pass Rd tick (round trip): ... mismatches 0`
 on both identity runs (round trips that the binade refuses log no tick line) [not run].
 
+### 8.8.45 Rd late holders (dirty pages) and idle slack (managed) (branch `feature/rd-gaps-1204`, 2026-12-04; offline only, no game run)
+
+Gaps 1 and 3 of docs/handoff/rd-late-holders-lazy-shift-1204.md, script half. The native half (icalls on
+`Atlas.RebaseNative`, group `kIcGroupRebase`, `RB_VERSION` 18) is built on `feature/rd-dirty-native-1204`; this half
+calls them only when `RebaseNative.Version() >= 18` (`Rebase.kDirtyVersion`), after `Has(kRebase)`.
+
+**Gap 1, `[Rebase] RdDirty`** (read-back `Window(25)`, default 0, needs RdDelta=1). `Rebase.DirtyArm` arms the native
+write-watch union (`DirtyArm(1)`) at the census start of a one-way slide and of a round trip / identity run; the slide's
+`finally` disarms it (`DirtyArm(0)`) on every exit. Not armed (RdDelta=0, native older than 18, `DirtyArm` < 0): one line
+`Rd dirty: off (<why>): the tick is the root check and refresh only` and the §8.8.39 Delta as before (not a refusal).
+Armed, the census (`RebaseWalk`, delegates `Span`, `StaticSpanOf`, `DirtyPages`; no native type in RebaseWalk) indexes each
+visited object (its work item: label, household, keyed, parked, depth) under every page of `ObjSpan` and each static type
+whose fields it read under the pages of `StaticSpan`. `Delta`, after the new-root pass, reads the union (`DirtyRead`),
+takes the indexed objects and static types on those pages, drops every recorded holder whose top-level holder (the
+object, or the declaring type of a static) is among them, re-visits each object with its census work item (unseen
+references are pushed: new subgraphs are walked and indexed) and re-reads the dirty static types. Unknown span (0): the
+object or type is re-visited at every Delta (counted as `unknown-span`). Refresh still runs for the rest. Log per pass:
+`Rd dirty: pages P, objects O, statics S, new holders H, unknown-span U, ms M` (the tick; catch-up passes log
+`Rd dirty catch-up: ...`), and the `Rd tick` text ends with `; Rd dirty: ...`. A read that fails after arming sets
+`off (dirty pages not readable)` in that text and the Delta falls back as above. The catch-up loop keeps running (up to
+5) until both the new roots are under 64 and a pass found no new holders.
+- [verified offline] Late holders under visited objects are recorded exactly: field set, `List.Add`, array store, a
+  value that entered the window, a tag set (`if` row), a static re-point and a static value, and an unknown-span object;
+  `RecordedKeys` equal a fresh full walk's, a dirty page whose holder is recorded already adds no duplicate, `Apply`
+  shifts all of them, and a holder moved into the dropped column after the census refuses (Block).
+- Row counts: a re-visit counts its hits again (Hits, Household, InWindow, Fields grow per pass); Dropped and Inexact grow
+  only for hits that are dropped or inexact now, so Block refuses for every new dropped, inexact, unclassified or refuse
+  hit [verified offline for dropped]. After a dirty pass the rows are no longer a count of distinct holders.
+- Detached subgraphs (an old child replaced, a `List` that grew) keep their records, like gone roots: they are shifted
+  although no root reaches them [inferred: harmless, nothing reads an unreachable object; one reached another way is
+  recorded by a fresh walk too].
+- Deviation from the handoff design: the native contract is a union since arm with no reset, so the slide tick re-visits
+  every dirty page since the census started, not only those written since the last catch-up. Catch-up passes walk the
+  new subgraphs before the tick (the costly part), but the tick's re-visit set is not smaller [inferred: tick cost =
+  dirty-page objects x visit cost, not measured]. A generation icall (read and reset our view) would shrink it.
+- Memory: one work item per visited object plus one int per page entry while the census lives [inferred: ~20 bytes per
+  object, ~14 MB on SV's ~700k objects; not measured].
+
+**Gap 3, `[Rebase] RdIdle`** (read-back `Window(27)`, default 0; Rodney decision 12-04: background census work only in a
+light tick's slack). With RdIdle=1, native 18+ and `SimFrame(0) >= 1` (s3 `ts3native_simframe` present) the slice budget
+comes from `RebaseWalk.IdleGate` instead of the fixed `kTickTargetMs` 33 ms: at each yield it sleeps one tick
+(`Simulator.Sleep(0)`), reads the frame counter (`SimFrame(1)`) and the limiter's idle of the last iteration
+(`SimFrame(3)`); slack = idle + the walk's own time in that iteration (added back only when the counter advanced by one
+and idle > 0: an iteration with no idle was full by an unknown amount and counts as heavy), capped at `kSlackCapMs` 8 ms.
+Slack under the 0.5 ms floor: no work, sleep again. The budget is slack minus 0.25 ms of headroom so the limiter keeps
+idling and the reading stays alive [inferred: tune by measurement]. The census start and each catch-up delta also wait for
+a tick with slack. Never refuses, never stalls: the slide waits behind the gate; a reading that fails or a counter that
+does not move for 600 yields falls back to the 33 ms rule (`Rd idle: ts3native_simframe stopped answering, ...`). Missing
+export or native: `Rd idle: ts3native_simframe missing, fixed 33 ms target`. Progress every ~5 s and at done:
+`Rd idle: census objects N, worked W ms in T ticks, waited Z ticks (Y ms) with no slack, slack mean A ms / max B ms`;
+the `Rd prep:` line carries the same text as `idle slack: ...`. The slide tick (`Delta(-1)` + Apply / RoundTrip) stays in
+one tick.
+- [verified offline] On a fake sim loop (light 4 ms idle, 20 heavy iterations with 0, light 6 ms; 2 us per object), the
+  walk does zero visits in every tick after a heavy reading, works in every light tick (own work added back, no
+  alternation), resumes after the heavy run and completes; the gate alone adds own work back only for the worked
+  iteration with idle > 0, waits on an idle-0 iteration, and reports a missing reading as lost.
+- [inferred] `lastIdleUs` is the idle of the iteration the walk ran in when the frame counter advanced by exactly one;
+  depends on where the s3 lane writes the export (SimPumpAdd / SlpThunk), to be confirmed against its code.
+
+Self-check `tools/selftest/rebasewalk` (`late` argument runs only these): 10 new checks PASS. Mutation proofs (each
+reverted): no re-visit (4 FAIL), no record drop (duplicates, 5 FAIL), no idle floor (3 FAIL). The two timing checks of
+§8.8.39 (5 ms shift, 12 ms slice) are machine-load sensitive. Package built with a build-only stub of the five icall
+registrations (tools/icall-guard-check.ts refuses externs no native table registers until the native branch merges).
+
 ### 8.8.41 R-9 strip built ahead, bounded per frame (branch `feature/strip-prebuild-1204`, 2026-12-04; built, offline only, no game run)
 
 Risk 2 of the slide speedups (handoff `docs/handoff/slide-speedups-1204.md` step 8): with StripBackground=1 the entered

@@ -83,6 +83,17 @@ namespace Atlas
         // §8.8.29 case 6 (15+): op 0 reads a parked object's scene models and physics shapes before its move out of the
         // world, 1 after it with the step: found | there << 8 | shapes written << 16 | models pending EA's posted move << 24, < 0 refused
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int ParkFollow(int op, ulong id, int dx, int dz);
+        // §8.8.45 (native rebase 18+, Rebase.kDirtyVersion): RdDirty, the write-watch union of pages written since arm.
+        // op 1 arm (write-watch regions >= 0), 0 disarm; < 0 unavailable
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int DirtyArm(int op);
+        // pages (address >> 12) written since arm, ascending; returns the total count (call again with a bigger array when
+        // it is larger than pages.Length); -1 not armed
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int DirtyRead(int[] pages);
+        // firstPage << 32 | lastPage of the object's storage (ObjSpan) or of the class's static storage (StaticSpan); 0 unknown
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern long ObjSpan(object o);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern long StaticSpan(Type t);
+        // RdIdle: s3's ts3native_simframe field i (0 version, 1 frames, 2 lastIterUs, 3 lastIdleUs, 4 ewmaIterUs); -1 missing
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern long SimFrame(int i);
     }
 
     public class RebaseTask : Task
@@ -293,12 +304,12 @@ namespace Atlas
                         // §8.8.39: census in slices (background prep), catch-up deltas in slices while many roots are new,
                         // then the slide tick re-checks only what changed (no census retry)
                         long p0 = ClockUs();
-                        sDeltaKeep = true;
+                        sDeltaKeep = true; DirtyArm();
                         try { pre = RdWalk(dx, dz, 0, "precheck", true); } finally { sDeltaKeep = false; }
                         sPrepMs = (int)((ClockUs() - p0) / 1000);
-                        Say("Rd prep: census done in " + sPrepMs + " ms, " + SlackLine());
+                        Say("Rd prep: census done in " + sPrepMs + " ms, " + SlackLine(pre));
                         block = pre.Block();
-                        for (int ci = 0; ci < 5 && block == null; ci++) { if (pre.Delta(RdRoots(), RootScope, kSliceMs) <= kTickNewRoots) break; block = pre.Block(); }
+                        for (int ci = 0; ci < 5 && block == null; ci++) { CatchUpGate(pre); if (pre.Delta(RdRoots(), RootScope, kSliceMs) <= kTickNewRoots && (!sDirty || pre.NewHolders <= 0)) break; DirtyLog(pre, "catch-up"); block = pre.Block(); }
                     }
                     for (int tries = 1; tries <= 3 && !delta; tries++)
                     {
@@ -322,6 +333,7 @@ namespace Atlas
                         long k0 = ClockUs();
                         pre.Delta(RdRoots(), RootScope, -1);
                         sTickUs = ClockUs() - k0; sRootUs = pre.RootCheckUs;
+                        DirtyLog(pre, "tick");
                         string late = pre.Block();
                         if (late != null) return Refuse("one-way-unmapped-script: " + late + " (Rd tick)");
                     }
@@ -348,14 +360,15 @@ namespace Atlas
                     if ((int)RebaseNative.Window(24) == 1)
                     {
                         long p0 = ClockUs();
-                        sDeltaKeep = true;
+                        sDeltaKeep = true; DirtyArm();
                         try { pre = RdWalk(dx, dz, 0, "precheck (round trip)", true); } finally { sDeltaKeep = false; }
                         sPrepMs = (int)((ClockUs() - p0) / 1000);
-                        Say("Rd prep: census done in " + sPrepMs + " ms, " + SlackLine());
-                        for (int ci = 0; ci < 5; ci++) if (pre.Delta(RdRoots(), RootScope, kSliceMs) <= kTickNewRoots) break;
+                        Say("Rd prep: census done in " + sPrepMs + " ms, " + SlackLine(pre));
+                        for (int ci = 0; ci < 5; ci++) { CatchUpGate(pre); if (pre.Delta(RdRoots(), RootScope, kSliceMs) <= kTickNewRoots && (!sDirty || pre.NewHolders <= 0)) break; DirtyLog(pre, "catch-up"); }
                         long k0 = ClockUs();
                         pre.Delta(RdRoots(), RootScope, -1);
                         sTickUs = ClockUs() - k0; sRootUs = pre.RootCheckUs;
+                        DirtyLog(pre, "tick");
                     }
                     Dictionary<ulong, Matrix44> before = LotTransforms();
                     r = RebaseNative.Run(dx, dz);
@@ -382,6 +395,7 @@ namespace Atlas
             }
             finally
             {
+                DirtyDisarm();
                 try { RebaseNative.Drain(0); } catch (Exception) { }
                 if (black) try { UIManager.BlackBackground(false); } catch (Exception) { }
                 long t1 = ClockUs();
@@ -971,12 +985,51 @@ namespace Atlas
         // §8.8.39 adaptive slack (Rodney 12-04): with the world on screen the census slice is the slack the rest of the
         // tick left under kTickTargetMs (measured as the time the walk spent yielded), capped at kSlackCapMs; a heavy tick
         // gives 0 (one object, then yield). Logged: slack used, cap hits, heavy ticks, time until the census is done.
-        // shortcut: kTickTargetMs is a fixed 33 ms (two 60 Hz frames) [inferred]; take s3's measured tick cost once wired
-        const int kTickTargetMs = 33, kSlackCapMs = 8;
-        static int sSlackTicks, sSlackCap, sSlackZero; static long sSlackUsedUs;
+        // kTickTargetMs is a fixed 33 ms (two 60 Hz frames) [inferred]; with [Rebase] RdIdle=1 and s3's ts3native_simframe
+        // the slack is measured instead (§8.8.45, RebaseWalk.IdleGate): the frame limiter's idle of the last iteration plus
+        // the walk's own time in it, floor 0.5 ms (a heavy tick does no census or catch-up work), cap kSlackCapMs
+        const int kTickTargetMs = 33, kSlackCapMs = 8, kIdleFloorUs = 500, kDirtyVersion = 18;
+        static int sSlackTicks, sSlackCap, sSlackZero; static long sSlackUsedUs, sIdleLogUs;
+        static RebaseWalk.IdleGate sIdle;
         static void Slack(RebaseWalk w)
         {
-            sSlackTicks = sSlackCap = sSlackZero = 0; sSlackUsedUs = 0;
+            sSlackTicks = sSlackCap = sSlackZero = 0; sSlackUsedUs = 0; sIdle = null;
+            if (IdleOn()) { IdleSlack(w); return; }
+            FixedSlack(w);
+        }
+        static bool IdleOn()
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase) || (int)RebaseNative.Window(27) != 1) return false;
+            if (RebaseNative.Version() >= kDirtyVersion && RebaseNative.SimFrame(0) >= 1) return true;
+            Say("Rd idle: ts3native_simframe missing, fixed " + kTickTargetMs + " ms target" + (RebaseNative.Version() < kDirtyVersion ? " (native rebase " + RebaseNative.Version() + " < " + kDirtyVersion + ")" : ""));
+            return false;
+        }
+        static void IdleSlack(RebaseWalk w)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase)) return;
+            RebaseWalk.IdleGate g = sIdle = new RebaseWalk.IdleGate();
+            g.Read = delegate(int i) { return RebaseNative.SimFrame(i); };
+            g.NowUs = ClockUs; g.Sleep = delegate { Simulator.Sleep(0); };
+            g.CapUs = kSlackCapMs * 1000; g.FloorUs = kIdleFloorUs;
+            sIdleLogUs = ClockUs();
+            w.BudgetMs = kSlackCapMs;   // > 0: the walk reads the clock every 64 objects; BudgetUs is the budget
+            w.Yield = delegate
+            {
+                long b = g.Next();
+                if (b < 0)
+                {
+                    Say("Rd idle: ts3native_simframe stopped answering, fixed " + kTickTargetMs + " ms target from here; " + g.Line(w.Objects));
+                    w.BudgetUs = -1; FixedSlack(w); return;
+                }
+                w.BudgetUs = b;
+                if (ClockUs() - sIdleLogUs >= 5000000) { sIdleLogUs = ClockUs(); Say("Rd idle: " + g.Line(w.Objects)); }
+            };
+            w.Yield();   // the census starts in a tick with slack too
+        }
+        // a catch-up delta starts in a tick with slack (RdIdle): the census ended mid-tick
+        static void CatchUpGate(RebaseWalk w) { if (sIdle != null && !sIdle.Lost && w.Yield != null) w.Yield(); }
+        static void FixedSlack(RebaseWalk w)
+        {
             long run0 = ClockUs();
             w.BudgetMs = kSlackCapMs;
             w.Yield = delegate
@@ -992,9 +1045,58 @@ namespace Atlas
         static string RdTickLine(RebaseWalk pre)
         {
             long shiftUs = sTickUs - sRootUs;
-            return "Rd tick " + (sTickUs / 1000.0).ToString("0.0") + " ms (shift " + (shiftUs / 1000.0).ToString("0.0") + " ms, budget " + kTickBudgetMs + " ms" + (shiftUs > kTickBudgetMs * 1000 ? ", OVER" : "") + "; root check " + (sRootUs / 1000.0).ToString("0.0") + " ms), instances " + pre.Recorded + " recorded holders of " + pre.RootCount + " roots (new " + pre.NewRoots + ", gone " + pre.GoneRoots + ", refreshed " + pre.Refreshed + ", gone holders " + pre.GoneHolders + "), prep " + sPrepMs + " ms";
+            return "Rd tick " + (sTickUs / 1000.0).ToString("0.0") + " ms (shift " + (shiftUs / 1000.0).ToString("0.0") + " ms, budget " + kTickBudgetMs + " ms" + (shiftUs > kTickBudgetMs * 1000 ? ", OVER" : "") + "; root check " + (sRootUs / 1000.0).ToString("0.0") + " ms), instances " + pre.Recorded + " recorded holders of " + pre.RootCount + " roots (new " + pre.NewRoots + ", gone " + pre.GoneRoots + ", refreshed " + pre.Refreshed + ", gone holders " + pre.GoneHolders + "), prep " + sPrepMs + " ms"
+                + (pre.DirtyPages != null ? "; Rd dirty: " + pre.DirtyLine() : "");
         }
-        static string SlackLine() { return "slack " + (sSlackUsedUs / 1000) + " ms in " + sSlackTicks + " ticks (target " + kTickTargetMs + " ms, cap " + kSlackCapMs + " ms, cap hits " + sSlackCap + ", heavy ticks " + sSlackZero + ")"; }
+        static string SlackLine(RebaseWalk w)
+        {
+            if (sIdle != null) { string l = sIdle.Line(w.Objects); Say("Rd idle: " + l); return "idle slack: " + l; }
+            return "slack " + (sSlackUsedUs / 1000) + " ms in " + sSlackTicks + " ticks (target " + kTickTargetMs + " ms, cap " + kSlackCapMs + " ms, cap hits " + sSlackCap + ", heavy ticks " + sSlackZero + ")";
+        }
+
+        // §8.8.45 [Rebase] RdDirty (needs RdDelta=1, native rebase 18+): the native write-watch union is armed at the census
+        // start and disarmed after the slide or on any exit (the slide's finally); not armed = today's Delta, logged
+        static bool sDirty;
+        static void DirtyArm()
+        {
+            sDirty = false;
+            if (!AtlasNative.Has(AtlasNative.kRebase) || (int)RebaseNative.Window(25) != 1) return;
+            string why = null; int r = 0;
+            if ((int)RebaseNative.Window(24) != 1) why = "needs RdDelta=1";
+            else if (RebaseNative.Version() < kDirtyVersion) why = "native rebase " + RebaseNative.Version() + " < " + kDirtyVersion;
+            else if ((r = RebaseNative.DirtyArm(1)) < 0) why = "DirtyArm " + r;
+            if (why != null) { Say("Rd dirty: off (" + why + "): the tick is the root check and refresh only"); return; }
+            sDirty = true;
+            Say("Rd dirty: armed, " + r + " write-watch regions");
+        }
+        static void DirtyDisarm()
+        {
+            if (!sDirty) return;
+            sDirty = false;
+            if (AtlasNative.Has(AtlasNative.kRebase)) try { RebaseNative.DirtyArm(0); } catch (Exception) { }
+        }
+        static void DirtyWalk(RebaseWalk w)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase)) return;
+            w.Span = delegate(object o) { return RebaseNative.ObjSpan(o); };
+            w.StaticSpanOf = delegate(Type t) { return RebaseNative.StaticSpan(t); };
+            w.DirtyPages = DirtyRead;
+        }
+        static int[] sPages = new int[4096];
+        static int[] DirtyRead()
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase)) return null;
+            int n = RebaseNative.DirtyRead(sPages);
+            while (n > sPages.Length) { sPages = new int[n + n / 4 + 1024]; n = RebaseNative.DirtyRead(sPages); }
+            if (n < 0) return null;
+            int[] r = new int[n]; Array.Copy(sPages, r, n);
+            return r;
+        }
+        static void DirtyLog(RebaseWalk pre, string what)
+        {
+            if (pre.DirtyPages == null) return;
+            Say((what == "tick" ? "Rd dirty: " : "Rd dirty " + what + ": ") + pre.DirtyLine());
+        }
         static List<object> RdRoots()
         {
             List<object> all = Roots();
@@ -1011,6 +1113,7 @@ namespace Atlas
             w.Record = record; w.BudgetMs = dry || !sBlackNow ? kSliceMs : kBlackSliceMs; w.MaxTotalMs = dry ? 120000 : 60000;
             w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); }; w.Prune = prune; w.KeepRoots = sDeltaKeep;
             if (sDeltaKeep && !sBlackNow) Slack(w);
+            if (sDeltaKeep && sDirty) DirtyWalk(w);
             if (record) w.Parking = delegate(object r) { return WillPark(r, b, dx, dz); };   // the one-way precheck: entities parked right before the slide
             WorldFrame(w);
             w.Run(roots, RootScope, statics);
