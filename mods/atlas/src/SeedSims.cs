@@ -52,9 +52,11 @@ namespace Atlas
 
     public static class SeedSims
     {
-        public const string kVersion = "0.2.0-seed2";
+        public const string kVersion = "0.2.2-seed4";   // seed4: SeedShell, career level at create and in the durable line (G-247, G-543)
         public const float kFarBand = 200f;  // m: docs/322 middle band; past it from every household Sim and the camera = far
         static int sShadow, sSave, sBake;   // P3, P4, P2 bake switches as read back (-1 = asi without them)
+        static int sShell;                  // SeedShell as read back: 1 = EA's shell lots are slots with a virtual move-in (docs/048, G-247)
+        internal static bool Shell(Lot l) { return sShell == 1 && l != null && l.HasVirtualResidentialSlots; }
         static List<ulong> sSlots = new List<ulong>(), sBorn = new List<ulong>();
         static int cShadow, cFindMiss;
         static int sState;          // 0 not tried, 1 on, -1 off
@@ -65,7 +67,7 @@ namespace Atlas
         static int sLots = -1, sMembers = -1;  // last generation of this world; -1 none
         static ulong sHash;
         static readonly Dictionary<string, ulong> sSeen = new Dictionary<string, ulong>();  // key|world -> seed at its first load this session
-        static int cReseed, cKeyChanged;
+        static int cReseed, cKeyChanged, cLooksSwapped, sOddIds = -1;
         static int cLoads, cGens, cWrites, cWriteFail, cMissing, cStale, cBad, cVersion, cPgNew, cCollide, cEa, cHousehold, cMatch, cMismatch, cErrors, cLotLines;
 
         // hook-in point (Instantiator): event handlers only, no internal call yet (no race with the native registration)
@@ -89,6 +91,7 @@ namespace Atlas
             {
                 sw = SeedNative.Switch("SeedSims"); sVerbose = SeedNative.Switch("Verbose"); native = SeedNative.Switch("Version");
                 sShadow = SeedNative.Switch("SeedShadow"); sSave = SeedNative.Switch("SeedSave"); sBake = SeedNative.Switch("SeedLooksBake");
+                sShell = SeedNative.Switch("SeedShell");
             }
             catch (Exception) { return false; }  // asi without seedsims.cpp, or SeedSims=0: nothing registered
             if (sw != 1) return false;
@@ -106,6 +109,7 @@ namespace Atlas
             sState = 1;
             Say("atlas:seed on " + kVersion + " (SeedSims=1, Verbose=" + sVerbose + "), native " + native + ", pg newest " + SeedCore.kPgNewest
                 + ", self-check PASS, save bracket " + sBracket + ", looksBake=" + sBake + " shadow=" + sShadow + " save=" + sSave);
+            if (sShell == 1) Say("atlas:seed shell lots are slots as EA uses them (SeedShell=1): virtual move-in beside EA's residents, no capacity");
             return true;
         }
 
@@ -150,9 +154,18 @@ namespace Atlas
                 Say("atlas:seed gen world=" + sWorld + " pg=" + st.Pg + " t=" + ticks + " lots=" + c.Lots.Count + " members=" + c.Members
                     + " skip household=" + c.Household + " ea=" + c.Ea + " collide=" + c.Collide + " notResidential=" + c.NotResidential
                     + " hash=" + SeedCore.Hex16(c.Hash) + (c.Refused != null ? " refused=" + c.Refused : ""));
+                int idsAll;
+                sOddIds = OddIds(out idsAll);
+                Say("atlas:seed ids world=" + sWorld + " ids=" + idsAll + " odd=" + sOddIds + " (bit 0 set: generated and promoted, or not from EA's generator)");
                 sSlots = c.Refused == null ? c.Lots : new List<ulong>();
                 sBorn = BornSlots();
                 if (sShadow == 1 || sBake == 1) Say("atlas:seed looks pool pg=" + st.Pg + " " + SeedLooks.Open(st.Pg) + (sBorn.Count > 0 ? ", born-paged virtual slots=" + sBorn.Count : ""));
+                if (SeedRules.LooksCheck(st.Looks, SeedLooks.Hash) == SeedRules.kLooksSwapped)
+                {   // G-542: another pool under the same pg would change the look of a Sim the player has seen
+                    cLooksSwapped++;
+                    Say("atlas:seed looks pool SWAPPED world=" + sWorld + " pg=" + st.Pg + " recorded=" + SeedCore.Hex16(st.Looks) + " package=" + SeedCore.Hex16(SeedLooks.Hash) + ": pool refused, nothing created until the recorded pool is back");
+                    SeedLooks.Refuse("swapped (recorded " + SeedCore.Hex16(st.Looks) + ")");
+                }
                 if (sStatus == "ok" && st.Hash != 0 && c.Refused == null)
                 {
                     if (st.Hash == c.Hash && st.Lots == c.Lots.Count) { cMatch++; Say("atlas:seed regen match world=" + sWorld + " lots=" + c.Lots.Count + " hash=" + SeedCore.Hex16(c.Hash)); }
@@ -172,6 +185,8 @@ namespace Atlas
             r["seed"] = sCur != null ? SeedCore.Hex16(sCur.Seed) : ""; r["reseed"] = cReseed; r["keyChanged"] = cKeyChanged; r["stale"] = cStale;
             r["shadowSwitch"] = sShadow; r["saveSwitch"] = sSave; r["bakeSwitch"] = sBake; r["looks"] = SeedLooks.Status(); r["looksOk"] = SeedLooks.Ready; r["looksMiss"] = SeedLooks.OutfitMisses;
             r["shadow"] = cShadow; r["slots"] = sSlots.Count; r["born"] = sBorn.Count; r["findMiss"] = cFindMiss;
+            r["looksSwapped"] = cLooksSwapped; r["looksRecorded"] = sCur != null ? SeedCore.Hex16(sCur.Looks) : "";
+            r["oddIds"] = sOddIds;
             SeedHouse.Fill(r);
             return r;
         }
@@ -243,7 +258,7 @@ namespace Atlas
             foreach (ulong id in sSlots)
             {
                 Lot l = LotManager.GetLot(id);
-                if (l == null || l.Household != null) continue;
+                if (l == null || !SeedCore.SlotOpen(l.Household != null, Shell(l)) || SeedHouse.HoldsLot(id)) continue;
                 float dx = l.Position.x - home.x, dz = l.Position.z - home.z;
                 lots.Add(id); dist.Add((float)Math.Sqrt(dx * dx + dz * dz));
             }
@@ -307,6 +322,16 @@ namespace Atlas
             return ids;
         }
 
+        // G-252 census: descriptions and mini records that carry bit 0. On a save never run with SeedShadow the count
+        // must be 0 (EA's generator leaves bit 0 clear, s3 docs/361 §6.4 [bit layout read, ids in files unproven]);
+        // later it also counts generated Sims that were promoted. -1 = could not be read.
+        static int OddIds(out int all)
+        {
+            all = 0;
+            try { int n = 0; foreach (ulong id in EaIds().Keys) { all++; if ((id & 1UL) != 0) n++; } return n; }
+            catch (Exception) { return -1; }
+        }
+
         static Census Run(ulong seed, int pg, long t)
         {
             Census c = new Census();
@@ -320,9 +345,9 @@ namespace Atlas
             {
                 if (lot == null || lot.IsWorldLot) continue;
                 bool collide = false;
-                bool residential = lot.IsResidentialLot, household = mine.ContainsKey(lot.LotId) || lot.Household == hh, eaHh = lot.Household != null;
-                if (!household && residential && !eaHh) foreach (ulong id in SeedCore.PlannedIds(seed, lot.LotId, t, pg)) if (ea.ContainsKey(id)) collide = true;
-                switch (SeedCore.SlotAction(residential, household, eaHh, collide))
+                bool residential = lot.IsResidentialLot, household = mine.ContainsKey(lot.LotId) || lot.Household == hh, eaHh = lot.Household != null, shell = Shell(lot);
+                if (!household && residential && SeedCore.SlotOpen(eaHh, shell)) foreach (ulong id in SeedCore.PlannedIds(seed, lot.LotId, t, pg)) if (ea.ContainsKey(id)) collide = true;
+                switch (SeedCore.SlotAction(residential, household, eaHh, collide, shell))
                 {
                     case SeedCore.kGen: c.Lots.Add(lot.LotId); break;
                     case SeedCore.kSkipHousehold: c.Household++; break;
@@ -351,6 +376,7 @@ namespace Atlas
                 SeedCore.World w = new SeedCore.World();
                 w.Name = sWorld; w.Ticks = ticks; w.Sims = DescriptionCount(); w.Seed = sCur.Seed; w.Pg = sCur.Pg;
                 w.Hash = c.Refused == null ? c.Hash : 0; w.Lots = c.Refused == null ? c.Lots.Count : 0;
+                w.Looks = sCur.Looks = SeedRules.LooksToWrite(sCur.Looks, SeedLooks.Hash);  // G-542: recorded once, then kept
                 // a save under a new name may carry a new game id: write under the id EA has now, from this play's file,
                 // so the new save keeps its seed and the original save's file keeps its stamp
                 string now = LoadSaveManager.GetCurrentGameGuid().ToString("x16"), from = sKey;

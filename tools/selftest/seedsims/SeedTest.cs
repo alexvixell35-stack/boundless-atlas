@@ -200,6 +200,24 @@ static class SeedTest
         Check(SeedCore.Resolve(f2, "Bridgeport", 99, 300, 77, out st) == "ok" && st.Seed == 0xFFFFFFFFFFFFFFFFUL, "other world untouched");
         Check(SeedCore.Merge("garbage\n", cur).Count == 1, "unreadable old file contributes nothing");
         Check(SeedCore.Clean("Sun\"set\\Vé") == "Sun_set_V_", "names cleaned to ASCII");
+        // looks pool hash (G-542, file version 2): optional per world, identity like the seed
+        Check(f.StartsWith("{\"atlasSeed\":2,\"min\":1,") && f.IndexOf("\"lk\"", StringComparison.Ordinal) < 0, "version 2 header, min 1; no looks field while nothing is recorded");
+        SeedCore.World lw = W("SunsetValley", 1834200, 212, WS, 1); lw.Looks = 0xABCDEF0123456789UL;
+        string fl = SeedCore.Format("w", "k", SeedCore.Merge(f, lw));
+        Check(SeedCore.Parse(fl, out back) == "ok" && back[1].Looks == 0xABCDEF0123456789UL && back[1].Hash == 0x1234UL && back[1].Lots == 7 && back[0].Looks == 0, "looks hash round trips next to the other fields; the other world has none");
+        Check(SeedCore.Format("w", "k", back) == fl, "format(parse(x)) == x with a looks hash");
+        Check(SeedCore.Resolve(fl, "SunsetValley", 1834200, 212, 77, out st) == "ok" && st.Looks == 0xABCDEF0123456789UL, "stamp equal: looks hash kept");
+        Check(SeedCore.Resolve(fl, "SunsetValley", 5, 5, 77, out st) == "stale" && st.Looks == 0xABCDEF0123456789UL && st.Hash == 0, "stale: looks hash kept with the seed");
+        Check(SeedCore.Resolve(fl, "Riverview", 5, 5, 77, out st) == "missing" && st.Looks == 0, "new world: nothing recorded");
+        Check(SeedCore.Merge(fl, W("Bridgeport", 1, 1, 5, 1)).Find(delegate(SeedCore.World q) { return q.Name == "SunsetValley"; }).Looks == 0xABCDEF0123456789UL, "a save in another world keeps this world's looks hash");
+        string v1 = Rewrite("{\"atlasSeed\":1,\"min\":1,\"writer\":\"9\",\"key\":\"k\",\"worlds\":1}\n"
+            + "{\"t\":\"W\",\"w\":\"SunsetValley\",\"ticks\":\"10\",\"sims\":4,\"seed\":\"" + SeedCore.Hex16(WS) + "\",\"mv\":{\"pg\":1},\"h\":\"0000000000001234\",\"lots\":7,\"n\":0}\n");
+        Check(SeedCore.Resolve(v1, "SunsetValley", 10, 4, 77, out st) == "ok" && st.Seed == WS && st.Looks == 0 && st.Hash == 0x1234UL, "a version-1 file reads as before, looks not recorded");
+        Check(SeedRules.LooksCheck(0, 0x77) == SeedRules.kLooksFirst && SeedRules.LooksCheck(0x77, 0) == SeedRules.kLooksFirst && SeedRules.LooksCheck(0, 0) == SeedRules.kLooksFirst, "nothing recorded or no pool open: nothing to compare");
+        Check(SeedRules.LooksCheck(0x77, 0x77) == SeedRules.kLooksSame, "the recorded pool: accepted");
+        Check(SeedRules.LooksCheck(0x77, 0x78) == SeedRules.kLooksSwapped, "another pool under the same pg: swapped (refused)");
+        Check(SeedRules.LooksToWrite(0, 0x78) == 0x78 && SeedRules.LooksToWrite(0, 0) == 0, "first save with a pool records it");
+        Check(SeedRules.LooksToWrite(0x77, 0x78) == 0x77 && SeedRules.LooksToWrite(0x77, 0) == 0x77, "a recorded hash is never replaced, by a swapped pool or by none");
     }
 
     static string Rewrite(string body)
@@ -216,7 +234,7 @@ static class SeedTest
             + "{\"t\":\"Q\",\"later\":1}\n");
         Check(SeedCore.Parse(newer, out x) == "ok", "newer container with min 1: readable, unknown fields and lines skipped");
         Check(SeedCore.Resolve(newer, "SunsetValley", 10, 4, 77, out st) == "ok" && st.Seed == WS, "newer container: seed kept");
-        string tooNew = Rewrite("{\"atlasSeed\":2,\"min\":2,\"writer\":\"9\",\"key\":\"k\",\"worlds\":0}\n");
+        string tooNew = Rewrite("{\"atlasSeed\":3,\"min\":3,\"writer\":\"9\",\"key\":\"k\",\"worlds\":0}\n");
         Check(SeedCore.Parse(tooNew, out x) == "version", "min above the reader: version");
         Check(SeedCore.Resolve(tooNew, "SunsetValley", 10, 4, 77, out st) == "version" && st.Seed == 77, "version: new seed");
         // a world created by a newer generator: stand down, nothing generated, file left alone
@@ -234,12 +252,19 @@ static class SeedTest
     static void Repair()
     {
         // household first: the household's lot is never a slot, whatever else holds; unknown scope is passed as household
-        Check(SeedCore.SlotAction(true, true, false, false) == SeedCore.kSkipHousehold, "household lot skipped");
-        Check(SeedCore.SlotAction(false, true, true, true) == SeedCore.kSkipHousehold, "household wins over every other reason");
-        Check(SeedCore.SlotAction(false, false, false, false) == SeedCore.kSkipNotResidential, "community lot skipped");
-        Check(SeedCore.SlotAction(true, false, true, false) == SeedCore.kSkipEa, "EA household on the lot (promoted or moved in without the mod): left to EA");
-        Check(SeedCore.SlotAction(true, false, false, true) == SeedCore.kSkipCollide, "EA Sim with one of our ids: unknown origin, never regenerated or removed");
-        Check(SeedCore.SlotAction(true, false, false, false) == SeedCore.kGen, "empty residential lot: generated");
+        Check(SeedCore.SlotAction(true, true, false, false, false) == SeedCore.kSkipHousehold, "household lot skipped");
+        Check(SeedCore.SlotAction(false, true, true, true, true) == SeedCore.kSkipHousehold, "household wins over every other reason");
+        Check(SeedCore.SlotAction(false, false, false, false, false) == SeedCore.kSkipNotResidential, "community lot skipped");
+        Check(SeedCore.SlotAction(true, false, true, false, false) == SeedCore.kSkipEa, "EA household on the lot (promoted or moved in without the mod): left to EA");
+        Check(SeedCore.SlotAction(true, false, false, true, false) == SeedCore.kSkipCollide, "EA Sim with one of our ids: unknown origin, never regenerated or removed");
+        Check(SeedCore.SlotAction(true, false, false, false, false) == SeedCore.kGen, "empty residential lot: generated");
+        // SeedShell=1 (G-247): EA places households in a shell lot whatever lives there, so it stays a slot
+        Check(SeedCore.SlotAction(true, false, true, false, true) == SeedCore.kGen, "shell with an EA household: still a slot, as EA uses it");
+        Check(SeedCore.SlotAction(true, false, false, false, true) == SeedCore.kGen, "shell without an EA household: a slot");
+        Check(SeedCore.SlotAction(true, true, true, false, true) == SeedCore.kSkipHousehold, "the household's own shell is never a slot");
+        Check(SeedCore.SlotAction(true, false, true, true, true) == SeedCore.kSkipCollide, "shell with one of our ids on an EA Sim: left alone");
+        Check(SeedCore.SlotAction(false, false, true, false, true) == SeedCore.kSkipNotResidential, "a shell flag on a lot that is not residential makes no slot");
+        Check(SeedCore.SlotOpen(false, false) && SeedCore.SlotOpen(false, true) && SeedCore.SlotOpen(true, true) && !SeedCore.SlotOpen(true, false), "open: no EA household, or a shell");
         // there is no remove action: every outcome either generates on an empty lot or leaves the lot to EA
         Check(SeedCore.kSlotName.Length == 5, "five outcomes, none removes");
         // planned ids cover every living member, so the collision test sees all of them
@@ -334,14 +359,20 @@ static class SeedTest
         f = Clean(h); f.Funds = h.Funds / 2; Check(SeedRules.Verdict(f, h) == null, "funds at the band edge: evict");
         f = Clean(h); f.Observed = null; Check(SeedRules.Verdict(f, h) == "unread", "unread members: promote");
         f = Clean(h); f.Observed.RemoveAt(0); Check(SeedRules.Verdict(f, h) == "members", "a member gone: promote");
-        f = Clean(h); f.Observed.Add("1 X Y Adult M  None"); f.Observed.Sort(StringComparer.Ordinal); Check(SeedRules.Verdict(f, h) == "members", "a member joined: promote");
+        f = Clean(h); f.Observed.Add("1 X Y Adult M  None:0"); f.Observed.Sort(StringComparer.Ordinal); Check(SeedRules.Verdict(f, h) == "members", "a member joined: promote");
         f = Clean(h); f.Observed[0] = f.Observed[0] + "x"; Check(SeedRules.Verdict(f, h) == "durable", "a durable field changed: promote");
         // MemberLine: trait order does not matter, names are case-exact
-        string a = SeedRules.MemberLine(3, "A", "B", "Adult", true, new List<string> { "Neat", "Brave" }, "None");
-        string b = SeedRules.MemberLine(3, "A", "B", "Adult", true, new List<string> { "Brave", "Neat" }, "None");
+        string a = SeedRules.MemberLine(3, "A", "B", "Adult", true, new List<string> { "Neat", "Brave" }, "None", 0);
+        string b = SeedRules.MemberLine(3, "A", "B", "Adult", true, new List<string> { "Brave", "Neat" }, "None", 0);
         Check(a == b, "trait order free");
-        Check(a != SeedRules.MemberLine(3, "a", "B", "Adult", true, new List<string> { "Brave", "Neat" }, "None"), "names exact");
-        Check(a != SeedRules.MemberLine(3, "A", "B", "Adult", false, new List<string> { "Brave", "Neat" }, "None"), "gender in the line");
+        Check(a != SeedRules.MemberLine(3, "a", "B", "Adult", true, new List<string> { "Brave", "Neat" }, "None", 0), "names exact");
+        Check(a != SeedRules.MemberLine(3, "A", "B", "Adult", false, new List<string> { "Brave", "Neat" }, "None", 0), "gender in the line");
+        // G-543: the career level is in the line; the branch at a career fork is the id's bits, never a draw
+        string c4 = SeedRules.MemberLine(3, "A", "B", "Adult", true, new List<string>(), "Business", 4);
+        Check(c4.EndsWith(" Business:4") && c4 != SeedRules.MemberLine(3, "A", "B", "Adult", true, new List<string>(), "Business", 5), "career level in the line: a promotion by EA is a durable change");
+        Check(SeedRules.Branch(7, 1) == 0 && SeedRules.Branch(7, 0) == 0, "one next level or none: no branch");
+        Check(SeedRules.Branch(5, 2) == 0 && SeedRules.Branch(7, 2) == 1 && SeedRules.Branch(9, 2) == 0, "branch from the bits above bit 0 (5 -> 0, 7 -> 1)");
+        Check(SeedRules.Branch(ulong.MaxValue, 3) >= 0 && SeedRules.Branch(ulong.MaxValue, 3) < 3 && SeedRules.Branch(7, 2) == SeedRules.Branch(7, 2), "branch in range and the same every time");
         // verdict names are the counter names, all distinct
         Dictionary<string, bool> v = new Dictionary<string, bool>();
         foreach (string s in SeedRules.kVerdicts) v[s] = true;
@@ -381,10 +412,24 @@ static class SeedTest
         Check(SeedRules.Gate(false, 0, 2, out why) == SeedRules.kRefuseCode && why == "sim-outside-world 2", "household Sim outside the world (N1): refused");
         Check(SeedRules.Gate(true, 1, 2, out why) == SeedRules.kAllow && why != null, "travel save cannot be refused: allowed, reason kept for the count");
         Check(SeedRules.kRefuseCode == 4281420, "refuse code is SaveBracket.kRefuseCode");
+        // N1 box (G-547): the terrain extents read at the save, never a fixed size
+        Check(!SeedRules.OutsideWorld(100, 100, true, 0, 0, 2048, 2048), "inside the loaded world");
+        Check(SeedRules.OutsideWorld(3000, 100, true, 0, 0, 2048, 2048), "past the east edge of a 2048 m window: outside (the fixed 8193 m box let it pass)");
+        Check(SeedRules.OutsideWorld(100, 2049.5f, true, 0, 0, 2048, 2048) && SeedRules.OutsideWorld(-1.5f, 100, true, 0, 0, 2048, 2048) && SeedRules.OutsideWorld(100, -1.5f, true, 0, 0, 2048, 2048), "every side has an edge");
+        Check(!SeedRules.OutsideWorld(2048.5f, -0.5f, true, 0, 0, 2048, 2048) && !SeedRules.OutsideWorld(2049f, 2049f, true, 0, 0, 2048, 2048), "within the 1 m slack: inside");
+        Check(!SeedRules.OutsideWorld(12000, 9000, true, 0, 0, 16384, 16384), "a world past 8192 m: its own bounds count");
+        Check(SeedRules.OutsideWorld(500, 500, true, 1024, 1024, 3072, 3072) && !SeedRules.OutsideWorld(2000, 2000, true, 1024, 1024, 3072, 3072), "extents that do not start at 0");
+        Check(SeedRules.OutsideWorld(float.NaN, 5, true, 0, 0, 2048, 2048) && SeedRules.OutsideWorld(5, float.NaN, false, 0, 0, 0, 0), "NaN position: outside, with or without bounds");
+        Check(!SeedRules.OutsideWorld(99999, 99999, false, 0, 0, 2048, 2048), "bounds unread: nothing but NaN is judged (no refusal the player cannot fix)");
+        Check(!SeedRules.OutsideWorld(99999, 5, true, 0, 0, 0, 2048) && !SeedRules.OutsideWorld(5, 99999, true, 0, 0, 2048, float.NaN), "an empty or NaN box counts as unread");
         Check(SeedRules.RelationAction(true, true, true) == SeedRules.kRelKeep, "other side in the save: keep");
         Check(SeedRules.RelationAction(false, true, true) == SeedRules.kRelPromote, "generated, slot free: promote");
         Check(SeedRules.RelationAction(false, true, false) == SeedRules.kRelStrip, "generated, no slot: strip (last resort)");
         Check(SeedRules.RelationAction(false, false, true) == SeedRules.kRelStrip, "not generated and not in the save: strip");
+        // N2 strip scope (G-252): bit 0 alone never makes a relationship ours to remove
+        Check(SeedRules.StripScope(0x1001UL, true), "an id this session created from G: in scope");
+        Check(!SeedRules.StripScope(0x1001UL, false), "an odd id we did not create (an EA or mod Sim, a dead relative): never stripped");
+        Check(!SeedRules.StripScope(0x1000UL, true) && !SeedRules.StripScope(0x1000UL, false), "an even id is EA's whatever the list says");
     }
 
     // ---- P4: virtual record ----

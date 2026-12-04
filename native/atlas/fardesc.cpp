@@ -37,9 +37,12 @@
 // host again (unless Apex latched it lost). Quit() (world quit) drops the host's copy. Switch("Host"): 0 file store,
 // 1 host, 2 fell back this session.
 //
-// Byte arrays: TS3's Mono 2.x MonoArray on x86 is {vtable, sync, bounds, max_length (uint32) at +12, data at +16}
-// [inferred from Mono 2.x object-internals.h, not read in TS3W.exe]; every call checks max_length against the length
-// passed and the memory as readable or writable before it copies.
+// Byte arrays: EA's Mono 1.2.3.1 MonoArray on x86 is {vtable, bounds at +4, max_length (uint32) at +8, pad, data at +16}:
+// the object header is 4 bytes (no sync word), as FdStr's string layout already assumed [verified: rebase-rddirty.inl
+// "Mono spans" (0xE6F5A0 / 0xE6F5D0), docs/022 §8.8.46, sims3-modernization monohost-jit.cpp and autshadow-run.cpp].
+// Until 2026-12-04 max_length was read at +12 (the Mono 2.x layout, inferred): that word is padding, so the bound was
+// never the array's (G-720). Every call checks max_length against the length passed and the memory as readable or
+// writable before it copies.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
@@ -50,7 +53,7 @@
 #include "atlas_oop.h"
 #include "../atlas-oop/apex/oop_plugin.h"
 
-#define FD_VERSION 2  // 2: the store in the Atlas host (protocol 5), file store as the fallback
+#define FD_VERSION 3  // 2: the store in the Atlas host (protocol 5), file store as the fallback; 3: byte[] bound at +8 (G-720)
 extern const int g_verFd = FD_VERSION;  // atlas.cpp start line
 
 static const DWORD kFdHostStamp = 0x52DEC247, kFdHostSize = 0x00E5A000;  // TS3W.exe Steam 1.67
@@ -100,7 +103,7 @@ static int FdStr(const void* ms, char* out, int cap) {
 // byte[] data pointer when max_length >= need and the bytes are accessible, else NULL
 static unsigned char* FdArr(void* arr, int need, bool write) {
   if (need < 0 || !FdMem(arr, 16, false)) return NULL;
-  unsigned int max = *(const unsigned int*)((const BYTE*)arr + 12);
+  unsigned int max = *(const unsigned int*)((const BYTE*)arr + 8);
   if (max < (unsigned int)need) return NULL;
   unsigned char* d = (unsigned char*)arr + 16;
   return need == 0 || FdMem(d, (SIZE_T)need, write) ? d : NULL;

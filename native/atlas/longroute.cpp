@@ -36,9 +36,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <float.h>
 #include "atlas_oop.h"
 
-extern const int g_verLr = 1;  // feature integer on atlas.cpp's start line
+extern const int g_verLr = 3;  // feature integer on atlas.cpp's start line; 2: NpcSet bound at +8 (G-720), corridor calls (LR-6a); 3: Drive (LR-6b)
 
 void AtlasLogV(const char* fmt, va_list a);
 bool AtlasOopArmed();
@@ -365,22 +366,104 @@ static bool Npc(uint64_t id) {
   return hit;
 }
 
-// Internal calls of the script half (group 13, only with Guard=1): GuardOn() -> 1; NpcSet(ulong[] ids, int n) -> n, -1
-// refused. Mono 2.x array on x86: max_length (uint32) at +12, data at +16 [inferred, as fardesc.cpp]; length and memory
+// Internal calls of the script half (group 13, with Guard=1 or Legs=1): GuardOn() -> 1; NpcSet(ulong[] ids, int n) -> n, -1
+// refused. EA Mono 1.2.3.1 array on x86: bounds at +4, max_length (uint32) at +8, data at +16 [verified, as fardesc.cpp;
+// read at +12 until 2026-12-04, G-720: the pad word, so a set of one or more ids was always refused]; length and memory
 // are checked before the copy.
-static bool LrReadable(const void* p, SIZE_T n) {
+static bool LrReadable(const void* p, SIZE_T n, bool write = false) {
   MEMORY_BASIC_INFORMATION m;
   for (DWORD_PTR at = (DWORD_PTR)p, end = at + n; at < end; at = (DWORD_PTR)m.BaseAddress + m.RegionSize)
-    if (!VirtualQuery((const void*)at, &m, sizeof m) || m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+    if (!VirtualQuery((const void*)at, &m, sizeof m) || m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD))
+        || (write && !(m.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY)))) return false;
   return p != NULL && (DWORD_PTR)p + n >= (DWORD_PTR)p;
 }
 static int __cdecl IcLrGuardOn() { return g_guard; }
 static int __cdecl IcLrNpcSet(const BYTE* arr, int n) {
-  if (n < 0 || n > 65536 || !LrReadable(arr, 16) || *(const uint32_t*)(arr + 12) < (uint32_t)n || (n && !LrReadable(arr + 16, (SIZE_T)n * 8))) return -1;
+  if (n < 0 || n > 65536 || !LrReadable(arr, 16) || *(const uint32_t*)(arr + 8) < (uint32_t)n || (n && !LrReadable(arr + 16, (SIZE_T)n * 8))) return -1;
   AtlasLrNpcSet((const uint64_t*)(arr + 16), n);
   return n;
 }
 static int __cdecl IcLrHhJoin(uint64_t id) { AtlasLrHhJoin(id); return 1; }
+
+// ---- LR-6a: the host's corridor for the script half (docs/046 §4.10) ----
+// [LongRoute] Legs=1 (needs [PagedLots] Oop=1). The script half asks the host's tile graph (op 31) for the entrances
+// between a point and a goal past the live window; LongRouteCore.cs picks the next in-window leg from them. Read-only:
+// nothing here plans, moves or refuses anything, and a failed call is a negative code that the caller takes as "no
+// corridor". The far graph is the offline store of tools/lr-cut.ts (LRS1), <page root>lr\store\<name>.lrts, which the
+// host reads on its own thread when asked (op 29).
+static int g_legs;
+static int g_drive;  // [LongRoute] Drive=1 (needs Legs=1): the script half may queue EA's go-here per leg for a trip it is asked for (docs/046 §4.11)
+static volatile LONG c_routes, c_routeBad, c_storeLoads;
+static const uint32_t kLrMaxHops = 64;  // LongRouteCore.kMaxHops
+// >= 0: AoLrFound | hops << 8 (x, z pairs in world metres in hopsXz, the cost in *cost); -1 arguments, -2 off or the
+// host is not armed, -3 the call failed or its answer does not add up
+int AtlasLrRoute(uint32_t mode, float sx, float sz, float gx, float gz, float* cost, float* hopsXz, uint32_t cap) {
+  if (!g_legs || !AtlasOopArmed()) return -2;
+  if (!_finite(sx) || !_finite(sz) || !_finite(gx) || !_finite(gz) || cap > kLrMaxHops || mode >= kLrModes) return -1;
+  BYTE io[sizeof(AoLrRouteOut) + kLrMaxHops * sizeof(AoLrHop)];
+  const AoLrRouteIn q{mode, cap, sx, sz, gx, gz};
+  AoLrRouteOut r{};
+  uint32_t got = 0;
+  if (!AtlasOopTerCall(kAoLrRoute, 0, &q, sizeof q, io, (uint32_t)(sizeof r + cap * sizeof(AoLrHop)), &got, "lrroute") || got < sizeof r) {
+    InterlockedIncrement(&c_routeBad);
+    return -3;
+  }
+  memcpy(&r, io, sizeof r);
+  if (r.count > cap || got != sizeof r + r.count * sizeof(AoLrHop) || r.found > kLrBadMode || !_finite(r.cost)) { InterlockedIncrement(&c_routeBad); return -3; }
+  for (uint32_t i = 0; i < r.count; i++) {
+    AoLrHop h;
+    memcpy(&h, io + sizeof r + i * sizeof h, sizeof h);
+    if (!_finite(h.x) || !_finite(h.z)) { InterlockedIncrement(&c_routeBad); return -3; }
+    hopsXz[2 * i] = h.x, hopsXz[2 * i + 1] = h.z;
+  }
+  if (cost) *cost = r.cost;
+  InterlockedIncrement(&c_routes);
+  return (int)(r.found | (r.count << 8));
+}
+static int __cdecl IcLrLegsOn() { return g_legs; }
+static int __cdecl IcLrDriveOn() { return g_drive; }
+// Route(int mode, float[] q, float[] out, int cap): q = start x, z, goal x, z in world metres; out = the cost, then x, z
+// per hop (1 + 2 * cap floats). EA Mono 1.2.3.1 array: max_length +8, data +16 (G-720).
+static int __cdecl IcLrRoute(int mode, const BYTE* q, BYTE* out, int cap) {
+  if (cap < 0 || cap > (int)kLrMaxHops || !LrReadable(q, 16 + 4 * 4) || *(const uint32_t*)(q + 8) < 4 || !LrReadable(out, 16)
+      || *(const uint32_t*)(out + 8) < (uint32_t)(1 + 2 * cap) || !LrReadable(out + 16, (SIZE_T)(1 + 2 * cap) * 4, true)) return -1;
+  float in[4];
+  memcpy(in, q + 16, sizeof in);
+  return AtlasLrRoute((uint32_t)mode, in[0], in[1], in[2], in[3], (float*)(out + 16), (float*)(out + 20), (uint32_t)cap);
+}
+// Store(): AoLrState | tiles << 8 of the host's tile store; -2 off or the host is not armed, -3 the call failed
+static int __cdecl IcLrStore() {
+  if (!g_legs || !AtlasOopArmed()) return -2;
+  AoLrStatus s{};
+  uint32_t got = 0;
+  if (!AtlasOopTerCall(kAoLrStatus, 0, NULL, 0, &s, sizeof s, &got, "lrstatus") || got != sizeof s || s.state > kLrBad) return -3;
+  return (int)(s.state | ((s.tiles > 0x7FFFFFu ? 0x7FFFFFu : s.tiles) << 8));
+}
+// StoreLoad(string name): 1 = the host was asked to read <page root>lr\store\<name>.lrts (poll Store()); 0 no such file;
+// -1 name (1 to 64 of A-Z a-z 0-9 _ -); -2 off or the host is not armed; -3 no page root or the call failed.
+// EA MonoString: length +4, UTF-16 at +8 (as seedsims.cpp).
+static int __cdecl IcLrStoreLoad(const BYTE* ms) {
+  if (!g_legs || !AtlasOopArmed()) return -2;
+  if (!LrReadable(ms, 8)) return -1;
+  const int n = *(const int*)(ms + 4);
+  if (n < 1 || n > 64 || !LrReadable(ms + 8, (SIZE_T)n * 2)) return -1;
+  const wchar_t* w = (const wchar_t*)(ms + 8);
+  char name[65];
+  for (int i = 0; i < n; i++) {
+    if (!((w[i] >= L'0' && w[i] <= L'9') || (w[i] >= L'A' && w[i] <= L'Z') || (w[i] >= L'a' && w[i] <= L'z') || w[i] == L'_' || w[i] == L'-')) return -1;
+    name[i] = (char)w[i];
+  }
+  name[n] = 0;
+  const wchar_t* root = AtlasPageRoot();
+  wchar_t path[kAoPath];  // the request is the whole fixed-size field
+  memset(path, 0, sizeof path);
+  if (!root || _snwprintf(path, kAoPath - 1, L"%slr\\store\\%S.lrts", root, name) < 0) return -3;
+  if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return 0;
+  if (!AtlasOopTerCall(kAoLrLoad, 0, path, sizeof path, NULL, 0, NULL, "lrload")) return -3;
+  InterlockedIncrement(&c_storeLoads);
+  Log("Legs: host asked to read the store %s.lrts", name);
+  return 1;
+}
 
 typedef bool(__fastcall* PlanLockedFn)(void* world, void* edx, DWORD list, DWORD starts, DWORD goals, DWORD a4, DWORD a5, DWORD a6, DWORD a7, DWORD a8, DWORD a9, DWORD a10);
 static PlanLockedFn g_planLocked = (PlanLockedFn)(DWORD_PTR)0x0082C6E0;
@@ -426,8 +509,10 @@ static bool Write(DWORD at, const BYTE* b, int n) {
 #include "atlas_icall.h"
 static DWORD WINAPI LrIcBoot(LPVOID) {
   static const AtlasIcall kIcs[] = { { "Atlas.LongRouteNative::GuardOn", (const void*)IcLrGuardOn }, { "Atlas.LongRouteNative::NpcSet", (const void*)IcLrNpcSet },
-                                     { "Atlas.LongRouteNative::HhJoin", (const void*)IcLrHhJoin } };
-  if (!AtlasIcallsAdd(kIcGroupLongRoute, "longroute", kIcs, 3)) Log("script calls not registered: every follower passes (no NPC set)");
+                                     { "Atlas.LongRouteNative::HhJoin", (const void*)IcLrHhJoin }, { "Atlas.LongRouteNative::LegsOn", (const void*)IcLrLegsOn },
+                                     { "Atlas.LongRouteNative::Route", (const void*)IcLrRoute }, { "Atlas.LongRouteNative::Store", (const void*)IcLrStore },
+                                     { "Atlas.LongRouteNative::StoreLoad", (const void*)IcLrStoreLoad }, { "Atlas.LongRouteNative::DriveOn", (const void*)IcLrDriveOn } };
+  if (!AtlasIcallsAdd(kIcGroupLongRoute, "longroute", kIcs, 8)) Log("script calls not registered: every follower passes (no NPC set)");
   return 0;
 }
 
@@ -445,8 +530,14 @@ bool AtlasLongRouteInstall(const char* ini) {
       else Log("Guard SKIP: write at 0x%08lX failed", kGuardSite);
     }
   }
-  if (!g_pack && !g_guard) { Log("off ([LongRoute] Pack=0 Guard=0)"); return false; }
-  if (g_guard) { HANDLE t = AtlasIcBoot(LrIcBoot); if (t) CloseHandle(t); }  // the script half's NPC set (G-654)
+  g_legs = GetPrivateProfileIntA("LongRoute", "Legs", 0, ini) == 1;
+  if (g_legs && GetPrivateProfileIntA("PagedLots", "Oop", 0, ini) != 1) { Log("Legs off: needs the region store ([PagedLots] Oop=1, docs/025)"); g_legs = 0; }
+  if (!g_pack && !g_guard && !g_legs) { Log("off ([LongRoute] Pack=0 Guard=0)"); return false; }
+  if (g_guard || g_legs) { HANDLE t = AtlasIcBoot(LrIcBoot); if (t) CloseHandle(t); }  // the script half's NPC set (G-654) and corridor calls (LR-6a)
+  if (g_legs) Log("Legs on: corridor calls for the script half (ops %u-%u, up to %u hops), read-only", kAoLrLoad, kAoLrRoute, kLrMaxHops);
+  g_drive = g_legs && GetPrivateProfileIntA("LongRoute", "Drive", 0, ini) == 1;
+  if (!g_legs && GetPrivateProfileIntA("LongRoute", "Drive", 0, ini) == 1) Log("Drive off: needs Legs=1");
+  if (g_drive) Log("Drive on: explicit trips of household-scope Sims, one EA go-here per leg");
   Log("on: Pack %d (protocol %u ops %u-%u), Guard %d (call 0x%08lX -> Route_PlanLocked 0x82C6E0 in Route_PlanCommon 0x7606E0)", g_pack, kAtlasOopProto,
       kAoLrPut, kAoLrDrop, g_guard, kGuardSite);
   return true;
@@ -456,6 +547,7 @@ bool AtlasLongRouteInstall(const char* ini) {
 // World quit: every slot live again (the next world's window starts whole), one count line; the host drops its tiles
 // through oop.cpp's Forget all. Buffers stay for the process (one each).
 void AtlasLongRouteWorldQuit() {
+  if (g_legs) Log("world quit: lrRoutes %ld (refused %ld), lrStoreLoads %ld", c_routes, c_routeBad, c_storeLoads);
   if (!g_pack && !g_guard) return;
   for (int i = 0; i < 8; i++) InterlockedExchange(&g_notLive[i], 0);
   InterlockedExchange(&g_anyNotLive, 0);

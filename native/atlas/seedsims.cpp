@@ -31,7 +31,7 @@ static const DWORD kSdHostStamp = 0x52DEC247, kSdHostSize = 0x00E5A000;  // TS3W
 static const int kSdMaxFile = 65536;                                      // SeedCore.kMaxFileBytes
 
 static wchar_t g_sdDir[MAX_PATH], g_sdRoot[MAX_PATH];
-static int g_sdOn, g_sdVerbose, g_sdLen, g_sdBake, g_sdShadow, g_sdSave;
+static int g_sdOn, g_sdVerbose, g_sdLen, g_sdBake, g_sdShadow, g_sdSave, g_sdShell;
 static char g_sdBuf[kSdMaxFile];
 
 // one writer for atlas.log (atlas.cpp AtlasLogV): an own "a" stream seeks to the end, then writes, and overwrote other
@@ -92,6 +92,7 @@ static int __cdecl IcSdSwitch(const void* name) {
   if (!strcmp(s, "SeedLooksBake")) return g_sdBake;
   if (!strcmp(s, "SeedShadow")) return g_sdShadow;
   if (!strcmp(s, "SeedSave")) return g_sdSave;
+  if (!strcmp(s, "SeedShell")) return g_sdShell;  // docs/048: EA's shell lots as slots, virtual move-in (default 0)
   if (!strcmp(s, "Version")) return SD_VERSION;
   return -1;
 }
@@ -161,6 +162,7 @@ static DWORD WINAPI SdBoot(LPVOID) {
   g_sdBake = (int)GetPrivateProfileIntW(L"Regions", L"SeedLooksBake", 0, ini);
   g_sdShadow = (int)GetPrivateProfileIntW(L"Regions", L"SeedShadow", 0, ini);
   g_sdSave = (int)GetPrivateProfileIntW(L"Regions", L"SeedSave", 0, ini);
+  g_sdShell = (int)GetPrivateProfileIntW(L"Regions", L"SeedShell", 0, ini);
   if (g_sdOn != 1) { SdLog("atlas:seed off (SeedSims=%d)", g_sdOn); return 0; }
   const BYTE* img = (const BYTE*)GetModuleHandleA(NULL);
   const BYTE* nt = img + *(const LONG*)(img + 0x3C);

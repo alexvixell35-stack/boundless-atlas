@@ -48,10 +48,14 @@ namespace Atlas
         static readonly List<Household> sPending = new List<Household>();                 // evicted, dispose not yet run
         static readonly List<WeakReference> sGone = new List<WeakReference>();            // evicted descriptions and households
         static readonly Dictionary<string, int> sPromoted = new Dictionary<string, int>();
-        static int cCreated, cCreateFail, cIdClash, cEvicted, cTraitMiss, cCareerMiss, cPasses, cSaveOutside, cRelStripped, cGateRefused, cSavePromoted, cEvictLeft = -1;
+        static readonly Dictionary<ulong, bool> sMade = new Dictionary<ulong, bool>();     // every id a create of this session set (G-252: the N2 strip scope)
+        static int cCreated, cCreateFail, cIdClash, cEvicted, cTraitMiss, cCareerMiss, cLevelMiss, cPasses, cSaveOutside, cRelStripped, cGateRefused, cSavePromoted, cEvictLeft = -1;
+        static bool sToldNoBounds;  // one line per session when the terrain extents could not be read at a save
 
         public static int LiveCount { get { return sLive.Count; } }
         public static bool IsTransient(Household h) { return h != null && sLive.ContainsKey(h.HouseholdId); }
+        // a transient household of ours lives on that lot (a virtual move-in leaves Lot.Household as it was)
+        internal static bool HoldsLot(ulong lot) { foreach (Live l in sLive.Values) if (l.Lot == lot) return true; return false; }
 
         // ---- create ----
 
@@ -60,7 +64,8 @@ namespace Atlas
         {
             h = null;
             if (!SeedLooks.Ready) return "no looks pool (" + SeedLooks.Status() + ")";
-            if (lot == null || lot.Household != null) return "lot taken";
+            bool shell = SeedSims.Shell(lot);   // SeedShell=1: EA's shell lot, a virtual move-in beside whoever lives there
+            if (lot == null || !SeedCore.SlotOpen(lot.Household != null, shell) || HoldsLot(lot.LotId)) return "lot taken";
             if (spec.Members.Count == 0) return "no members";
             List<SimOutfit> every = new List<SimOutfit>();
             foreach (SeedCore.Member m in spec.Members)
@@ -85,6 +90,7 @@ namespace Atlas
                     // C4: our own test before the setter (MakeUniqueId would replace a duplicate silently)
                     if (!d.IsSimDescriptionIdUnique(m.Id)) { cIdClash++; throw new InvalidOperationException("id clash " + SeedCore.Hex16(m.Id)); }
                     d.SimDescriptionId = m.Id;
+                    sMade[m.Id] = true;
                     if (d.MakeUniqueId() != m.Id) { cIdClash++; throw new InvalidOperationException("id replaced " + SeedCore.Hex16(m.Id)); }
                     d.FirstName = SeedRules.FirstName(m);
                     d.LastName = SeedCore.kLast[spec.Last];
@@ -108,9 +114,12 @@ namespace Atlas
                     bool ok = false;
                     try { ok = TryEnum(SeedCore.kCareers[m.Career], out on) && made[i].CareerManager != null && made[i].CareerManager.AcquireOccupation(new AcquireOccupationParameters(on, false, false)); }
                     catch (Exception) { ok = false; }
-                    if (!ok) cCareerMiss++;
+                    if (!ok) { cCareerMiss++; continue; }
+                    if (m.Level > 1 && !Level(made[i], m.Level, m.Id)) cLevelMiss++;
+                    try { m.Level = made[i].Occupation.CareerLevel; } catch (Exception) { }   // the spec kept is what was created (durable set)
                 }
-                lot.MoveIn(x);
+                if (shell) { lot.VirtualMoveIn(x); lot.PlaceInNPCDoor(x); }   // EA's two calls in Household.FindSuitableVirtualHome
+                else lot.MoveIn(x);
                 if (live) foreach (SimDescription d in made) d.Instantiate(lot);
                 Live l = new Live(); l.H = x; l.Spec = spec; l.Lot = lot.LotId; l.Seed = seed; l.Pg = spec.Pg;
                 sLive[x.HouseholdId] = l;
@@ -226,12 +235,37 @@ namespace Atlas
             }
         }
 
+        // G-543: the career level of the spec. EA's promotion path (Career.PromoteSim, which its world-builder import
+        // calls once per level) flips a coin at a branch for a Sim that is not selectable, pays a bonus into the funds and
+        // gives reward objects [verified, decompile of Career.PromoteIfShould]. A generated household must not draw from
+        // EA's generator or leave its funds band, so the levels are walked along CareerLevel.NextLevels (branch:
+        // SeedRules.Branch) and set once with EA's own setter Career.SetLevel, the call PromoteIfShould makes after
+        // those. SetLevel is protected, hence reflection; any failure leaves the level EA gave at the start (counted).
+        static MethodInfo sSetLevel;
+        static bool Level(SimDescription d, int level, ulong id)
+        {
+            try
+            {
+                Career c = d.Occupation as Career;
+                if (c == null || c.CurLevel == null) return false;
+                CareerLevel to = c.CurLevel;
+                for (int k = 0; k < SeedCore.kCareerTop && to.Level < level && to.NextLevels != null && to.NextLevels.Count > 0; k++)
+                    to = to.NextLevels[SeedRules.Branch(id, to.NextLevels.Count)];
+                if (to == c.CurLevel) return true;   // the career has no level above the first
+                if (sSetLevel == null) sSetLevel = typeof(Career).GetMethod("SetLevel", BindingFlags.Instance | BindingFlags.NonPublic, null, new Type[] { typeof(CareerLevel) }, null);
+                if (sSetLevel == null) return false;
+                sSetLevel.Invoke(c, new object[] { to });
+                return c.CurLevel == to;
+            }
+            catch (Exception) { return false; }
+        }
+
         static string Line(SimDescription d)
         {
             List<string> t = new List<string>();
             foreach (Trait x in d.TraitManager.List) if (!x.IsHidden) t.Add(x.Guid.ToString());
             string career = d.Occupation != null ? ((OccupationNames)d.Occupation.Guid).ToString() : "None";
-            return SeedRules.MemberLine(d.SimDescriptionId, d.FirstName, d.LastName, Stage(d.Age), d.IsFemale, t, career);
+            return SeedRules.MemberLine(d.SimDescriptionId, d.FirstName, d.LastName, Stage(d.Age), d.IsFemale, t, career, d.Occupation != null ? d.Occupation.CareerLevel : 0);
         }
 
         // ---- go-far pass (hourly, live mode only): evict or promote every far transient household ----
@@ -308,6 +342,7 @@ namespace Atlas
                 try { d.ClearOutfits(true); } catch (Exception) { }
             }
             try { if (h.LotHome != null) h.MoveOut(); } catch (Exception) { }
+            try { if (h.VirtualLotHome != null) h.VirtualLotHome.VirtualMoveOut(h); } catch (Exception) { }   // frees its NPC door too
             foreach (Sim s in new List<Sim>(h.AllActors)) try { s.Destroy(); } catch (Exception) { }
             foreach (SimDescription d in ds)
             {
@@ -341,17 +376,26 @@ namespace Atlas
 
         // ---- P4: save gate and pre-save audit ----
 
-        // household Sims standing outside the loaded world (N1); placed Sims only. [inferred bound: 0 .. 8192 m]
+        // household Sims standing outside the loaded world (N1); placed Sims only. The box is the terrain extents read at
+        // this save (G-547: no fixed box, so a region world or a slid window is judged by its own bounds)
         public static int SimsOutsideWorld()
         {
             int n = 0;
             Household act = Household.ActiveHousehold;
             if (act == null) return 0;
+            bool ok = false; float x0 = 0, z0 = 0, x1 = 0, z1 = 0;
+            try
+            {
+                Rect e = World.GetTerrainExtents(); Vector2 a = e.TopLeft, b = e.BottomRight;
+                x0 = Math.Min(a.x, b.x); x1 = Math.Max(a.x, b.x); z0 = Math.Min(a.y, b.y); z1 = Math.Max(a.y, b.y); ok = true;
+            }
+            catch (Exception) { }
+            if (!ok || !(x1 > x0) || !(z1 > z0)) { if (!sToldNoBounds) { sToldNoBounds = true; SeedSims.Say("atlas:seed save gate: terrain extents unread, only NaN positions judged"); } }
             foreach (Sim s in act.AllActors)
             {
                 if (s == null || !s.InWorld) continue;
                 Vector3 p = s.Position;
-                if (float.IsNaN(p.x) || float.IsNaN(p.z) || p.x < -1f || p.z < -1f || p.x > 8193f || p.z > 8193f) n++;
+                if (SeedRules.OutsideWorld(p.x, p.z, ok, x0, z0, x1, z1)) n++;
             }
             if (n > 0) cSaveOutside++;
             return n;
@@ -379,8 +423,8 @@ namespace Atlas
                     if (b == null || a.Key == null) continue;
                     foreach (SimDescription o in new SimDescription[] { a.Key, b })
                     {
-                        bool gen = (o.SimDescriptionId & 1UL) != 0;
-                        if (!gen) continue;  // EA's ids: EA's business
+                        bool gen = SeedRules.StripScope(o.SimDescriptionId, sMade.ContainsKey(o.SimDescriptionId));
+                        if (!gen) continue;  // EA's ids, and every id we did not create this session: EA's business (G-252)
                         int act = SeedRules.RelationAction(saved.ContainsKey(o.SimDescriptionId) || o.Household != null, true, false);
                         if (act == SeedRules.kRelStrip) { if (!strip.Contains(a.Value[b])) strip.Add(a.Value[b]); break; }
                     }
@@ -394,7 +438,7 @@ namespace Atlas
 
         public static void Quit()
         {
-            sLive.Clear(); sPending.Clear(); sGone.Clear(); cEvictLeft = -1;
+            sLive.Clear(); sPending.Clear(); sGone.Clear(); sMade.Clear(); cEvictLeft = -1;
         }
 
         public static string Counters()
@@ -411,7 +455,7 @@ namespace Atlas
         public static void Fill(Dictionary<string, object> r)
         {
             r["created"] = cCreated; r["createFail"] = cCreateFail; r["idClash"] = cIdClash; r["evicted"] = cEvicted; r["live"] = sLive.Count;
-            r["pending"] = sPending.Count; r["traitMiss"] = cTraitMiss; r["careerMiss"] = cCareerMiss; r["relStripped"] = cRelStripped;
+            r["pending"] = sPending.Count; r["traitMiss"] = cTraitMiss; r["careerMiss"] = cCareerMiss; r["levelMiss"] = cLevelMiss; r["relStripped"] = cRelStripped;
             r["saveOutside"] = cSaveOutside; r["savePromoted"] = cSavePromoted; r["gateRefused"] = cGateRefused;
             int t = 0; foreach (int v in sPromoted.Values) t += v; r["promoted"] = t;
             r["evictLeft"] = cEvictLeft;  // -1 = no leak check yet

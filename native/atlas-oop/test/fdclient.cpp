@@ -9,11 +9,16 @@
 #include <stdio.h>
 
 bool AtlasIcallsAdd(int, const char*, const AtlasIcall*, int) { return true; }
+// atlas.cpp's one log writer (fardesc.cpp logs through it since 9ad4b8e; without this stand-in the check did not link):
+// the lines go to <scratch dir>\atlas.log, the file fd.ps1 names on a failure
+static FILE* g_log;
+void AtlasLogV(const char* fmt, va_list a) { if (g_log) { vfprintf(g_log, fmt, a); fputc('\n', g_log); fflush(g_log); } }
 void AtlasPatchRegister(const char*, AtlasInstallFn) {}
 bool AtlasStartBoot(LPTHREAD_START_ROUTINE) { return true; }
 
 struct FakeStr { void* vt; int len; wchar_t s[64]; };
-struct FakeArr { void* vt; void* sync; void* bounds; unsigned int max; unsigned char d[700 << 10]; };
+// EA's Mono 1.2.3.1 byte[]: {vtable, bounds +4, max_length +8, pad +12, data +16} (G-720); pad stays 0 as Mono leaves it
+struct FakeArr { void* vt; void* bounds; unsigned int max; unsigned int pad; unsigned char d[700 << 10]; };
 
 static int g_checks, g_fails;
 static void Check(bool ok, const char* what) { g_checks++; if (!ok) { g_fails++; printf("FAIL %s\n", what); } }
@@ -104,6 +109,7 @@ int wmain(int argc, wchar_t** argv) {
   wchar_t dir[MAX_PATH], fd[MAX_PATH];
   wcscpy(dir, argv[2]);
   CreateDirectoryW(dir, NULL);
+  _snwprintf(fd, MAX_PATH, L"%s\\atlas.log", dir); g_log = _wfopen(fd, L"w");
   _snwprintf(fd, MAX_PATH, L"%s\\ts3native", dir); CreateDirectoryW(fd, NULL);
   wcscat(fd, L"\\atlas"); CreateDirectoryW(fd, NULL);
   wcscat(fd, L"\\fd"); CreateDirectoryW(fd, NULL);
@@ -122,9 +128,22 @@ int wmain(int argc, wchar_t** argv) {
 
   IcFdClean();
   Check(IcFdBegin(&key) == 0 && IcFdSwitch(&sw) == kFdHost, "begin opens the store in the host");
+  {  // G-720: the bound is max_length at +8; the pad word at +12 never widens it
+    static FakeArr small;
+    small.max = 10, small.pad = 0xFFFFFFFF;
+    Check(IcFdPut(&key, 0x900000000ull, &small, 11) == 2 && IcFdPut(&key, 0x900000000ull, &small, 4096) == 2, "put past the array's max_length is refused whatever the pad word holds");
+    small.pad = 0;
+  }
   long calls0 = g_calls;
   Check(IcFdPut(&key, 0x1122334455667788ULL, &a, 3000) == 0 && IcFdPut(&key, 5, &big, kBig) == 0 && g_calls - calls0 == 4, "put: one call, then three chunks");
   Check(Round(&key, 0x1122334455667788ULL, a, 3000) && Round(&key, 5, big, kBig), "get round trip from the host (chunked)");
+  {  // G-720, the copy back: an array shorter than the record is refused (a bound read from the pad word would let it be written past)
+    static FakeArr small;
+    small.max = 100, small.pad = 0xFFFFFFFF;
+    Check(IcFdGetLen(&key, 0x1122334455667788ULL) == 3000 && IcFdGetCopy(&small) == -1 && small.d[0] == 0 && small.d[100] == 0, "get into an array shorter than the record: refused, nothing written");
+    out.max = sizeof out.d;
+    Check(IcFdGetCopy(&out) == 3000 && !memcmp(out.d, a.d, 3000), "the record is still there for an array that holds it");
+  }
   Check(IcFdGetLen(&key, 99) == -1, "missing record = -1");
   Check(IcFdPut(&key2, 1, &a, 10) == 7 && IcFdGetLen(&key2, 1) == -2, "another key while the host holds one: refused");
   Check(IcFdScan(&key) == 2 && IcFdBytes(&key) == (3000 + kBig) / 1024, "scan and bytes from the host");

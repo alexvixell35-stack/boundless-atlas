@@ -87,6 +87,20 @@ namespace Atlas
             return n <= 0 ? -1 : looks % n;
         }
 
+        // G-542: the pool of a pg is fixed by the authoring rule (docs/361 §3), and the sidecar keeps the index hash of
+        // the pool a world was first run with. A different pool under the same pg would give the same generated Sim
+        // another look, so it is refused (no create). 0 on either side = nothing to compare (a version-1 file, a world
+        // never run with a pool, or no pool open now).
+        public const int kLooksFirst = 0, kLooksSame = 1, kLooksSwapped = 2;
+        public static int LooksCheck(ulong recorded, ulong open)
+        {
+            if (recorded == 0 || open == 0) return kLooksFirst;
+            return recorded == open ? kLooksSame : kLooksSwapped;
+        }
+
+        // the hash a save writes: a recorded hash is never replaced (a refused pool does not overwrite it)
+        public static ulong LooksToWrite(ulong recorded, ulong open) { return recorded != 0 ? recorded : open; }
+
         static bool Int(string s, out int v) { return int.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out v); }
         static bool Field(string s, string name, out int v) { v = 0; return s.StartsWith(name, StringComparison.Ordinal) && Int(s.Substring(name.Length), out v); }
         static bool HexField(string s, string name, out uint v)
@@ -99,14 +113,18 @@ namespace Atlas
         // ---- P3: the durable set (docs/361 §1.3 line 4) ----
 
         // one canonical line per member, from the spec or from EA's objects (game side builds the same fields):
-        // id, first and last name, stage, gender, visible traits (sorted names), career name. The career level is left
-        // out: P3 sets the occupation only (G-543).
-        public static string MemberLine(ulong id, string first, string last, string stage, bool female, List<string> traits, string career)
+        // id, first and last name, stage, gender, visible traits (sorted names), career name and level (G-543: the level
+        // the create reached, 0 without a career; a promotion or demotion by EA afterwards makes the household durable).
+        public static string MemberLine(ulong id, string first, string last, string stage, bool female, List<string> traits, string career, int level)
         {
             List<string> t = new List<string>(traits);
             t.Sort(StringComparer.Ordinal);
-            return SeedCore.N(id) + " " + first + " " + last + " " + stage + " " + (female ? "F" : "M") + " " + string.Join(",", t.ToArray()) + " " + career;
+            return SeedCore.N(id) + " " + first + " " + last + " " + stage + " " + (female ? "F" : "M") + " " + string.Join(",", t.ToArray()) + " " + career + ":" + SeedCore.N(level);
         }
+
+        // G-543: which next level a generated Sim takes where a career branches. Not a draw: the member id's bits above
+        // bit 0 (bit 0 is set on every generated id), so the same Sim takes the same branch in every session.
+        public static int Branch(ulong id, int count) { return count <= 1 ? 0 : (int)((id >> 1) % (ulong)count); }
 
         public static List<string> SpecLines(SeedCore.Household h)
         {
@@ -115,7 +133,7 @@ namespace Atlas
             {
                 List<string> t = new List<string>();
                 foreach (int i in m.Traits) t.Add(SeedCore.kTraits[i]);
-                r.Add(MemberLine(m.Id, FirstName(m), SeedCore.kLast[h.Last], SeedCore.kStage[m.Stage], m.Gender == 1, t, SeedCore.kCareers[m.Career]));
+                r.Add(MemberLine(m.Id, FirstName(m), SeedCore.kLast[h.Last], SeedCore.kStage[m.Stage], m.Gender == 1, t, SeedCore.kCareers[m.Career], m.Career == 0 ? 0 : m.Level));
             }
             r.Sort(StringComparer.Ordinal);
             return r;
@@ -197,6 +215,25 @@ namespace Atlas
             if (why == null || travel) return kAllow;
             return kRefuseCode;
         }
+
+        public const float kOutsideSlackM = 1f;  // a Sim on the edge line of the world is inside
+
+        // N1 (G-547): a placed Sim is outside the loaded world when its position is NaN or lies more than the slack past
+        // the terrain extents read at this save. No world-size constant: the box is whatever world or window is loaded.
+        // Extents that could not be read (boundsOk false, an empty or NaN box) judge NaN only: an unknown world never
+        // refuses a save the player cannot fix.
+        public static bool OutsideWorld(float x, float z, bool boundsOk, float x0, float z0, float x1, float z1)
+        {
+            if (float.IsNaN(x) || float.IsNaN(z)) return true;
+            if (!boundsOk || !(x1 > x0) || !(z1 > z0)) return false;
+            return x < x0 - kOutsideSlackM || z < z0 - kOutsideSlackM || x > x1 + kOutsideSlackM || z > z1 + kOutsideSlackM;
+        }
+
+        // N2 strip scope (G-252): only an id that this session created from G is ours to strip. Bit 0 alone is no proof:
+        // that EA's generator never sets it is read from the bit layout of 0x7CFC00 (s3 docs/361 §6.4) and is unproven
+        // for ids in shipped worlds, library Sims and Sims made by other mods. A relationship of such a Sim (a dead
+        // relative has no household) must never be removed by us.
+        public static bool StripScope(ulong id, bool madeThisSession) { return (id & 1UL) != 0 && madeThisSession; }
 
         public const int kRelKeep = 0, kRelPromote = 1, kRelStrip = 2;
         public static readonly string[] kRelAction = { "keep", "promote", "strip" };

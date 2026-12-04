@@ -396,6 +396,20 @@ A logic review of `feature/far-desc-host-1127`; each finding checked in the code
 Self-checks: `tools/selftest/fardesc/store.cmd` (35 checks; a fake host: pending cap, quit reset, a busy host lost
 after ~2 s with both puts replayed) and `run.ts` (74 checks: lookup gate in travel and load, Enable=1 refusal).
 
+### 8.5 Byte array bound read from the pad word (2026-12-04, G-720, fixed offline)
+
+`fardesc.cpp` `FdArr` checked a script `byte[]` against the word at `+12`, the Mono 2.x layout (marked inferred in the
+source). EA's Mono 1.2.3.1 has a 4-byte object header: an array is vtable, bounds `+4`, max_length `+8`, pad, data
+`+16` [verified: `rebase-rddirty.inl` "Mono spans" (`0xE6F5A0` / `0xE6F5D0`), docs/022 §8.8.46, s3 `monohost-jit.cpp`
+and `autshadow-run.cpp`; independent: s3 `native/ts3native/monojit.cpp:925,969`, the JIT that runs live in the game]; `FdStr` in the same file already used the 4-byte header for strings. So the bound was the pad
+word. With the pad at 0 [inferred: Mono clears a new array] every `Put` answered 2 and every `GetCopy` -1: no
+description could be stored or read back in the game. With a pad that is not 0, `GetCopy` could write past a short
+array in the Mono heap. Not seen before because the store never ran in the game and the offline fakes used the same
+wrong layout. Fix: max_length at `+8`. `native/atlas-oop/test/fdclient.cpp` now builds EA's layout, with two new
+cases (a put and a copy-back past max_length are refused whatever the pad word holds; the record stays for an array
+that holds it): 45 checks PASS; with the old `+12` read 31 fail. The same check had not linked since commit 9ad4b8e
+(`AtlasLogV`): a stand-in is added. Long routes had the same read in `IcLrNpcSet` (docs/046 §4.9).
+
 ### 8.2 Class (b) sites
 
 Covered without a swap (`FarDescSites.kProven`, 35): the pool rule keeps every stored Sim out. A stored Sim has no home
