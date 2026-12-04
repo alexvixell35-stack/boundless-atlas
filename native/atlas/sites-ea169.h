@@ -20,6 +20,7 @@ static const AtlasSitePair kAtlasEa169[] = {
     {0x00594453, 0x00000000, 0},  // rebase: frame count clock+0x4C
     {0x005A9583, 0x00000000, 0},  // rebase: transform bit global read
     {0x005FE380, 0x00000000, 0},  // w8192: g_readByte
+    {0x00628A90, 0x00000000, 0},  // entered: planner entry lookup
     {0x0063DC60, 0x0063F250, 4},  // w8192: R1
     {0x00654E83, 0x00000000, 0},  // w8192: R2
     {0x00655514, 0x00000000, 0},  // w8192: R3
@@ -71,9 +72,11 @@ static const AtlasSitePair kAtlasEa169[] = {
     {0x007D99D0, 0x007D9950, 5},  // rebase: main thread id
     {0x007D99F0, 0x007D9970, 5},  // rebase: sim thread id
     {0x00829374, 0x00828134, 4},  // rebase: routing lock +0x918, counter 0x1021CF0
+    {0x00829460, 0x00000000, 0},  // entered: lot routing file switch (setter of [0x1166054])
     {0x0082A1CF, 0x00828F6F, 2},  // w8192: log text
     {0x0082A1D4, 0x00828F74, 1},  // w8192: R7
     {0x0082A1D9, 0x00828F79, 4},  // w8192: log text
+    {0x0082CA10, 0x00000000, 0},  // entered: lot routing load (shape)
     {0x0082F9A1, 0x0082E611, 4},  // rebase: graph at routing world +0x54
     {0x00836200, 0x00834E70, 2},  // rebase: routing world global
     {0x00935770, 0x00935BE0, 2},  // rebase: component mask +0x2C
@@ -100,6 +103,7 @@ static const AtlasSitePair kAtlasEa169[] = {
     {0x00973B62, 0x00000000, 0},  // rebase: camera controller vtable
     {0x00980D50, 0x00000000, 0},  // mw: camera visibility helper entry (hook)
     {0x00AAA080, 0x00000000, 0},  // entered: layer add (vtable +0x44, shape)
+    {0x00AB4920, 0x00000000, 0},  // entered: lot routing load scope (shape)
     {0x00AB5130, 0x00000000, 0},  // p1: log text
     {0x00AB854F, 0x00AB71BF, 4},  // rebase: lot origin +0x190
     {0x00AB8CF0, 0x00AB7960, 4},  // rebase: aLotMoved

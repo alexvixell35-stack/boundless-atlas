@@ -4,7 +4,7 @@
  "to": "EA app 1.69.47 TS3.exe (PE 0x6707155C, size 0xEB5000 or 0xEB7000)",
  "method": "docs/034-ea169-site-map.md",
  "counts": {
-  "not-found": 81,
+  "not-found": 85,
   "verified-bytes": 4,
   "inferred-nearest": 15,
   "inferred-bracketed": 50,
@@ -180,6 +180,19 @@
    "steamBytes": null,
    "shapeEa169Predicted": null,
    "where": "native/atlas/world8192.cpp:192 on caw-roads-b7-1126,frozen-sim-1126,loader-a-1126,oop-plugin-1126,rebase-p1-1126,rings-fog-1126 ; native/atlas/world8192.cpp:194 on main"
+  },
+  {
+   "steam": "0x00628A90",
+   "ea169": null,
+   "status": "not-found",
+   "feature": "entered",
+   "label": "planner entry lookup",
+   "evidence": "not mapped: added 2026-12-04 from a static read of Steam 1.67 (docs/036 section 13.2), no EA 1.69 image at hand",
+   "shapeStart": "0x00628A90",
+   "shapeSteam": "83 EC 08 53 8B 5C 24 14 56 57 8B 7C",
+   "steamBytes": "ok",
+   "shapeEa169Predicted": null,
+   "where": "native/atlas/entered.inl on feature/g695-lots-1204"
   },
   {
    "steam": "0x0063DC60",
@@ -845,6 +858,19 @@
    "where": "native/atlas/rebase.cpp:719 on rebase-p1-1126"
   },
   {
+   "steam": "0x00829460",
+   "ea169": null,
+   "status": "not-found",
+   "feature": "entered",
+   "label": "lot routing file switch (setter of [0x1166054])",
+   "evidence": "not mapped: added 2026-12-04 from a static read of Steam 1.67 (docs/036 section 13.2), no EA 1.69 image at hand",
+   "shapeStart": "0x00829460",
+   "shapeSteam": "8A 44 24 04 A2 54 60 16 01 C3",
+   "steamBytes": "ok",
+   "shapeEa169Predicted": null,
+   "where": "native/atlas/entered.inl on feature/g695-lots-1204"
+  },
+  {
    "steam": "0x0082A1CF",
    "ea169": "0x00828F6F",
    "status": "verified-tool",
@@ -882,6 +908,19 @@
    "steamBytes": null,
    "shapeEa169Predicted": null,
    "where": "native/atlas/world8192.cpp:753 on caw-roads-b7-1126 ; native/atlas/world8192.cpp:747 on frozen-sim-1126,loader-a-1126,oop-plugin-1126,rebase-p1-1126,rings-fog-1126 ; native/atlas/world8192.cpp:755 on main"
+  },
+  {
+   "steam": "0x0082CA10",
+   "ea169": null,
+   "status": "not-found",
+   "feature": "entered",
+   "label": "lot routing load (shape)",
+   "evidence": "not mapped: added 2026-12-04 from a static read of Steam 1.67 (docs/036 section 13.2), no EA 1.69 image at hand",
+   "shapeStart": "0x0082CA10",
+   "shapeSteam": "83 EC 24 53 55 56 57 8B F9 8D AF 18",
+   "steamBytes": "ok",
+   "shapeEa169Predicted": null,
+   "where": "native/atlas/entered.inl on feature/g695-lots-1204"
   },
   {
    "steam": "0x0082F9A1",
@@ -1217,6 +1256,19 @@
    "evidence": "not mapped: added 2026-12-04 from a static read of Steam 1.67 (docs/036 section 13.1), no EA 1.69 image at hand",
    "shapeStart": "0x00AAA080",
    "shapeSteam": "51 53 8B D9 8B 8B A4 00 00 00 8B 83",
+   "steamBytes": "ok",
+   "shapeEa169Predicted": null,
+   "where": "native/atlas/entered.inl on feature/g695-lots-1204"
+  },
+  {
+   "steam": "0x00AB4920",
+   "ea169": null,
+   "status": "not-found",
+   "feature": "entered",
+   "label": "lot routing load scope (shape)",
+   "evidence": "not mapped: added 2026-12-04 from a static read of Steam 1.67 (docs/036 section 13.2), no EA 1.69 image at hand",
+   "shapeStart": "0x00AB4920",
+   "shapeSteam": "83 EC 20 56 8B F1 8D 86 A8 03 00 00",
    "steamBytes": "ok",
    "shapeEa169Predicted": null,
    "where": "native/atlas/entered.inl on feature/g695-lots-1204"

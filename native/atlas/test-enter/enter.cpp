@@ -90,17 +90,21 @@ int main() {
     a.hasRouting = true; Chk(EnWhy(&a, in, 2048) == kEnRouting, "why: lot routing in the region frame is refused");
     a.takeRouting = true; Chk(EnWhy(&a, in, 2048) == kEnMake, "why: unless the switch takes it"); a.hasRouting = a.takeRouting = false;
     a.takeRouting = true; Chk(EnWhy(&a, in, 2048) == kEnMake, "why: the routing switch alone changes nothing"); a.takeRouting = false;
+    a.hasPoints = true; Chk(EnWhy(&a, in, 2048) == kEnPoints, "why: a point list of the region frame is refused");
+    a.takeRouting = true; Chk(EnWhy(&a, in, 2048) == kEnPoints, "why: and no switch takes it"); a.hasPoints = a.takeRouting = false;
     a.listed = false; Chk(EnWhy(&a, in, 2048) == kEnUnlisted, "why: a lot not on the region's born-skip list is refused"); a.listed = true;
     a.made = 1; Chk(EnWhy(&a, in, 2048) == kEnCap, "why: the probe cap"); a.cap = 2; Chk(EnWhy(&a, in, 2048) == kEnMake, "why: under a larger cap");
-    Chk(!strcmp(kEnWhy[kEnMake], "make") && !strcmp(kEnWhy[kEnCap], "probe-cap") && !strcmp(kEnWhy[kEnRouting], "lot-routing-frame"), "why: names line up with the codes");
+    Chk(!strcmp(kEnWhy[kEnMake], "make") && !strcmp(kEnWhy[kEnCap], "probe-cap") && !strcmp(kEnWhy[kEnRouting], "lot-routing-frame") && !strcmp(kEnWhy[kEnPoints], "lot-points-frame") && !strcmp(kEnWhy[kEnUnlisted], "not-listed"), "why: names line up with the codes");
   }
   { // index
     std::vector<E> es = { { 0x4D1A5589, 0, 0x11, 100, 50, 50, 0 }, { kEnLotRecord, 0, 0x11, 200, 40, 90, 0xFFFF }, { kEnLotRecord, 1, 0x12, 300, 40, 40, 0 },
-                          { kEnLotRouting, 0, 0x13, 400, 10, 10, 0 }, { kEnLotRecord, 0, 0x13, 500, 60, 60, 0 }, { kEnLotRecord, 0, 0x14, 990, 20, 20, 0 } };
+                          { kEnLotRouting, 0, 0x13, 400, 10, 10, 0 }, { kEnLotRecord, 0, 0x13, 500, 60, 60, 0 }, { kEnLotRecord, 0, 0x14, 990, 20, 20, 0 },
+                          { kEnLotPoints, 0, 0x11, 600, 8, 8, 0 }, { kEnLotPoints, 7, 0x13, 610, 20, 84, 0xFFFF } };
     std::vector<unsigned char> ix = Index(es, false); EnEntry o[8]; memset(o, 0, sizeof o);
     int n = EnIndex(ix.data(), (en_u32)ix.size(), (en_u32)es.size(), 1000, o, 8);
     Chk(n == 2 && o[0].id == 0x11 && o[0].off == 200 && o[0].fsz == 40 && o[0].msz == 90 && o[0].comp == 0xFFFF && !o[0].routing, "index: a lot record is kept with its place, sizes and compression word");
     Chk(n == 2 && o[1].id == 0x13 && o[1].routing, "index: lot routing listed before the record still marks the lot");
+    Chk(n == 2 && !o[0].points && o[1].points && !o[0].routing, "index: a point list with entries marks its lot, an empty one (8 bytes) does not");
     Chk(EnIndex(ix.data(), (en_u32)ix.size(), (en_u32)es.size(), 1010, o, 8) == 3, "index: a record that ends inside the file is kept");
     Chk(EnIndex(ix.data(), (en_u32)ix.size(), (en_u32)es.size(), 1000, o, 1) == 2 && o[0].id == 0x11, "index: the count is the need, the cap bounds the writes");
     Chk(EnIndex(ix.data(), (en_u32)ix.size() - 4, (en_u32)es.size(), 1000, o, 8) == -1 && EnIndex(ix.data(), 0, 1, 1000, o, 8) == -1, "index: a short block is refused");

@@ -33,11 +33,14 @@ const mutants: [string, string, string][] = [
   ['if (box[1] > (float)windowM || box[3] > (float)windowM) return kEnOutside;', 'if (box[1] > (float)windowM) return kEnOutside;', 'why: a lot over the high z edge'],
   ['if (a->hasRouting && !a->takeRouting) return kEnRouting;', '', 'why: lot routing of another frame taken'],
   ['if (!a->listed) return kEnUnlisted;', '', 'why: an unlisted lot made'],
+  ['if (a->hasPoints) return kEnPoints;', '', 'why: a point list of another frame taken'],
   ['if (a->made >= a->cap) return kEnCap;', 'if (a->made > a->cap) return kEnCap;', 'why: one shell over the cap'],
   ['f[0] == kEnLotRecord && f[1] == 0 &&', 'f[0] == kEnLotRecord &&', 'index: a record of another group'],
   ['(en_u64)off + fsz <= fileSize) {', '(en_u64)off <= fileSize) {', 'index: a record that ends past the file'],
   ['fsz = q[1] & 0x7FFFFFFF,', 'fsz = q[1],', 'index: the size keeps its top bit'],
   ['if (out[i].id == id) out[i].routing = true;', 'if (out[i].id != id) out[i].routing = true;', 'index: routing marks the other lots'],
+  ['f[0] == kEnLotPoints && msz > 8)', 'f[0] == kEnLotPoints)', 'index: an empty point list marks its lot'],
+  ['if (out[i].id == id) out[i].points = true;', 'if (out[i].id != id) out[i].points = true;', 'index: points mark the other lots'],
 ];
 
 run();

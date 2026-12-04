@@ -6,10 +6,8 @@
 //       region's born-skip list) and each lot gets its decision (entercore.h EnWhy). Logging only: no EA call is made
 //       and no EA object is written.
 //   2 = the one-shell probe (job J11 of docs/handoff/g695-lots-1204.md): the first lot the plan allows becomes a lot
-//       shell, one per session (kEntCap), and the session's saves are blocked. Needs BornPaged=1 on. A lot whose
-//       region file holds lot routing (0x046A7235, region frame, loaded by 0x82CA10 inside EA's finish-load) is
-//       refused: lot-routing-frame.
-//   3 = as 2, and a lot with lot routing is taken (the probe that measures that frame).
+//       shell, one per session (kEntCap), and the session's saves are blocked. Needs BornPaged=1 on.
+//   3 = the same as 2 (the first build took lots with lot routing only at 3).
 //
 // The shell. Every step is a static read of Steam 1.67 (docs/036 §13.1); none has ever run after a world load:
 //   node    factory 0xC64420(WM, kind 1, no name, id): 0x4C0 bytes, constructor, id, script event "lot added".
@@ -22,6 +20,14 @@
 //           through EnRecThunk, which adds the region's shift to lot+0x190 / +0x198 after EA's read and before
 //           anything is built from them (matrix 0xAB8CF0, index flag 0xC5FEC0, building, renderer, finish-load).
 //   objects BornThunk answers "loaded" for the lot in flight, so EA builds the empty object layer and creates nothing.
+//   routing the region file's lot routing 0x046A7235 holds the region's frame in its matrices, portal points and chunk
+//           references; the seam does not reach them. EA's finish-load reads it (0xAB4920 -> 0x82CA10) only while EA's
+//           config byte [0x1166054] is set (setter 0x829460, one caller, the config read 0xEC99B3). The byte is 0 for
+//           the one load and put back after it: 0x82CA10 then reads nothing, and the routing world's handler makes
+//           the lot's planner entry from the lot itself (0x630CF0, the lot's own builders), as EA does for every lot
+//           without usable lot routing. EA then clears RW+0x976 itself. Refused while RW+0x980 (load mode) is set:
+//           the byte has a second reader there. A lot with a point list 0x0DC1E525 that is not empty is refused
+//           (lot-points-frame): finish-load reads it (0xB66220) and no switch stops that.
 //   fail    0xC65A20(WM, node, 1), as LoadLots does for a node whose load answered 0.
 //   after   the post-load event 0x792140(id) (script: Lot.PostWorldLoad, EnsureLotObjects), as 0x792CA0 posts it.
 // Not called and not written, because unread: the routing add 0x835110, 0xAB22B0, 0xC645F0, WM+0x40 and layer+0x76
@@ -36,6 +42,7 @@ int AtlasRebaseRegionM();                                  // rebase-strip-grid.
 bool AtlasRebaseRegionFile(int rx, int rz, wchar_t* out);  //   the region file of grid (rx, rz)
 
 static const DWORD aNodeFactory = 0x00C64420, aLotLayer = 0x00AFF070, aNodeRemove = 0x00C65A20, aLotPostLoad = 0x00792140, aRecRead = 0x00AC68D0;
+static const DWORD aRoutingFileSet = 0x00829460, kRoutingFileByte = 0x01166054, kRoutingWorldPP = 0x011D9128, aPlannerHas = 0x00628A90;
 static const DWORD kEntSeamAt = 0x00ACF728, kEntSeamWant = 0xFFFF71A4;   // the rel32 of the call at 0xACF727
 static const int kEntCap = 1;      // shortcut: one shell per session (the probe), raise when job J11 has passed in a game
 static const int kEntLots = 1024;  // lot records taken per region file; more are counted in the line and left out
@@ -54,7 +61,11 @@ static const EntFn kEntFn[] = {
   { 0x00AFF070, 12, { 0x57, 0x8B, 0x7C, 0x24, 0x08, 0x85, 0xFF, 0x74, 0x41, 0x56, 0x68, 0xA0 }, "run-time lot layer" },
   { 0x00AAA080, 12, { 0x51, 0x53, 0x8B, 0xD9, 0x8B, 0x8B, 0xA4, 0x00, 0x00, 0x00, 0x8B, 0x83 }, "layer add" },
   { 0x00C65A20, 12, { 0x8B, 0x54, 0x24, 0x04, 0x85, 0xD2, 0x53, 0x8B, 0xD9, 0x0F, 0x84, 0x95 }, "node remove" },
-  { 0x00792140, 12, { 0x83, 0xEC, 0x40, 0x56, 0x57, 0x8D, 0x44, 0x24, 0x4C, 0x33, 0xFF, 0xBE }, "post-load event" } };
+  { 0x00792140, 12, { 0x83, 0xEC, 0x40, 0x56, 0x57, 0x8D, 0x44, 0x24, 0x4C, 0x33, 0xFF, 0xBE }, "post-load event" },
+  { 0x00829460, 10, { 0x8A, 0x44, 0x24, 0x04, 0xA2, 0x54, 0x60, 0x16, 0x01, 0xC3 }, "lot routing file switch" },
+  { 0x0082CA10, 12, { 0x83, 0xEC, 0x24, 0x53, 0x55, 0x56, 0x57, 0x8B, 0xF9, 0x8D, 0xAF, 0x18 }, "lot routing load" },
+  { 0x00AB4920, 12, { 0x83, 0xEC, 0x20, 0x56, 0x8B, 0xF1, 0x8D, 0x86, 0xA8, 0x03, 0x00, 0x00 }, "lot routing load scope" },
+  { 0x00628A90, 12, { 0x83, 0xEC, 0x08, 0x53, 0x8B, 0x5C, 0x24, 0x14, 0x56, 0x57, 0x8B, 0x7C }, "planner entry lookup" } };
 static const int kEntFnN = (int)(sizeof kEntFn / sizeof kEntFn[0]);
 // EA's functions and the two vtable slots as read; the first mismatch is named. Returns the count that match (of kEntFnN + 2).
 static int EntShapes(const char** first) {
@@ -131,6 +142,10 @@ static int EntMake(const wchar_t* path, u64 id, const int d[2]) {
   if (AtlasRebaseStripWait("entered") < 0) { Log("atlas:entered REFUSED lot=0x%016I64X: strip-pending (the R-9 background strip did not finish)", id); return -2; }
   const DWORD wm = World();
   if (!wm || FindLot(id)) return -3;
+  const DWORD rw = Readable(kRoutingWorldPP, 4) ? RD(kRoutingWorldPP) : 0;
+  if (!rw || !Readable(rw, 0x990) || !Readable(kRoutingFileByte, 1)) { Log("atlas:entered REFUSED lot=0x%016I64X: no routing world", id); return -34; }
+  if (RB(rw + 0x980)) { Log("atlas:entered REFUSED lot=0x%016I64X: the routing world is in load mode (RW+0x980)", id); return -35; }
+  const BYTE rf0 = RB(kRoutingFileByte), r974 = RB(rw + 0x974), r976 = RB(rw + 0x976); bool rfOff = false; int entry = -1;
   g_step = "entered: region package";
   const DWORD pkg = OpenPackage(path, false);   // never closed: the shell keeps it (lot+0x70), as a world's lots keep the world file
   if (!pkg) { Log("atlas:entered FAIL lot=0x%016I64X: region package not opened: %S", id, Rel(path)); return -5; }
@@ -161,23 +176,30 @@ static int EntMake(const wchar_t* path, u64 id, const int d[2]) {
     if (!err) {
       DWORD ctx[6] = { pkg, 1, 0, (DWORD)(DWORD_PTR)g.ctx, 0, (DWORD)(DWORD_PTR)g.set };
       g_step = "entered: package path (vtable +0x28)"; ctx[2] = T0(VT(pkg, 0x28), pkg);
+      g_step = "entered: lot routing from the file off (0x829460)"; ((void(__cdecl*)(DWORD))(DWORD_PTR)aRoutingFileSet)(0); rfOff = true;
       g_entD[0] = d[0]; g_entD[1] = d[1]; g_entSeen = 0; g_entLot = lot;
       g_step = "entered: lot load (vtable +0x18)";
       loaded = T1(VT(lot, 0x18), lot, (DWORD)(DWORD_PTR)ctx) & 0xFF;
       g_entLot = 0;
+      g_step = "entered: lot routing file switch back (0x829460)"; ((void(__cdecl*)(DWORD))(DWORD_PTR)aRoutingFileSet)(rf0); rfOff = false;
       if (!loaded) { g_step = "entered: node remove (0xC65A20)"; T2(aNodeRemove, wm, lot, 1); err = -20; }
-      else { g_step = "entered: post-load event (0x792140)"; ((void(__cdecl*)(DWORD, DWORD))(DWORD_PTR)aLotPostLoad)((DWORD)id, (DWORD)(id >> 32)); }
+      else {
+        g_step = "entered: post-load event (0x792140)"; ((void(__cdecl*)(DWORD, DWORD))(DWORD_PTR)aLotPostLoad)((DWORD)id, (DWORD)(id >> 32));
+        const DWORD planner = RD(rw + 0x95C);
+        g_step = "entered: planner entry lookup (0x628A90)"; if (planner) entry = (int)(T2(aPlannerHas, planner, (DWORD)id, (DWORD)(id >> 32)) & 0xFF);
+      }
     }
   } __finally { // also when a fault unwinds through here
     g_entLot = 0;
+    if (rfOff) RB(kRoutingFileByte) = rf0;   // a plain store: no EA call while a fault unwinds
     Quiet("stream context", aCtxDtor, g.ctx); Quiet("io set", aSetDtor, g.set); Quiet("reader", aReaderDtor, g.rw);
   }
   if (err && lot) AtlasSaveBlock(6, "an entered-column lot shell failed part-way (G-695 probe)");
   if (err) { Log("atlas:entered FAIL lot=0x%016I64X rc=%d at '%s': node 0x%08X layer 0x%08X added %lu loaded %lu, steps seen %d", id, err, g_step, lot, layer, added, loaded, g_entSeen); return err; }
   AtlasSaveBlock(6, "an entered-column lot shell exists (G-695 probe): its page source is not in any save manifest");
-  Log("atlas:entered shell lot=0x%016I64X rc=0 record-shift %d object-layer-skip %d: corner (%.2f, %.2f) cells x %ld..%ld z %ld..%ld, type %lu, loaded %d, objects %d, object layer %s, index flag %d, WM+0x40 %d -> %d, layer+0x76 %d; saves blocked",
+  Log("atlas:entered shell lot=0x%016I64X rc=0 record-shift %d object-layer-skip %d: corner (%.2f, %.2f) cells x %ld..%ld z %ld..%ld, type %lu, loaded %d, objects %d, object layer %s, index flag %d, WM+0x40 %d -> %d, layer+0x76 %d; routing: file switch %d (0 for the load), RW+0x974 %d, RW+0x976 %d -> %d, planner entry %d; saves blocked",
       id, g_entSeen & 1, (g_entSeen >> 1) & 1, RF(lot + 0x190), RF(lot + 0x198), (long)RD(lot + 0x154), (long)RD(lot + 0x158), (long)RD(lot + 0x15C), (long)RD(lot + 0x160),
-      RD(lot + 0x408), RB(lot + 0x74), LotObjects(lot, NULL), RD(lot + 0x2D0) ? "made" : "absent", RB(wm + 0x1CC), wm40, RB(wm + 0x40), RB(layer + 0x76));
+      RD(lot + 0x408), RB(lot + 0x74), LotObjects(lot, NULL), RD(lot + 0x2D0) ? "made" : "absent", RB(wm + 0x1CC), wm40, RB(wm + 0x40), RB(layer + 0x76), rf0, r974, r976, RB(rw + 0x976), entry);
   return 0;
 }
 
@@ -193,17 +215,17 @@ static void EntRegion(const EnRegion& rg, int W, const int shift[2], int why[kEn
   for (int i = 0; i < n && i < kEntLots; i++) {
     const EnEntry e = g_entE[i]; EnLot lot; memset(&lot, 0, sizeof lot); float box[4] = { 0, 0, 0, 0 };
     EnAsk a; a.live = FindLot(e.id) != 0; a.rec = a.live ? 0 : EntRecord(fh, &e, &lot);
-    a.hasRouting = e.routing; a.takeRouting = g_ent == 3; a.listed = ln > 0 && BornFind(list, ln, e.id) >= 0; a.made = g_entMade; a.cap = g_ent >= 2 ? kEntCap : kBornMax;
+    a.hasRouting = e.routing; a.takeRouting = g_entShape == kEntFnN + 2; a.hasPoints = e.points; a.listed = ln > 0 && BornFind(list, ln, e.id) >= 0; a.made = g_entMade; a.cap = g_ent >= 2 ? kEntCap : kBornMax;
     if (!a.live && (!a.rec || a.rec == -4)) EnBox(&lot, d, box);
     const int w = EnWhy(&a, box, W);
     mine[w]++;
     if (w == kEnMake || g_bornVerbose || (w != kEnLive && w != kEnOutside && said++ < 8))
-      Log("atlas:entered lot=0x%016I64X region (%d, %d) record v%u corner (%.2f, %.2f) size %lux%lu rot %.3f, lot routing %d, listed %d -> window x %.2f..%.2f z %.2f..%.2f: %s",
-          e.id, rg.rx, rg.rz, lot.ver, lot.x, lot.z, (unsigned long)lot.sx, (unsigned long)lot.sz, lot.rot, e.routing ? 1 : 0, a.listed ? 1 : 0, box[0], box[1], box[2], box[3], kEnWhy[w]);
+      Log("atlas:entered lot=0x%016I64X region (%d, %d) record v%u corner (%.2f, %.2f) size %lux%lu rot %.3f, lot routing %d, points %d, listed %d -> window x %.2f..%.2f z %.2f..%.2f: %s",
+          e.id, rg.rx, rg.rz, lot.ver, lot.x, lot.z, (unsigned long)lot.sx, (unsigned long)lot.sz, lot.rot, e.routing ? 1 : 0, e.points ? 1 : 0, a.listed ? 1 : 0, box[0], box[1], box[2], box[3], kEnWhy[w]);
     if (w == kEnMake && g_ent >= 2 && !EntMake(path, e.id, d)) g_entMade++;
   }
   CloseHandle(fh);
-  char t[240]; int k = 0;
+  char t[280]; int k = 0;
   for (int i = 0; i < kEnWhyN && k >= 0 && (size_t)k < sizeof t; i++) { const int m = _snprintf(t + k, sizeof t - k, "%s%s %d", i ? ", " : "", kEnWhy[i], mine[i]); k = m < 0 ? -1 : k + m; why[i] += mine[i]; }
   t[k > 0 && (size_t)k < sizeof t ? k : 0] = 0;
   Log("atlas:entered region (%d, %d) %S: lot records %d%s, born-skip list %d%s, lot shift (%d, %d): %s", rg.rx, rg.rz, Rel(path), n, n > kEntLots ? " (over the cap, the rest left out)" : "",
@@ -257,6 +279,7 @@ static const char* EntPoke(DWORD at, DWORD want, DWORD put) {
 static void EntInit(const wchar_t* ini) {
   g_ent = (int)GetPrivateProfileIntW(L"Rebase", L"EnteredLots", 0, ini);
   if (g_ent < 0 || g_ent > 3) g_ent = 0;
+  if (g_ent == 3) g_ent = 2;
   if (g_ent && !g_bornSelfOk) { Log("atlas:entered SKIP self-check failed (first: %s): EnteredLots off", g_firstFail ? g_firstFail : "?"); g_ent = 0; return; }
   if (!g_ent) { Log("atlas:entered start EnteredLots=0: off, nothing read or written"); return; }
   const char* first = NULL; g_entShape = EntShapes(&first);

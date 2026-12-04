@@ -72,11 +72,13 @@ static inline void EnBox(const EnLot* l, const int d[2], float b[4]) {
 }
 
 // Why a lot of a region file gets no shell now; kEnMake = make it. The checks run in this order.
-enum { kEnMake = 0, kEnLive, kEnRecord, kEnVersion, kEnOutside, kEnRouting, kEnUnlisted, kEnCap, kEnWhyN };
-static const char* const kEnWhy[kEnWhyN] = { "make", "live", "record", "record-version", "outside-window", "lot-routing-frame", "not-listed", "probe-cap" };
+enum { kEnMake = 0, kEnLive, kEnRecord, kEnVersion, kEnOutside, kEnRouting, kEnPoints, kEnUnlisted, kEnCap, kEnWhyN };
+static const char* const kEnWhy[kEnWhyN] = { "make", "live", "record", "record-version", "outside-window", "lot-routing-frame", "lot-points-frame", "not-listed", "probe-cap" };
 // live: a lot with this id is in the world tree. rec: EnRecord's answer. hasRouting: the region file holds lot routing
-// for the lot (region frame); takeRouting: the switch takes such a lot. listed: on the region's born-skip list.
-struct EnAsk { bool live; int rec; bool hasRouting, takeRouting, listed; int made, cap; };
+// for the lot (region frame); takeRouting: the load will not read it (EA builds the lot's routing from the lot). listed:
+// on the region's born-skip list. hasPoints: the region file holds a point list with entries for the lot (region frame,
+// read by EA's finish-load whatever we do).
+struct EnAsk { bool live; int rec; bool hasRouting, takeRouting, listed; int made, cap; bool hasPoints; };
 static inline int EnWhy(const EnAsk* a, const float box[4], int windowM) {
   if (a->live) return kEnLive;
   if (a->rec == -4) return kEnVersion;
@@ -84,16 +86,18 @@ static inline int EnWhy(const EnAsk* a, const float box[4], int windowM) {
   if (box[0] < 0.0f || box[2] < 0.0f) return kEnOutside;
   if (box[1] > (float)windowM || box[3] > (float)windowM) return kEnOutside;
   if (a->hasRouting && !a->takeRouting) return kEnRouting;
+  if (a->hasPoints) return kEnPoints;
   if (!a->listed) return kEnUnlisted;
   if (a->made >= a->cap) return kEnCap;
   return kEnMake;
 }
 
 // One lot of a region file: where its record lies and whether the file also holds lot routing under the lot's id.
-struct EnEntry { en_u64 id; en_u32 off, fsz, msz; unsigned short comp; bool routing; };
-static const en_u32 kEnLotRecord = 0xD063545Bu, kEnLotRouting = 0x046A7235u;
+struct EnEntry { en_u64 id; en_u32 off, fsz, msz; unsigned short comp; bool routing, points; };
+static const en_u32 kEnLotRecord = 0xD063545Bu, kEnLotRouting = 0x046A7235u, kEnLotPoints = 0x0DC1E525u;
 // DBPF 2.0 index block walk (predictcore.h PsIndex's form, with the type kept). pass 0 keeps every lot record of group 0
-// whose bytes lie in the file; pass 1 marks the kept lots that have lot routing. Returns the lots found (at most cap are
+// whose bytes lie in the file; pass 1 marks the kept lots that have lot routing, and those with a point list that is not
+// empty (u32 1, u32 n, n x 76 bytes, docs/063 §3: more than 8 bytes unpacked). Returns the lots found (at most cap are
 // written), or -1 when the block is short or damaged.
 static inline int EnIndex(const unsigned char* idx, en_u32 isize, en_u32 count, en_u64 fileSize, EnEntry* out, int cap) {
   int n = 0;
@@ -109,10 +113,11 @@ static inline int EnIndex(const unsigned char* idx, en_u32 isize, en_u32 count, 
       const en_u32 off = q[0], fsz = q[1] & 0x7FFFFFFF, msz = q[2]; const unsigned short comp = (unsigned short)q[3]; q += 4;   // low half: 0 stored, 0xFFFF RefPack
       const en_u64 id = (en_u64)f[2] << 32 | f[3];
       if (!pass && f[0] == kEnLotRecord && f[1] == 0 && (en_u64)off + fsz <= fileSize) {
-        if (n < cap) { out[n].id = id; out[n].off = off; out[n].fsz = fsz; out[n].msz = msz; out[n].comp = comp; out[n].routing = false; }
+        if (n < cap) { out[n].id = id; out[n].off = off; out[n].fsz = fsz; out[n].msz = msz; out[n].comp = comp; out[n].routing = out[n].points = false; }
         n++;
       }
       if (pass && f[0] == kEnLotRouting) for (int i = 0; i < n && i < cap; i++) if (out[i].id == id) out[i].routing = true;
+      if (pass && f[0] == kEnLotPoints && msz > 8) for (int i = 0; i < n && i < cap; i++) if (out[i].id == id) out[i].points = true;
     }
   }
   return n;
