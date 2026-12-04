@@ -31,9 +31,14 @@ or replace it with the all-ON queue below once the steps land.
    sidecar: tile (tx, tz), origin (ox, oz), lot local (lx, lz), window (sx, sz)`, page-in line `p1 in: tile-local sidecar:
    ... lot origin ok|MOVED|unreadable`. Inventory in docs/022 §8.8.29: only P1 pages needed it. Self-check
    native/atlas/test-tilelocal 12/12 PASS (180 write/read shift pairs, 900 objects bit-exact, old files).
-2. Registry: done. Left: make RdRegistry=1 the test setting; full walk only as self-check (=2).
-3. **No black layer on the normal path:** black only for the HoldMain fallback (`Rebase.Execute`, `useBlack`); report any
-   frame where in-view content cannot move with the S commit. Black-layer ms on `cost:` (expect 0).
+2. **Registry: done** (`feature/registry-gap-noblack-1204`): the census gap is closed by type metadata (docs/022 §8.8.29
+   item 1: proof, limits). RdRegistry=1 is the test setting; RdRegistry=2 = both walks compared (`Rd registry check:
+   equal|DIFF`). Background line `Rd registry: type index N types in M ms`; `Rd cost:` carries `registry R of N roots, S
+   of T static types, O objects`.
+3. **No black layer on the normal path: done** (same branch): `[Rebase] NoBlackLayer` (default 0); normal path =
+   SplitRender=1 and HoldMain=0, black only on the HoldMain path. Finding: the split path draws at least one frame with
+   the camera slid and the scene models not (native `Rd view: N in-view models not moved in the commit frame ...`,
+   expected N > 0); fix candidates in docs/022 §8.8.29 item 5 (not built).
 4. **done** (branch `feature/progressive-fog-gate-1204`, docs/022 §8.8.29 item 5 "Built": `[Rings] FogStages`, self-check `tools/selftest/fog`). **Progressive fog per tile:** general fog -> terrain ready (ground clears, per-lot clouds) -> lot ready (imposter
    under haze before). Reuse `Rings.CloudsUpdate` (mods/atlas/src/Rings.cs ~373, EdgeClouds) and Dalexlol's PR #5
    pixels / progressive fill (`Rings.PxAsk`, `FillLots`, `kWorkFill`). Self-check: stage per tile correct.

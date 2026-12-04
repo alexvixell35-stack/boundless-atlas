@@ -2830,7 +2830,7 @@ bench mode `rebasewalk-test.exe bench`).
 
 Claims: I-022-108 a shift-class script value outside the live window is not moved by a slide (large worlds) [inferred]. I-022-109 `World.LotGetWorldToLotTransform` reads the native lot after the L pass, so the refetch is the slid inverse [inferred; live check: the one-way line `derived: lot transforms N refetched, changed M` with M = N on a real step, and the round trip `differs 0`].
 
-### 8.8.29 No long black screen: Rd registry, tile-local storage, pending outside, fog (2026-12-04, branch `feature/lazy-slide-fog-1204`; part built, no game run)
+### 8.8.29 No long black screen: Rd registry, tile-local storage, pending outside, fog (2026-12-04, branch `feature/lazy-slide-fog-1204`; part built, no game run; registry gap closed and NoBlackLayer built in `feature/registry-gap-noblack-1204`)
 
 Rodney 2026-12-04: "For those outside the window, we don't see those so they could be loaded offscreen. Why would we
 keep a black screen 60 s if those are done in the background? If they're not yet done, we can just do a cloud above the
@@ -2906,24 +2906,42 @@ script half and §8.8.28; the registry census counts it live, see below]:
 So "pending outside" shrinks to the I-022-108 row. Before building it, the census must say how many such hits exist on
 a 4096 set (RUN FIRST: the queue's census step logs `Rd row` with the window filter off for a count only).
 
-#### 1. Registry (built: `[Rebase] RdRegistry`, default 0)
+#### 1. Registry (built: `[Rebase] RdRegistry`, default 0; type metadata since `feature/registry-gap-noblack-1204`)
 
-The full walk finds each non-leave hit from some root (a live GameObject or a static type) at some depth. The census
-(`RebaseWalk.HitRoots`, `HitDepth`, `RootTypes`) records the root types and the deepest object depth where a non-leave
-hit lies. A registry walk visits only roots of a hit type, roots of a type the census never saw (new kinds of objects),
-and statics of a hit type, to that depth. On the same heap it sees exactly the full walk's rows: every object on the
-census path from its root lies at BFS depth <= the hit's depth, and the BFS order of the kept roots is unchanged, so the
-same root claims each node with the same household flag [inferred proof; self-checked on a fake heap].
+The first build (PR #21) took the registry from a background census (root types and depth where hits were found). It
+missed a holder created after the census under a root type the census saw without a hit, and a hit deeper than the
+census depth. Both gaps are gone: the census is replaced by type metadata, so the registry no longer depends on when
+anything was created.
 
-- Census: in the background on the rebase task, world running, 4 ms slices, every 300 s; a queued command ends it at the
-  next slice (registry kept). With no census yet, the slide's full walk becomes the census.
-- `RdRegistry=1`: precheck and round trip use the registry walk. `RdRegistry=2` (debug): both walks, compared
-  (`Rd registry check: equal|DIFF ...`); on a difference the full walk is used and becomes the census.
-- Gap (shortcut, comment in code): a holder created after the census under a root type the census saw without a hit is
-  missed until the next census. The unclassified-key block, Validate and the native gate remain; RdRegistry=2 shows it.
-  Upgrade: per-type create hooks, if the check ever shows a DIFF.
-- Cost (inferred until live): SV census 236k objects once per 5 min in 4 ms slices (~1-2.5 s CPU spread over ticks);
-  the slide walks lots, parking, cars, instruments, cabinets, rinks, effect owners and their statics to depth D.
+- **What is skipped.** `RebaseWalk.CanReach(type)`: can a value of this declared type lead to a `Vector3` or `Matrix44`
+  through the fields the walk follows (instance fields incl. base classes, array elements, delegate targets)? Computed
+  once per type by a search over the type graph: each field's declared type, each array's element type, and for a
+  non-sealed reference type every loaded type that derives from it or implements it (a subtype index over all loaded
+  assemblies). Answered conservatively (= can reach) for `object` and anything an array can stand in (Array, IList,
+  ...), delegates, generic interfaces, any type an open generic type derives from (its closed forms are not listable),
+  and every non-sealed type when an assembly's types could not all be read. The registry walk (`Prune`) skips roots,
+  static types, fields and array elements whose type cannot reach; static types behind a type initializer are kept
+  (the walk counts them unread, as the full walk does). No depth bound.
+- **Why it equals the full walk on any heap** [inferred proof; self-checked offline; live check RdRegistry=2]. An object
+  the registry does not enter has a runtime type that is its declared type or one of the listed subtypes (anything else
+  makes the declared type "can reach"), and every object reachable from it is again of a type in that closure, so its
+  whole subgraph holds no position. Call H the objects that have a position in their own subgraph. No object of H is
+  reachable from a skipped object or root; the BFS parent of an H object is in H (it reaches it); an edge into an H
+  object is never pruned (its declared type can reach). So the BFS tree restricted to H is the same in both walks, in
+  the same queue order (roots are pushed first in the same order; removing non-H entries keeps the relative order), and
+  every hit has the same parent, root, depth and household flag. Rows, counts, the shift record and its order are equal.
+  The proof needs nothing about when objects were created: a holder created at any time under any root is found.
+- **Limits** [inferred]: an assembly loaded between the index build and the walk is picked up at the next walk start
+  (`Index` rebuilds when the assembly count changes); TS3 loads script assemblies at start. The walk itself is
+  unchanged (MaxObjects truncation, unreadable statics, Validate, native gate stay).
+- **Cost.** The index (every loaded type, its bases and interfaces) is built in the background after a world loads, one
+  assembly per tick (`Rd registry: type index N types in M ms (A assemblies)`), never on the slide. How much the game's
+  heap prunes is not known offline: any root type with an `object`, delegate, interface or open-generic-base field on its
+  path reaches (EA's `GameObject` base very likely does [inferred], so most of the saving is expected from pruned fields
+  and arrays, not roots). The slide logs `Rd cost: ... registry R of N roots, S of T static types, O objects` and, with
+  RdRegistry=2, `Rd registry check: equal|DIFF ... (registry O1 objects, full O2)`; RdRegistry=1 is the test setting.
+- `RdRegistry=1`: precheck and round trip use the registry walk. `RdRegistry=2`: both walks, compared; on a difference
+  the full walk is used.
 
 #### 2. Black layer (built: `[Rebase] BlackLayerSkipMs`, default 0)
 
@@ -2950,21 +2968,43 @@ The rings EdgeClouds draw a cloud over each tile with pending work (script pendi
 still queued) and lift it when the tile is done; the camera never shows stale geometry. Self-check: fog set == pending
 tile set.
 
-Self-check `tools/selftest/rebasewalk`: 40 checks (33 before; new: census root types and depth, registry equals the full
-walk and walks <10% of the objects, a new root type is walked, a new holder under a hit root type is found, registry
-one-way +d then -d bit for bit).
+Self-check `tools/selftest/rebasewalk`: 45 checks (33 before the registry; registry: metadata answers for sealed,
+array, closed-generic, subtype, object, delegate, generic-interface and Nullable types; registry equals the full walk on
+<10% of the objects with unread statics kept; position-free roots and statics skipped; holders created after the first
+walk under no-hit root types (an `object` field, a base-typed field holding a subtype) and under a new root type two
+generic hops down are found, still equal; one-way +d then -d bit for bit; black-layer decision, three checks).
 
-Claims: I-022-110 the registry walk equals the full walk on an unchanged heap [inferred; self-checked offline; live:
-`Rd registry check: equal` with RdRegistry=2]. I-022-111 skipping the black layer shows no mixed frame for the S-set and
-the script half [inferred]. I-022-112 the only live content outside the window is script positions of I-022-108 [inferred].
+Claims: I-022-110 the registry walk equals the full walk on any heap, holders created at any time included [inferred
+proof above; self-checked offline; live: `Rd registry check: equal` with RdRegistry=2]. I-022-111 skipping the black layer shows no mixed frame for the S-set and
+the script half [inferred]. I-022-112 the only live content outside the window is script positions of I-022-108 [inferred]. I-022-113 on the split path at least one rendered frame shows the camera slid and the
+scene models not (item 5) [inferred from the verified frame order; live: `Rd view: N`].
 
 #### 5. Rodney's decision 2026-12-04: no black screen, clouds until ready, a crossing gate (fog, gate, prefetch built 2026-12-04; strip build and black layer: other lanes)
 
 Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measuring step.
-- **Black layer off on the normal path.** The camera and in-view models move in the S commit's frame (SplitRender writes
-  in-view models first, the camera inside pass L), so the visible area never shows a mismatch [inferred]. The black layer
-  stays only as the HoldMain fallback visual. Open: a frame where in-view content cannot move together (a scene model
-  outside SplitRender's first budget but in view) must be reported by the live check, not assumed away.
+- **Black layer off on the normal path (built: `[Rebase] NoBlackLayer`, default 0, branch
+  `feature/registry-gap-noblack-1204`).** With NoBlackLayer=1, SplitRender=1 and HoldMain=0 the hub shows no black layer
+  (`hub: '...' black layer off (NoBlackLayer, normal path)`, `Rd cost: ... black layer 0 ms (NoBlackLayer)`); the HoldMain
+  path (HoldMain=1 or SplitRender=0) keeps it, with BlackLayerSkipMs. Native read-back: `IcWindow(12)` = the switch,
+  `IcWindow(13)` = 1 on the normal path; startup line `RdRegistry=%d BlackLayerSkipMs=%d NoBlackLayer=%d`. The Rd precheck
+  walks in 8 ms slices when no black layer is shown (50 ms under it). HoldFallback's fallback (§8.8.30, merged)
+  re-runs the slide under the held main thread inside the same native call, where no frame is drawn and the script cannot
+  raise the layer; it is logged natively (`hold fallback: trigger ...`).
+- **Finding: the first frame after the S commit is mixed on the split path** [inferred from verified frame order]. The
+  camera moves in pass L of the S main job, a remote-call job at MainLoop frame step 4, before `Renderer_BeginFrame`
+  (§8.8.25 hold point [verified]); the R-set (scene models) starts at the frame-begin hook 0xECA9B4, the loop's first call
+  [verified], after the S verify on the sim thread. So at least one rendered frame shows the camera in the new frame and
+  every scene model (and, since §8.8.36, the R-class effects and fog) in the old one. The native line after every one-way split slide reports it:
+  `Rd view: N in-view models not moved in the commit frame (camera in the S job of frame F, first R chunk at frame G,
+  nearest D m; in view = frustum|within 150 m of the camera)`: in view is §8.8.36's frustum test when it is available,
+  else a 150 m radius. Expected N > 0 on every
+  slide until fixed. Fix candidates (not built): write the camera-nearest R chunk inside the S main job right after L
+  (needs the R rollback that HoldFallback adds, for a failed S verify), or move the camera write to the first R chunk (the
+  camera is S-class: photo-mode and map-tag icalls read it on the sim thread, §8.8.26).
+- Fixed on the way: SplitRender sorted the gate (old-frame) model positions by distance to the already slid camera
+  point, so "nearest first" picked models one step away from the view on a one-way slide; the camera point is now taken
+  back to the gate frame before the sort. Per-run R counters (`rChunks`, `rMis`) are reset at each R-set start
+  (`rFirstMs` was only ever taken on the session's first run).
 - **Clouds (EdgeClouds) on every tile not ready:** the entered strip while R-9 builds it, pending outside content (item
   3), tiles still loading from tile-local storage. A cloud lifts when its tile is ready.
 - **Crossing gate.** Routes into a not-ready tile are held at the tile edge until ready: walking, driving, autonomy

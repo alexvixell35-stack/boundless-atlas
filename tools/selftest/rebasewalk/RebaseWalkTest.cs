@@ -21,6 +21,15 @@ namespace Fake
     public class Effect { public Vector3 mPos; public Guid mParentId; }
     public class LotLike { public Matrix44 mInv; }
     public class Closure { public static Action Make(Vector3 v, List<string> sink) { return delegate { sink.Add(v.x.ToString()); }; } }
+    // §8.8.29 registry metadata: position-free types, a polymorphic field, an object field, generic boxes
+    public sealed class Leaf { public int mX; public Leaf mNext; }
+    public class Plain { public int mN; public string mS; public int[] mA; public Leaf mLeaf; public Leaf[] mLeaves; }
+    public class Base { public int mId; }
+    public class Derived : Base { public Vector3 mAt; }
+    public class HasBase { public Base mB; }
+    public class Bag { public object mItem; }
+    public class Box<T> { public T mV; }
+    public class Late { public Box<Base> mBox; }
 }
 
 static class RebaseWalkTest
@@ -53,45 +62,57 @@ static class RebaseWalkTest
         return 0;
     }
 
-    // §8.8.29 RdRegistry: a census of a heap with many position-free roots; the registry walk (hit root types plus unseen
-    // types, census depth) sees the same rows, counts and records as the full walk, on far fewer objects
-    static Atlas.RebaseWalk Reg(int mode, Atlas.RebaseWalk census, List<object> roots, List<Type> statics, bool record)
+    // §8.8.29 RdRegistry: the registry walk (type metadata: roots, statics, fields and arrays that can lead to a position)
+    // sees the same rows, counts and records as the full walk on any heap, on far fewer objects
+    static Atlas.RebaseWalk Reg(int mode, bool registry, List<object> roots, List<Type> statics, bool record)
     {
         Atlas.RebaseWalk w = New(mode, 32); w.Record = record; w.AddRow("shift Fake.Holder.mPos"); w.AddRow("shift Fake.Effect.mPos unless mParentId");
-        if (census != null) { w.MaxDepth = census.HitDepth; w.Run(Atlas.RebaseWalk.RegistryRoots(roots, census), null, Atlas.RebaseWalk.RegistryStatics(statics, census)); }
+        w.AddRow("shift Fake.Derived.mAt");
+        if (registry) { w.Prune = true; w.Run(Atlas.RebaseWalk.RegistryRoots(roots), null, Atlas.RebaseWalk.RegistryStatics(statics)); }
         else w.Run(roots, null, statics);
         return w;
     }
     static void Registry()
     {
+        Chk(!Atlas.RebaseWalk.CanReach(typeof(Fake.Leaf)) && !Atlas.RebaseWalk.CanReach(typeof(Fake.Leaf[])) && !Atlas.RebaseWalk.CanReach(typeof(Fake.Plain))
+            && !Atlas.RebaseWalk.CanReach(typeof(Fake.Closure)) && !Atlas.RebaseWalk.CanReach(typeof(Fake.Box<int>)), "registry: position-free types cannot reach (sealed, arrays, closed generics)");
+        Chk(Atlas.RebaseWalk.CanReach(typeof(Fake.Base)) && Atlas.RebaseWalk.CanReach(typeof(Fake.HasBase)) && Atlas.RebaseWalk.CanReach(typeof(Fake.Bag))
+            && Atlas.RebaseWalk.CanReach(typeof(Action)) && Atlas.RebaseWalk.CanReach(typeof(Fake.Box<Fake.Base>)) && Atlas.RebaseWalk.CanReach(typeof(IList<int>))
+            && Atlas.RebaseWalk.CanReach(typeof(Sims3.SimIFace.Vector3?)), "registry: a subtype with a position, object, delegates, generic interfaces and Nullable reach");
         List<object> roots = new List<object>();
-        for (int i = 0; i < 2000; i++) { Fake.Closure c = new Fake.Closure(); roots.Add(c); }   // roots with nothing in them
+        for (int i = 0; i < 2000; i++) { Fake.Plain p = new Fake.Plain(); p.mLeaf = new Fake.Leaf(); p.mA = new int[4]; roots.Add(p); }   // roots with nothing in them
         Fake.Holder deep = new Fake.Holder(); deep.mNext = new Fake.Holder(); deep.mNext.mNext = new Fake.Holder(); deep.mNext.mNext.mPos = new Sims3.SimIFace.Vector3(300, 0, 300);
         roots.Add(deep);
         Fake.Effect fx = new Fake.Effect(); fx.mPos = new Sims3.SimIFace.Vector3(400, 0, 400); roots.Add(fx);
+        // roots of types that hold no position now: an object field and a polymorphic field
+        Fake.Bag bag = new Fake.Bag(); bag.mItem = new Fake.Leaf(); roots.Add(bag);
+        Fake.HasBase hb = new Fake.HasBase(); hb.mB = new Fake.Base(); roots.Add(hb);
         Fake.NoInit.sHolder = new Fake.Holder(); Fake.NoInit.sHolder.mPos = new Sims3.SimIFace.Vector3(500, 0, 500);
-        List<Type> statics = new List<Type>(); statics.Add(typeof(Fake.NoInit)); statics.Add(typeof(Fake.Closure));
-        Atlas.RebaseWalk census = Reg(0, null, roots, statics, false);
-        Chk(census.HitRoots.Count == 3 && census.HitDepth == 2 && census.RootTypes.Count == 3, "registry: census finds 3 hit root types at depth 2 (" + census.HitRoots.Count + ", " + census.HitDepth + ")");
-        Atlas.RebaseWalk full = Reg(0, null, roots, statics, true), reg = Reg(0, census, roots, statics, true);
+        List<Type> statics = new List<Type>(); statics.Add(typeof(Fake.NoInit)); statics.Add(typeof(Fake.Closure)); statics.Add(typeof(Fake.WithInit));
+        Atlas.RebaseWalk full = Reg(0, false, roots, statics, true), reg = Reg(0, true, roots, statics, true);
         Chk(Atlas.RebaseWalk.Diff(full, reg) == null, "registry: equals the full walk (" + Atlas.RebaseWalk.Diff(full, reg) + ")");
-        Chk(reg.Objects * 10 < full.Objects && reg.Recorded == 3, "registry: " + reg.Objects + " objects against " + full.Objects + ", 3 recorded");
-        // a root of a type the census never saw is walked
+        Chk(reg.Objects * 10 < full.Objects && reg.Recorded == 3 && reg.UnreadFields == full.UnreadFields && reg.UnreadFields > 0, "registry: " + reg.Objects + " objects against " + full.Objects + ", 3 recorded, unread statics kept");
+        Chk(Atlas.RebaseWalk.RegistryRoots(roots).Count == 4 && Atlas.RebaseWalk.RegistryStatics(statics).Count == 2, "registry: position-free roots and static types skipped");
+        // holders created after the first walk under root types that had no hit (object field, base-typed field)
+        Fake.Holder late = new Fake.Holder(); late.mPos = new Sims3.SimIFace.Vector3(700, 0, 700); bag.mItem = late;
+        Fake.Derived dv = new Fake.Derived(); dv.mAt = new Sims3.SimIFace.Vector3(800, 0, 800); hb.mB = dv;
+        // a root of a type never walked before, holding a position two generic hops down
+        Fake.Late nl = new Fake.Late(); nl.mBox = new Fake.Box<Fake.Base>(); Fake.Derived dv2 = new Fake.Derived(); dv2.mAt = new Sims3.SimIFace.Vector3(900, 0, 900); nl.mBox.mV = dv2; roots.Add(nl);
         Fake.Keyed nk = new Fake.Keyed(); roots.Add(nk);
-        Fake.LotLike nl = new Fake.LotLike(); nl.mInv.pos.x = 600; nl.mInv.pos.z = 600; roots.Add(nl);
-        full = Reg(0, null, roots, statics, true); reg = Reg(0, census, roots, statics, true);
-        Chk(Atlas.RebaseWalk.Diff(full, reg) == null && reg.Rows.ContainsKey("Fake.LotLike.mInv"), "registry: a new root type is walked, still equal");
-        // a holder created later under a root type with no hits is a known gap: Diff names it (RdRegistry=2 falls back)
-        Fake.Closure late = (Fake.Closure)roots[0]; Fake.Holder hid = new Fake.Holder(); hid.mPos = new Sims3.SimIFace.Vector3(700, 0, 700);
-        Fake.Holder carrier = new Fake.Holder(); carrier.mNext = hid; roots.Add(carrier);   // Holder type has hits: found
-        full = Reg(0, null, roots, statics, true); reg = Reg(0, census, roots, statics, true);
-        Chk(Atlas.RebaseWalk.Diff(full, reg) == null && reg.Recorded == 4, "registry: a new holder under a hit root type is found");
+        Fake.LotLike lot = new Fake.LotLike(); lot.mInv.pos.x = 600; lot.mInv.pos.z = 600; roots.Add(lot);
+        full = Reg(0, false, roots, statics, true); reg = Reg(0, true, roots, statics, true);
+        Chk(Atlas.RebaseWalk.Diff(full, reg) == null && reg.Rows.ContainsKey("Fake.LotLike.mInv"), "registry: still equal after new holders and new root types (" + Atlas.RebaseWalk.Diff(full, reg) + ")");
+        Chk(reg.Recorded == 6 && reg.Rows["Fake.Holder.mPos"].Hits == 3 && reg.Rows["Fake.Derived.mAt"].Hits == 2, "registry: the holders created later under no-hit root types and under a new type are found (" + reg.Recorded + ")");
         // one-way on the registry record: +d moves every recorded holder, -d brings each back bit for bit
-        Chk(reg.Validate() && reg.Apply() == 4 && deep.mNext.mNext.mPos.x == 332 && fx.mPos.x == 432 && Fake.NoInit.sHolder.mPos.x == 532, "registry: one-way +d moves every holder");
-        Atlas.RebaseWalk back = New(0, -32); back.Record = true; back.AddRow("shift Fake.Holder.mPos"); back.AddRow("shift Fake.Effect.mPos unless mParentId");
-        back.MaxDepth = census.HitDepth; back.Run(Atlas.RebaseWalk.RegistryRoots(roots, census), null, Atlas.RebaseWalk.RegistryStatics(statics, census));
-        Chk(back.Apply() == 4 && deep.mNext.mNext.mPos.x == 300 && fx.mPos.x == 400 && Fake.NoInit.sHolder.mPos.x == 500 && hid.mPos.x == 700, "registry: -d brings every holder back bit for bit");
+        Chk(reg.Validate() && reg.Apply() == 6 && deep.mNext.mNext.mPos.x == 332 && fx.mPos.x == 432 && Fake.NoInit.sHolder.mPos.x == 532 && late.mPos.x == 732 && dv.mAt.x == 832 && dv2.mAt.x == 932, "registry: one-way +d moves every holder");
+        Atlas.RebaseWalk back = New(0, -32); back.Record = true; back.AddRow("shift Fake.Holder.mPos"); back.AddRow("shift Fake.Effect.mPos unless mParentId"); back.AddRow("shift Fake.Derived.mAt");
+        back.Prune = true; back.Run(Atlas.RebaseWalk.RegistryRoots(roots), null, Atlas.RebaseWalk.RegistryStatics(statics));
+        Chk(back.Apply() == 6 && deep.mNext.mNext.mPos.x == 300 && fx.mPos.x == 400 && Fake.NoInit.sHolder.mPos.x == 500 && late.mPos.x == 700 && dv.mAt.x == 800 && dv2.mAt.x == 900, "registry: -d brings every holder back bit for bit");
         Fake.NoInit.sHolder = null;
+        // §8.8.29 item 5: the black layer decision (noBlack, split path, skipMs, last in-window ms)
+        Chk(!Atlas.RebaseWalk.UseBlackLayer(true, true, 0, -1) && !Atlas.RebaseWalk.UseBlackLayer(true, true, 33, 500), "black: NoBlackLayer on the normal path shows none, first slide and slow ones too");
+        Chk(Atlas.RebaseWalk.UseBlackLayer(true, false, 0, -1) && Atlas.RebaseWalk.UseBlackLayer(true, false, 33, -1) && Atlas.RebaseWalk.UseBlackLayer(true, false, 33, 40), "black: the HoldMain path keeps the black layer with NoBlackLayer");
+        Chk(!Atlas.RebaseWalk.UseBlackLayer(true, false, 33, 20) && Atlas.RebaseWalk.UseBlackLayer(false, true, 0, 5) && !Atlas.RebaseWalk.UseBlackLayer(false, true, 33, 20), "black: off = BlackLayerSkipMs as before");
     }
 
     static int Main(string[] args)

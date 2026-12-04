@@ -50,7 +50,7 @@ namespace Atlas
         struct Loc { public object H; public FieldInfo F; public int I; public LocBox P; }
         sealed class Rec { public Loc L; public float X, Z; }
         // per type: the walked fields, their keys and whether a collection field name says "key"
-        sealed class TypeInfo { public FieldInfo[] F; public string[] Key; public bool[] KeyName; public bool Inner; }
+        sealed class TypeInfo { public FieldInfo[] F; public string[] Key; public bool[] KeyName; public bool Inner; public bool[] Reach; }
 
         public sealed class Row { public string Key; public Kind Kind; public int Hits, Dropped, Inexact, Household; public float X, Z; }
 
@@ -97,7 +97,7 @@ namespace Atlas
             public new bool Equals(object a, object b) { return ReferenceEquals(a, b); }
             public int GetHashCode(object o) { return RuntimeHelpers.GetHashCode(o); }
         }
-        struct Work { public object O; public string Label; public bool Hh, Keyed; public int Depth; public Type R; }
+        struct Work { public object O; public string Label; public bool Hh, Keyed; public int Depth; }
 
         // settings
         public float X0, X1, Z0, Z1;
@@ -111,13 +111,9 @@ namespace Atlas
         // results
         public int Objects, Roots, StaticTypes, StaticFields, UnreadTypes, UnreadFields, Fields, InWindow, Moved, Skipped, Mismatches, Errors, DepthCut;
         int mDepth = -1;   // depth of the object being visited; roots and statics are pushed at depth 0
-        // Registry (docs/022 §8.8.29, [Rebase] RdRegistry): the root (or static) type every queued object was first
-        // reached from, the types and the deepest object depth where a non-leave hit was found, and every root type seen.
-        // A walk of only those root types (plus types not seen) and statics, to that depth, sees the same hits on the same
-        // heap: every object on the census path from its root lies at depth <= the hit's depth (BFS), so it is reached.
-        Type mRoot;
-        public readonly Dictionary<Type, bool> HitRoots = new Dictionary<Type, bool>(), RootTypes = new Dictionary<Type, bool>();
-        public int HitDepth;
+        // Registry (docs/022 §8.8.29, [Rebase] RdRegistry): Prune skips every field and array whose declared type cannot
+        // lead to a position by type metadata (CanReach); the registry walk also skips such roots and static types
+        public bool Prune;
         public bool Truncated;
         public readonly Dictionary<string, Row> Rows = new Dictionary<string, Row>();
         public int Ms, Slices = 1, MaxSliceMs;
@@ -163,7 +159,6 @@ namespace Atlas
                 Roots++;
                 bool hh = true;
                 try { hh = scope == null || scope(r); } catch (Exception) { hh = true; }
-                mRoot = r.GetType(); RootTypes[mRoot] = true;
                 Push(r, null, hh, false);
             }
             Drain();
@@ -180,7 +175,7 @@ namespace Atlas
             if (mDepth + 1 > MaxDepth) { DepthCut++; return; }
             if (mSeen.Count >= MaxObjects) { Truncated = true; return; }
             mSeen[o] = true;
-            Work w; w.O = o; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Depth = mDepth + 1; w.R = mRoot;
+            Work w; w.O = o; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Depth = mDepth + 1;
             mQ.Enqueue(w);
         }
 
@@ -207,7 +202,7 @@ namespace Atlas
                 Work w = mQ.Dequeue();
                 Objects++;
                 if (!Slice()) { mQ.Clear(); return; }
-                mDepth = w.Depth; mRoot = w.R;
+                mDepth = w.Depth;
                 try { Visit(w); } catch (Exception) { Errors++; }
                 mDepth = -1;
             }
@@ -259,7 +254,7 @@ namespace Atlas
             if (a != null)
             {
                 Type et = t.GetElementType();
-                if (et.IsPrimitive || et.IsEnum || et == typeof(string)) return;
+                if (et.IsPrimitive || et.IsEnum || et == typeof(string) || (Prune && !CanReach(et))) return;
                 string lab = w.Label ?? t.FullName + "[]";
                 if (!lab.EndsWith("[]")) lab += "[]";
                 if (a.Rank != 1) return;   // shortcut: multi-dimensional arrays are not walked (none seen holding positions); a census hit would add them
@@ -274,8 +269,10 @@ namespace Atlas
             }
             TypeInfo ti = FieldsOf(t);
             string innerKey = ti.Inner ? (w.Label ?? t.FullName) + "[]" : null;
+            if (Prune && ti.Reach == null) { bool[] re = new bool[ti.F.Length]; for (int i = 0; i < re.Length; i++) re[i] = CanReach(ti.F[i].FieldType); ti.Reach = re; }
             for (int i = 0; i < ti.F.Length; i++)
             {
+                if (Prune && !ti.Reach[i]) continue;
                 Fields++;
                 object v = ti.F[i].GetValue(o);
                 if (v == null) continue;
@@ -343,7 +340,6 @@ namespace Atlas
             }
             row.Hits++;
             if (hh) row.Household++;
-            if (row.Kind != Kind.Leave && mRoot != null) { HitRoots[mRoot] = true; if (mDepth > HitDepth) HitDepth = mDepth; }
             bool exact = Exact(x, Dx) && Exact(z, Dz);
             if (!exact) row.Inexact++;
             if (!In((float)(x + Dx), (float)(z + Dz))) row.Dropped++;
@@ -408,7 +404,6 @@ namespace Atlas
             try { fs = t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly); }
             catch (Exception) { Errors++; return; }
             bool any = false, init = t.TypeInitializer != null, unread = false;
-            mRoot = t;
             foreach (FieldInfo f in fs)
             {
                 if (f.IsLiteral) continue;
@@ -436,20 +431,132 @@ namespace Atlas
 
         // ---- registry (§8.8.29) ----
 
-        // the roots a registry walk visits: types with a hit in the census, and types the census never saw as a root
-        // shortcut: a holder created later under a root type the census saw without a hit is missed until the next
-        // census (the background census reruns; RdRegistry=2 compares with the full walk). Upgrade: per-type create hooks.
-        public static List<object> RegistryRoots(IEnumerable<object> all, RebaseWalk census)
+        // The registry is type metadata, not a census: a root, static type, field or array is skipped only when no object
+        // of its declared type, or of any loaded type that can stand in it, can lead to a position through the fields the
+        // walk follows. A skipped object's whole subgraph is then position-free, so the walk sees every hit from the same
+        // parent, in the same BFS order, with the same household flag: the rows, counts and the shift record equal the full
+        // walk's on any heap, including holders created after any earlier walk (docs/022 §8.8.29 item 1, proof there).
+        // Conservative where metadata cannot bound the runtime type: object, delegates, generic interfaces, any type an
+        // open generic type derives from, anything an array can stand in, and every non-sealed type when an assembly's
+        // types could not all be read. Rebuilt when the number of loaded assemblies changes.
+        static readonly Dictionary<Type, bool> sReach = new Dictionary<Type, bool>(), sOpen = new Dictionary<Type, bool>();
+        static readonly Dictionary<Type, List<Type>> sSubs = new Dictionary<Type, List<Type>>();
+        static int sAsm = -1;
+        static bool sUnknown;
+        public static int IndexedTypes;
+        // builds the subtype index when the set of loaded assemblies changed; yield (may be null) runs between assemblies
+        public static void Index(Tick yield)
         {
-            List<object> l = new List<object>();
-            foreach (object o in all) { if (o == null) continue; Type t = o.GetType(); if (census.HitRoots.ContainsKey(t) || !census.RootTypes.ContainsKey(t)) l.Add(o); }
-            return l;
+            Assembly[] asms = AppDomain.CurrentDomain.GetAssemblies();
+            if (asms.Length == sAsm) return;
+            sReach.Clear(); sOpen.Clear(); sSubs.Clear(); sUnknown = false; IndexedTypes = 0;
+            foreach (TypeInfo ti in sFields.Values) ti.Reach = null;
+            List<Type[]> all = new List<Type[]>();
+            foreach (Assembly a in asms)
+            {
+                Type[] ts;
+                try { ts = a.GetTypes(); } catch (ReflectionTypeLoadException e) { ts = e.Types; sUnknown = true; } catch (Exception) { sUnknown = true; continue; }
+                all.Add(ts);
+                foreach (Type t in ts) if (t != null && t.ContainsGenericParameters) foreach (Type b in Bases(t)) if (b != t) sOpen[b.ContainsGenericParameters ? (b.IsGenericType ? b.GetGenericTypeDefinition() : typeof(object)) : b] = true;
+                if (yield != null) yield();
+            }
+            foreach (Type[] ts in all)
+                foreach (Type t in ts)
+                {
+                    if (t == null || t.ContainsGenericParameters) continue;
+                    IndexedTypes++;
+                    foreach (Type b in Bases(t))
+                    {
+                        if (b == t || b.IsSealed || sOpen.ContainsKey(b) || (b.IsGenericType && sOpen.ContainsKey(b.GetGenericTypeDefinition()))) continue;
+                        List<Type> l; if (!sSubs.TryGetValue(b, out l)) sSubs[b] = l = new List<Type>();
+                        l.Add(t);
+                    }
+                }
+            sAsm = asms.Length;
         }
-        public static List<Type> RegistryStatics(IEnumerable<Type> all, RebaseWalk census)
+        // no iterator methods here: the game's mscorlib lacks what csc's iterators call
+        static List<Type> Bases(Type t)
         {
             List<Type> l = new List<Type>();
-            if (all != null) foreach (Type t in all) if (census.HitRoots.ContainsKey(t)) l.Add(t);
+            for (Type b = t; b != null; b = b.BaseType) l.Add(b);
+            l.AddRange(t.GetInterfaces());
             return l;
+        }
+        // true: the type can hold the subtypes the metadata cannot list
+        static bool Open(Type x)
+        {
+            if (x.IsValueType || x.IsArray || x.IsSealed) return false;
+            if (sUnknown || x.IsInterface && x.IsGenericType || x.IsAssignableFrom(typeof(object[]))) return true;
+            return sOpen.ContainsKey(x) || x.IsGenericType && sOpen.ContainsKey(x.GetGenericTypeDefinition());
+        }
+        // the types a value of type x can lead to in one step of the walk
+        static List<Type> Edges(Type x)
+        {
+            List<Type> e = new List<Type>();
+            if (x.IsPrimitive || x.IsEnum || x.IsPointer || x == typeof(string) || x == typeof(RebaseWalk)
+                || typeof(MemberInfo).IsAssignableFrom(x) || typeof(Assembly).IsAssignableFrom(x) || typeof(Module).IsAssignableFrom(x)) return e;   // never pushed
+            if (x.IsArray) { e.Add(x.GetElementType()); return e; }
+            foreach (FieldInfo f in FieldsOf(x).F) e.Add(f.FieldType);
+            List<Type> l;
+            if (!x.IsValueType && !x.IsSealed && sSubs.TryGetValue(x, out l)) e.AddRange(l);
+            return e;
+        }
+        // can a value of declared type t lead to a Vector3 or Matrix44 (the index is built on first use)
+        public static bool CanReach(Type t)
+        {
+            if (sAsm < 0) Index(null);
+            bool r;
+            if (sReach.TryGetValue(t, out r)) return r;
+            Dictionary<Type, bool> seen = new Dictionary<Type, bool>();
+            Queue<Type> q = new Queue<Type>();
+            seen[t] = true; q.Enqueue(t);
+            while (q.Count > 0)
+            {
+                Type x = q.Dequeue();
+                if (sReach.TryGetValue(x, out r)) { if (r) { sReach[t] = true; return true; } continue; }   // known false: its closure is too
+                if (IsPos(x) || x.ContainsGenericParameters || typeof(Delegate).IsAssignableFrom(x) || Open(x)) { sReach[t] = true; return true; }
+                foreach (Type y in Edges(x)) if (!seen.ContainsKey(y)) { seen[y] = true; q.Enqueue(y); }
+            }
+            foreach (Type x in seen.Keys) sReach[x] = false;   // the whole closure was explored: none of it reaches
+            return false;
+        }
+        // the roots a registry walk visits: those whose type can reach a position
+        public static List<object> RegistryRoots(IEnumerable<object> all)
+        {
+            Index(null);
+            List<object> l = new List<object>();
+            foreach (object o in all) if (o != null && CanReach(o.GetType())) l.Add(o);
+            return l;
+        }
+        // the static types it visits: a static field that can reach a position, or one behind a type initializer (counted
+        // unread by the walk, as in the full walk)
+        public static List<Type> RegistryStatics(IEnumerable<Type> all)
+        {
+            Index(null);
+            List<Type> l = new List<Type>();
+            if (all == null) return l;
+            foreach (Type t in all)
+            {
+                if (t == null || t.ContainsGenericParameters) continue;
+                FieldInfo[] fs;
+                try { fs = t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly); } catch (Exception) { l.Add(t); continue; }
+                bool init = t.TypeInitializer != null;
+                foreach (FieldInfo f in fs)
+                {
+                    Type ft = f.FieldType;
+                    if (f.IsLiteral || ft.IsPrimitive || ft.IsEnum || ft == typeof(string) || ft.IsPointer) continue;
+                    if (init || CanReach(ft)) { l.Add(t); break; }
+                }
+            }
+            return l;
+        }
+
+        // §8.8.29 item 2 / 5: the black layer before a slide. NoBlackLayer on the normal path (SplitRender on, HoldMain off):
+        // none. Otherwise (the HoldMain path) BlackLayerSkipMs: none when the previous in-window part took < skipMs ms.
+        public static bool UseBlackLayer(bool noBlack, bool splitPath, int skipMs, int lastInWindowMs)
+        {
+            if (noBlack && splitPath) return false;
+            return !(skipMs > 0 && lastInWindowMs >= 0 && lastInWindowMs < skipMs);
         }
         // the same verdict: every row with the same kind and the same hit, dropped, inexact and household counts; null = equal
         public static string Diff(RebaseWalk a, RebaseWalk b)
