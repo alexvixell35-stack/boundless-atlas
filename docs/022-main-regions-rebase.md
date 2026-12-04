@@ -3797,6 +3797,59 @@ a -128 round trip: marks, arm, way out rounds and leaves the outside one, 0 mism
 way out only for the 23 linked root shapes. A mutation (arm off) fails two of them. `RB_VERSION` 16. Rebase
 self-check 856/856 (on main d0597b0) in all three asi-selfcheck runs.
 
+### 8.8.41 Rd: 7 pond-set keys, unset sentinels, the world lot's frame, a name family (2026-12-04, branch `bugfix/rd-classify-families-1204`; offline only, no game run)
+
+Live failure (queue `atlas-knowncases-rerun-1204`, job `atlas-kc-gridkeys`, AtlasPondSet, 03:28 PHT): the native
+one-way precheck for (-256, 0) passed (17 objects parked, G keys erased in pass Rt, unmapped holders 0, `RESULT
+CHECKED`), then the script half refused: `unclassified script positions: 27 hits in 7 fields`.
+
+**Classification** (decompiled Steam 1.67 scripts, local only; writers and readers read):
+
+| Key | Class | Why |
+|---|---|---|
+| DynamicSimFootprint.mDynamicFootprintVertices[], mDynamicTurnHelperFootprintVertices[] | derived | scratch: the Enabled setter rewrites every vertex from PositionOnFloor right before its only reader, Route.AddDiscourageFootprint / AddPrivateFootprint; the native footprint is the live copy and moves with the native passes [verified]. A household Sim's footprint is the native one; the managed array is rebuilt from the Sim's own (shifted) position on its next enable |
+| Sprinkler.mDiscourageFootprintPoints[] (sibling, not seen live) | shift | built once from the object, read later by SetPuddles: a world polygon [verified]. So "footprint = derived" is not a family rule |
+| ScenePickArgs.mWorldPos, mDisplayPos | shift if `mObjectType` | the last mouse picks (SceneMgrWindow, SceneWindow), read by PickObjectTask, hover and the camera lerp; `ScenePickObjectType.None` (0) = no pick [verified]. Not transient enough for "leave": PickObjectTask reads a cached pick |
+| GameObjectHit.mPoint | shift if `mType` | held by InteractionInstanceParameters and queued GoHere / terrain interactions as their target (317 `Hit.mPoint` readers); `GameObjectHitType.None` (0) = no hit (NoHit, default) [verified]. So "*Hit = transient" is false |
+| CareerSelectionModel.mPrevPosition (+ MapTagPickerDialog, OpportunityDialog, same code) | shift zero-unset | camera target saved by CameraController.GetTarget() while the dialog shows a location, restored on the way back [verified]; all-zero = never written [inferred, I-022-149] |
+| SnowWaterFight+PlayWith+Definition.mHitPosition | leave | scratch: set from `parameters.Hit.mPoint` at the top of Test, read in the same Test chain [verified] |
+
+**Unset sentinels.** The walk took (0, 0) as a world position: with the window from x = 0, (0, 0) is in the dropped
+column of a -256 step (4 pick rows, the hit and the camera row were all (0, 0)). A value is now unset only when proven:
+`shift <key> if <field>`: shifted only while the holder's tag field is set, else the leave row `<key> (<field> unset)`
+(struct holders are read through their container); `shift <key> zero-unset`: x, y and z all +0 bit for bit is the
+never-written default, leave row `<key> (zero, unset)`. Without a row option (0, 0, 0) stays a world position (counted
+in the dropped column, refuses), as before.
+
+**World lot.** Corners.mPoints[] (0, 0) was in the dropped column too: the world lot's corners, position and entry
+point come from World.GetTerrainExtents() (UpdateLotPosition, world branch) [verified], and were shifted with the
+ordinary lots. The terrain extents are the window's and do not move with a slide [inferred: same bounds logged before
+and after]. Rebase passes the world lot's `mPosition`, its mLotEntryPnts array and its Corners.mPoints array as fixed
+holders: rows `<key> (world frame)`, leave.
+
+**Family rule.** A key not in the table whose field name ends in Fwd, Forward, Direction, Dir, Normal, Color(s),
+Colour(s) or Rotation, or is `Up`, is leave; its `Rd row` ends `[family direction|colour|rotation]` [inferred: names;
+the 61 such Vector3 fields of the 1.67 scripts are all directions, colours or rotations, 9 read and verified]. The
+families the brief proposed fail verification: *Args and *Hit carry live world positions (above), footprint arrays are
+derived for Sims but shift for sprinklers. The struct key itself is the type family: every holder of a GameObjectHit or
+ScenePickArgs maps to the same row.
+
+**Unknown keys stay refused.** Treating an unknown key as world-absolute was not built: a round trip proves only that
++d/-d is exact, not that the value is a position (VisualEffect.mFwd (0, 1) is inside the window and round-trips
+exactly). An unclassified key keeps refusing and logs its `Rd row`.
+
+**Next refusal (known, not fixed here).** The same census counted `unread 18787 in 9193 types` (statics behind type
+initializers, I-022-43). With the 7 keys classified the precheck reaches that check and refuses `statics behind type
+initializers not read`. Cheap first step: skip unread statics whose declared type cannot reach a position
+(`CanReach`, the registry's proof); the rest needs a "type initializer already ran" test (Mono vtable flag, native).
+
+Self-check `tools/selftest/rebasewalk`: 78 checks (new: all 25 + 7 live keys classified, tagged hits, zero-unset,
+(0, 1, 0) not unset, zero without the option still dropped, one-way and +d/-d on tagged values, world-frame holders,
+the family rule).
+
+- I-022-149 A camera target saved by CameraController.GetTarget() is never exactly (0, 0, 0), so an all-zero
+  mPrevPosition (CareerSelectionModel, MapTagPickerDialog, OpportunityDialog) is the never-written default.
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,
