@@ -45,6 +45,33 @@ waypoint command in CAW's managed code, only the "Lot Center Waypoints" terrain 
 Open [inferred]: spline length limits (32 m pieces are within what a mouse user makes), whether a junction's port
 lies within the snap range of a road end placed at its centre, junction rotation convention.
 
+### 1.1 Why CAW refuses a piece (2026-12-04, first road run) [verified, disassembly]
+
+`WorldTerrain.CreateRoadSpline` is native (`Sims3Common.dll` export `WorldTerrainWrap_CreateRoadSpline` 0x109959C0 ->
+0x10146BB0): it builds the spline (0x1013D480, vtable 0x10A74008), then calls vtable +0x5C (0x1013E810); true = the
+spline is deleted and null returned, which `SubmitUndoCommand` reports as false. 0x1013E810 tests every pair of the
+spline's own surface quads (list +0x194, 64 bytes each, built by 0x1013F120 from the centre samples +0x184 at half width
+6.0 m for a road `[0x10BB838C]`, 1.0 m for a footpath `[0x10BB8390]`), each pulled 0.05 m in along its edges
+(0x1013C1C0): bounding boxes, then corner-in-quad, then a polygon clip; any overlap = refused. Other roads, lots,
+slope and water play no part. So a piece is refused when it turns tighter than its half width (the inner edge folds)
+or doubles back. Reading the knots as a cubic Bezier (start, handle, handle, end) matches the first road run
+(`slide-4096-roads-20261204-101917`, step 337): pieces 1-4 (minimum radius 74 m and up) accepted, piece 5 (4.0 m)
+refused [inferred: one refused piece].
+
+What made such pieces: `seam-roads.ts` passed each source piece's four knots as path points, so the host laid pieces
+through the handles (piece 5 ran from one handle to the next), and a seam connector that leaves a dead end backwards
+turned at a hairpin. Also EA's worlds and CAW's own end snap (k2 15 m out) leave pieces whose handles overshoot: 34 of
+721 road pieces and 24 of 311 footpath pieces of the WN2 carry would be refused as they stand.
+
+`tools/caw/road-geom.ts` holds the check: `hostPieces` (the host's knots, in step with `Road()`), `folds` (CAW's quad
+test at 1.1 x the half width, quads every metre or less), `fair` (points every 12 m, the points around the first
+refused piece smoothed until none is; ends fixed, so a gate half stays on its side), `tame` / `curvePts` (a source chain
+as points along its curve, overshooting handles cut to a third of the chord). `seam-roads.ts plan` lays every road that
+way (rule R2) and refuses a job with a piece that fails; `caw-run.ts` refuses such a job before CAW starts. On the WN2
+carry: the old job had 316 of 488 road steps with a refused piece, the new one none; the laid curves move p50 0.6 m,
+p90 6 m, max 22 m (the connector's hairpin) from the old paths; road centre samples inside a lot 37 -> 10. 4 m points
+were too dense: the host spreads a bend over 0.4 x the spacing, so 20-degree turns made 5.8 m kinks.
+
 ## 2. Roads for the two worlds
 
 - **8192 m strip world.** The strip generator keeps the template's content in the origin 4096 m and maps chunks
@@ -149,6 +176,8 @@ For MR-2 a split output exists in the scratch folder of this session (`AtlasFlat
 | V-032-2 | CAW's `Sims3Common.dll` has the game's paint sites with the same bytes and stack layout at 7 sites (addresses §3) | capstone, byte checks; self-check install on the real image | verified |
 | V-032-3 | Physics root `0x10ABF334` has one reader, `fld` at `0x10477547` | full-image scan for the address | verified |
 | V-032-4 | The size list at RVA `0x17E70` is 256..2048 in the copy's `CAW.exe` | self-check on the mapped image | verified |
+| V-032-5 | CAW refuses a road piece only when its own surface quads (half width 6 m road, 1 m footpath) overlap each other | disassembly of `Sims3Common.dll` 0x10146BB0, 0x1013E810, 0x1013F120 (§1.1) | verified |
+| I-032-6 | The four knots are a cubic Bezier | one refused and four accepted pieces of the first run match | inferred |
 | I-032-1 | Snapping a road's first piece (port 0) to a junction works like the tool's last-piece snap | symmetry of the API; not run | inferred |
 | I-032-2 | Saver map class = reader map class (tile count at `+0x18`) | same owner field `[+0xC]`, reader compare | inferred |
 | I-032-3 | The harness host maps `CAW.exe` as an image (SizeList there) | not checked; the log line says | inferred |
