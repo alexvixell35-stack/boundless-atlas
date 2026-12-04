@@ -320,6 +320,7 @@ namespace Atlas
                     }
                 }
                 catch (Exception e) { PagedLots.Say("p1: RESULT FAIL command threw " + e.GetType().Name + ": " + e.Message); }
+                try { Predict.SampleTick(); } catch (Exception) { }   // [Stream] TickGateMs (docs/050 PS-5): off = returns at once
                 Simulator.Sleep(10);
             }
             Simulator.DestroyObject(ObjectId);

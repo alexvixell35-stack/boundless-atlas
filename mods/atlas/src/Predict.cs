@@ -55,7 +55,7 @@ namespace Atlas
         static readonly PredictCore.Ids sViewerIds = new PredictCore.Ids();
         static readonly Dictionary<ulong, bool> sWarmed = new Dictionary<ulong, bool>();
         static PredictCore.Pick sHead;
-        static bool sStarted, sWasDemoting;
+        static bool sStarted, sWasDemoting, sTickHeld;
         static int sHeadroom = -1;
         static ulong sHeadroomUs, sSummaryUs, sCamUs;
         static float sCamX, sCamZ;
@@ -92,6 +92,23 @@ namespace Atlas
             }
             catch (Exception) { return false; }
             return PredictCore.SpeculativeAllowed(live, paused, cas, build, Rebase.Busy);
+        }
+
+        // PS-5 tick gate ([Stream] TickGateMs, docs/050 §12.4): from the P1 poll task, one sim tick timed per loop feeds the
+        // budget's average, and no speculative page-in starts while the average is above the gate. Off (0, the default):
+        // no tick is timed, the budget never saw a sample and passes as before. Reactive (household) page-ins never wait.
+        public static void SampleTick()
+        {
+            if (!AtlasNative.Has(AtlasNative.kStream) || !AtlasNative.Has(AtlasNative.kP1)) return;   // never call a missing internal call (icall-guard-check)
+            int gate;
+            try { gate = Native.StreamCfg(0) == 1 ? Native.StreamCfg(14) : 0; } catch (Exception) { return; }
+            if (gate <= 0 || !Allowed()) return;   // paused, CAS, build mode: those ticks say nothing about play
+            sBudget.TargetTickMs = gate;
+            sBudget.Sample((float)PagedLots.Tick());   // one yield: back on the next tick
+            bool held = sBudget.AvgTick > gate;
+            if (held == sTickHeld) return;
+            sTickHeld = held;
+            if (sLim.Take("tick-gate", kLines)) Say("atlas:stream tick-gate " + (held ? "hold" : "clear") + " avg=" + sBudget.AvgTick.ToString("F1") + " ms TickGateMs=" + gate);
         }
 
         // the why strings of speculative page-ins start with "predict": Born counts them as not household
