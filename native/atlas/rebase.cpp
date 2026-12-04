@@ -2352,6 +2352,7 @@ static bool SelfCheck() {
     SelfCheckPageShift();
     SelfCheckStaticInit();
     SelfCheckRdDirty();
+    SelfCheckTl();
     g_seamTaken = c0; g_seamRestored = c1; g_seamDropped = c2; g_seamUndone = c3; }
 
   free(objItems); free(shItems); free(lItems); free(g_snap); g_snap = NULL; g_capSnap = 0;
@@ -3897,6 +3898,8 @@ static DWORD WINAPI Boot(LPVOID) {
     { "Atlas.RebaseNative::StripPending", (const void*)IcStripPending },
     { "Atlas.RebaseNative::StaticInit", (const void*)IcStaticInit },
     { "Atlas.RebaseNative::DirtyArm", (const void*)IcDirtyArm }, { "Atlas.RebaseNative::DirtyRead", (const void*)IcDirtyRead },
+    { "Atlas.RebaseNative::ObjSpan", (const void*)IcObjSpan }, { "Atlas.RebaseNative::StaticSpan", (const void*)IcStaticSpan },
+    { "Atlas.RebaseNative::SimFrame", (const void*)IcSimFrame }, { "Atlas.RebaseNative::TaskLocals", (const void*)IcTaskLocals } };
   const int nIc = (int)(sizeof kIcs / sizeof kIcs[0]);
   if (!AtlasIcallsAdd(kIcGroupRebase, "rebase", kIcs, nIc)) { Log("SKIP internal calls not registered"); return 0; }
   g_enabled = 1;
