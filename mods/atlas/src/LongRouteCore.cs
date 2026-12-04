@@ -133,4 +133,39 @@ namespace Atlas
             return Make(kEnd, 0f, 0f, false, ok ? "no-corridor" : "route-refused");
         }
     }
+
+    // Pure rule of the LR-6 auto-start (docs/046 §4.12): does one of EA's own plan requests open a trip? EA hands the
+    // request's point to Route.AboutToPlanCallback before its planner runs. The point is in the window frame and the
+    // window's size is read at the call: no world-size constant.
+    public static class LongRouteAutoCore
+    {
+        public const int kPass = 0;   // EA's request as it is: goal in the window, bad numbers, or no Sim on foot
+        public const int kNpc = 1;    // far goal of a Sim outside household scope: refused, EA unchanged (docs/046 §3.3)
+        public const int kSame = 2;   // the Sim's open trip already goes there
+        public const int kStart = 3;  // open a trip to the goal
+
+        static bool Bad(float v) { return float.IsNaN(v) || float.IsInfinity(v); }
+
+        // the point lies outside the window (its edge line is inside, as in LongRouteCore.Pick). Bad numbers are never
+        // far: EA's own result stands
+        public static bool Far(float px, float pz, float w, float h)
+        {
+            if (Bad(px) || Bad(pz) || Bad(w) || Bad(h) || !(w > 0f) || !(h > 0f)) return false;
+            return px < 0f || pz < 0f || px > w || pz > h;
+        }
+
+        // far: Far() of the request's point. walker: the route's follower is a Sim. household: household, selected or
+        // unknown scope. gx, gz the goal and tripX, tripZ the goal of the Sim's open trip, world metres.
+        public static int Decide(bool far, bool walker, bool household, bool hasTrip, float tripX, float tripZ, float gx, float gz)
+        {
+            if (!far || !walker || Bad(gx) || Bad(gz)) return kPass;
+            if (!household) return kNpc;
+            if (hasTrip)
+            {
+                float dx = tripX - gx, dz = tripZ - gz;
+                if (dx * dx + dz * dz <= LongRouteCore.kReachedM * LongRouteCore.kReachedM) return kSame;   // NaN: not the same
+            }
+            return kStart;
+        }
+    }
 }

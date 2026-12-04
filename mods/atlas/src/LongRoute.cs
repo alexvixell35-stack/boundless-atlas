@@ -108,8 +108,59 @@ namespace Atlas
         // the selected Sim as the player left it (read, never set)
         public static string GoSelected(float gx, float gz) { return Go(PlumbBob.SelectedActor, gx, gz); }
 
+        // ---- LR-6 auto-start ([LongRoute] Drive=1, docs/046 §4.12) ----
+        // EA's own plan entry: ScriptCore's Route.Plan, PlanFromPoint, Replan and ReplanFromPoint, the four callers of the
+        // native planner, call the static delegate Route.AboutToPlanCallback(route, kind, point) first [verified, decompile; EA's bunk bed
+        // joins the same delegate]. No method is swapped. A household-scope Sim's request for a point outside the window
+        // opens a trip (Go); EA's plan then runs unchanged. An NPC's far request is counted and left to EA (and to the
+        // LR-5 guard). The rule is LongRouteAutoCore.Decide. Cars and boats are not Sims: untouched (walk only).
+        // shortcut: the request that opened the trip still fails in EA's way and is not resumed at the goal, and a
+        // caller that asks again after its trip ended opens a new one; the leg loop inside DoRoute (docs/046 §3.2)
+        // replaces this when it is built.
+        static bool sAuto;
+        static int cAutoFar, cAutoStart, cAutoSame, cAutoNpc, cAutoRefused, cAutoFault;
+
+        internal static void AutoArm()
+        {
+            if (sAuto || !AtlasNative.Has(AtlasNative.kLongRoute)) return;   // never call a missing internal call
+            try { if (LongRouteNative.DriveOn() != 1) return; } catch (Exception) { return; }
+            Route.AboutToPlanCallback = (Route.AboutToPlanDelegate)Delegate.Combine(Route.AboutToPlanCallback, new Route.AboutToPlanDelegate(OnAboutToPlan));
+            sAuto = true;
+            if (!sQuitHooked) { sQuitHooked = true; World.OnWorldQuitEventHandler += delegate { DriveQuit(); }; }
+            AtlasNative.Say("atlas:longroute auto on: EA's plan entry (Route.AboutToPlanCallback), household scope only");
+        }
+
+        static void OnAboutToPlan(Route r, string kind, Vector3 pt)
+        {
+            try
+            {
+                if (r == null) return;
+                Rect e = World.GetTerrainExtents();
+                if (!LongRouteAutoCore.Far(pt.x, pt.z, e.Width, e.Height)) return;   // every ordinary plan ends here
+                cAutoFar++;
+                IScriptProxy p = r.Follower;
+                Sim s = p == null ? null : p.Target as Sim;
+                bool walker = s != null && !s.HasBeenDestroyed;
+                float ox, oz, w, h;
+                Window(out ox, out oz, out w, out h);
+                float gx = pt.x + ox, gz = pt.z + oz;
+                Rec open = null;
+                if (walker) sTrips.TryGetValue(s.ObjectId.Value, out open);
+                int d = LongRouteAutoCore.Decide(true, walker, walker && Rebase.HouseholdScope(s), open != null, open == null ? 0f : open.T.GoalX, open == null ? 0f : open.T.GoalZ, gx, gz);
+                if (d == LongRouteAutoCore.kNpc) cAutoNpc++;
+                else if (d == LongRouteAutoCore.kSame) cAutoSame++;
+                if (d != LongRouteAutoCore.kStart) return;
+                string rc = Go(s, gx, gz);
+                if (rc == "started") cAutoStart++;
+                else if (cAutoRefused++ >= 8) return;   // the first refusals are logged, the rest counted
+                AtlasNative.Say("atlas:longroute auto sim=0x" + s.ObjectId.Value.ToString("X16") + " kind=" + kind + " goal=" + (int)gx + "," + (int)gz + " rc=" + rc);
+            }
+            catch (Exception) { cAutoFault++; }   // never into EA's plan
+        }
+
         static void DriveQuit()
         {
+            if (cAutoFar > 0) AtlasNative.Say("atlas:longroute auto quit: far " + cAutoFar + ", started " + cAutoStart + ", same " + cAutoSame + ", npc " + cAutoNpc + ", refused " + cAutoRefused + ", faults " + cAutoFault);
             if (cTrips > 0) AtlasNative.Say("atlas:longroute drive quit: trips " + cTrips + ", arrived " + cArrived + ", ended " + cEnded + ", pushes " + cPushes + ", open " + sTrips.Count);
             sTrips.Clear();
             if (sTask != null) sTask.Running = false;
@@ -229,6 +280,7 @@ namespace Atlas
             Halt();
             if (!AtlasNative.Decided("longroute", AtlasNative.kLongRoute, Start)) return;  // not known yet (docs/031 §16.2): retried
             if (!AtlasNative.Has(AtlasNative.kLongRoute)) return;  // never call a missing internal call (AtlasNative.cs)
+            LongRouteLegs.AutoArm();   // LR-6 auto-start: its own switch (Drive), whatever Guard says
             try { if (LongRouteNative.GuardOn() != 1) return; } catch (Exception) { return; }
             sInstance = new LongRouteTask();
             Simulator.AddObject(sInstance);

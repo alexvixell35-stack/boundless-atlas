@@ -46,6 +46,16 @@ const mutants: [string, string, string][] = [
   ['LongRouteCore.Pick(ok ? hops : null, ok ? count : 0,', 'LongRouteCore.Pick(hops, count,', 'hops of a refused call used'],
   ['|| t.WaitOx != ox || t.WaitOz != oz) {', ') {', 'a slide does not restart the wait'],
   ['t.WaitSince = -1; t.InFlight = true; t.Final = true;', 't.WaitSince = -1; t.InFlight = true; t.Final = false;', 'the final plan is taken for a leg'],
+  ['if (!household) return kNpc;', '', 'auto: an NPC gets a trip'],
+  ['return px < 0f || pz < 0f || px > w || pz > h;', 'return px < 0f || px > w || pz > h;', 'auto: south edge not tested'],
+  ['return px < 0f || pz < 0f || px > w || pz > h;', 'return px < 0f || pz < 0f || px >= w || pz >= h;', 'auto: the edge line is far (Pick calls it direct)'],
+  ['Bad(w) || Bad(h) || !(w > 0f) || !(h > 0f)) return false;', 'Bad(w) || Bad(h)) return false;', 'auto: an empty window makes every goal far'],
+  ['if (Bad(px) || Bad(pz) || Bad(w)', 'if (Bad(w)', 'auto: a NaN point is far'],
+  ['if (!far || !walker || Bad(gx) || Bad(gz)) return kPass;', 'if (!far || Bad(gx) || Bad(gz)) return kPass;', 'auto: a car or boat gets a trip'],
+  ['if (!far || !walker || Bad(gx) || Bad(gz)) return kPass;', 'if (!walker || Bad(gx) || Bad(gz)) return kPass;', 'auto: a goal in the window opens a trip'],
+  ['if (!far || !walker || Bad(gx) || Bad(gz)) return kPass;', 'if (!far || !walker) return kPass;', 'auto: an unreadable goal opens a trip'],
+  ['if (dx * dx + dz * dz <= LongRouteCore.kReachedM * LongRouteCore.kReachedM) return kSame;', '', 'auto: the same request restarts the trip'],
+  ['if (hasTrip)', 'if (true)', 'auto: trip fields read without a trip'],
 ];
 const src = readFileSync(core, 'utf8').replace(/\r\n/g, '\n');  // patterns use \n; the working copy may be CRLF
 let caught = 0;

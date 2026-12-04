@@ -69,6 +69,29 @@ static class LongRouteTest
         Chk(End(LongRouteDriveCore.Next(null, false, 0, 0, ok, east, 6, 0, 0, W, W, 0), "no-trip"), "trip: none");
     }
 
+    // the auto-start rule (docs/046 §4.12): which of EA's plan requests opens a trip
+    static void Auto()
+    {
+        const int pass = LongRouteAutoCore.kPass, npc = LongRouteAutoCore.kNpc, same = LongRouteAutoCore.kSame, start = LongRouteAutoCore.kStart;
+        Chk(!LongRouteAutoCore.Far(0, 0, W, W) && !LongRouteAutoCore.Far(1000, 1000, W, W) && !LongRouteAutoCore.Far(W, W, W, W), "auto: in the window, its edge lines included: not far (as Pick's direct)");
+        Chk(LongRouteAutoCore.Far(W + 0.5f, 10, W, W) && LongRouteAutoCore.Far(10, W + 0.5f, W, W), "auto: past the east or the north edge: far");
+        Chk(LongRouteAutoCore.Far(-0.5f, 10, W, W) && LongRouteAutoCore.Far(10, -0.5f, W, W), "auto: past the west or the south edge: far");
+        Chk(!LongRouteAutoCore.Far(float.NaN, 10, W, W) && !LongRouteAutoCore.Far(10, float.PositiveInfinity, W, W) && !LongRouteAutoCore.Far(5000, 10, float.NaN, W), "auto: bad numbers are never far");
+        Chk(!LongRouteAutoCore.Far(5000, 10, 0, W) && !LongRouteAutoCore.Far(5000, 10, W, -1), "auto: an empty window (no world) makes nothing far");
+        Chk(LongRouteAutoCore.Far(5000, 10, 4096, 4096) && !LongRouteAutoCore.Far(4000, 10, 4096, 4096) && LongRouteAutoCore.Far(300, 10, 256, 256), "auto: the window size is the one read, not 2048");
+
+        Chk(LongRouteAutoCore.Decide(true, true, true, false, 0, 0, 5000, 1000) == start, "auto: household Sim, far goal, no trip: start");
+        Chk(LongRouteAutoCore.Decide(false, true, true, false, 0, 0, 1000, 1000) == pass, "auto: a goal in the window is EA's alone");
+        Chk(LongRouteAutoCore.Decide(true, false, true, false, 0, 0, 5000, 1000) == pass, "auto: a follower that is no Sim (car, boat): pass");
+        Chk(LongRouteAutoCore.Decide(true, true, false, false, 0, 0, 5000, 1000) == npc, "auto: an NPC's far goal is refused");
+        Chk(LongRouteAutoCore.Decide(true, true, false, true, 5000, 1000, 5000, 1000) == npc, "auto: an NPC with a trip left over is still refused");
+        Chk(LongRouteAutoCore.Decide(true, true, true, true, 5000, 1000, 5002, 1001) == same, "auto: the open trip already goes there (within the reached distance)");
+        Chk(LongRouteAutoCore.Decide(true, true, true, true, 5000, 1000, 5005, 1000) == start, "auto: another far goal replaces the trip");
+        Chk(LongRouteAutoCore.Decide(true, true, true, false, 0, 0, -1, 1) == start, "auto: no trip: the trip fields are not read");
+        Chk(LongRouteAutoCore.Decide(true, true, true, true, float.NaN, 1000, 5000, 1000) == start, "auto: a trip with an unreadable goal is not the same");
+        Chk(LongRouteAutoCore.Decide(true, true, true, false, 0, 0, float.NaN, 1000) == pass && LongRouteAutoCore.Decide(true, true, true, false, 0, 0, 5000, float.NegativeInfinity) == pass, "auto: an unreadable goal opens nothing");
+    }
+
     static int Main()
     {
         // a trip east along z = 1000 from (200, 1000) to (5000, 1000): entrances on every tile border, the last ones outside
@@ -138,6 +161,7 @@ static class LongRouteTest
         Chk(LongRouteCore.kKinds.Length == 5 && LongRouteCore.kKinds[LongRouteCore.kWait] == "wait", "kind names");
 
         Drive(east, fresh);
+        Auto();
         Console.WriteLine("longroute selftest: " + (fail == 0 ? "PASS" : "FAIL") + " (" + n + " checks, " + fail + " failed)");
         return fail == 0 ? 0 : 1;
     }

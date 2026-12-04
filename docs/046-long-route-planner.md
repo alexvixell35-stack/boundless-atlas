@@ -745,8 +745,8 @@ leaves that scope, is destroyed or loses its queue ends. No Sim is selected. A t
 every trip (G-502: no leg state in the save; a go-here already queued is EA's to save like any other).
 
 **What it does not do (deviations from §3.2, registered in G-721):**
-- EA's own route requests are **not hooked** (no funnel swap): nothing starts a trip by itself. In the sliding release
-  the player cannot click a goal outside the loaded window anyway; trips come from the harness or another mod.
+- EA's own route requests were **not hooked** here: nothing started a trip by itself. §4.12 adds the auto-start at
+  EA's plan entry (same switch); the leg loop inside `DoRoute` is still not built.
 - No alternative entrance after a failed leg (§3.2 step 3 asks the host once more): the trip ends.
 - Walk only. The H-2 window hold is the slide lane's P2 refusal; the driver does not pin the window, it waits.
 - The corridor call runs on the sim thread (about 0.3 ms for 9 tiles offline, not measured on a full set).
@@ -759,6 +759,59 @@ the window frame, hops of a refused call used, a slide not restarting the wait, 
 Game job (not written): T-L5 on `AtlasSlide4096` with `Drive=1`: after T-L5a, `GoSelected` to a spot in region (1,1)
 from region (1,0): `drive push ... leg` lines, a slide, further pushes, `drive end ... why=arrived`; a second run with
 the go-here cancelled by hand: `why=leg-ended-short` and no further push; an NPC: `npc`.
+
+### 4.12 LR-6 auto-start: EA's plan entry (2026-12-04, branch `feature/sims-next-1204`, offline, no game run)
+
+Rides `[LongRoute] Drive=1` (default off, needs `Legs=1`); no new switch, no native change (start line stays `lr=3`).
+
+**EA's route-request entry [verified, decompile of ScriptCore and SimIFace].** Every script route request ends in
+`ScriptCore.Route.Plan()`, `PlanFromPoint()`, `Replan()` or `ReplanFromPoint()`, the only four callers of the native
+planner: the 39 public `PlanTo...` helpers of `Sims3.SimIFace.Route` only fill the destination list and call the first
+two. Each of the four calls the public static delegate `Route.AboutToPlanCallback(route, kind, point)` before the
+native call (`kind` is "Plan", "Replan" or "ReplanFromPoint"); `point` is the request's destination point (the point of
+a point destination, a lot's inside point, the centre of a radial range, the position of a destination object; for a
+replan the destination of the earlier plan). EA's own bunk bed joins and
+leaves that delegate (`BunkBedContainer`), so a second subscriber is EA's intended use. `SimRoutingComponent.DoRoute`
+only follows a planned route: with a failed plan it runs `DoRouteFailureBehavior`, adds `RouteFailed` and answers false.
+
+**What is built.** `LongRouteLegs.AutoArm` (at world load, once per session, only with `Drive=1`) joins the delegate:
+no method swap, so nothing for `swap-target-check` and no clash with the crossing gate's `DoRoute` swap. Per request:
+
+1. One bounds test: the point against the terrain extents read at that call. Inside (edge lines included, as
+   `LongRouteCore.Pick`) or unreadable: return. Every ordinary plan ends here.
+2. The pure rule `LongRouteAutoCore.Decide`:
+
+| Case | Answer |
+|---|---|
+| the follower is no Sim (car, boat, other) | `pass`: EA alone (walk only, as §4.11) |
+| a Sim outside household scope (`Rebase.HouseholdScope` false) | `npc`: refused and counted; EA's plan and the LR-5 guard decide (§3.3) |
+| a household-scope Sim (household, selected, unknown scope) whose open trip already goes to that goal (within 4 m) | `same`: nothing new |
+| a household-scope Sim otherwise | `start`: `LongRouteLegs.Go(sim, goal in world metres)`, the §4.11 trip |
+
+EA's plan then runs unchanged on the far goal. In the sliding release the goal is past the world extents, where EA's
+closest-waypoint gather finds nothing and the plan fails with no path (§1, first row [verified]).
+
+**Limits (registered in G-721):**
+- The request that opened the trip still fails in EA's way (route fail) and is not resumed at the goal: the trip is a
+  go-here walk to the goal, the player or the caller asks again there. The leg loop inside `DoRoute` (§3.2 step 3)
+  removes this; it is not built.
+- A caller that asks again after its trip ended (no corridor, a cancelled leg) opens a new trip each time.
+- No H-2 hold, no alternative entrance, walk only: as §4.11.
+- Someone has to ask for a far point. The release's own UI cannot click one; a go-here kept across a slide, another
+  mod, or the harness can.
+
+Lines: `atlas:longroute auto on: EA's plan entry (Route.AboutToPlanCallback), household scope only` at arm;
+`atlas:longroute auto sim=0x.. kind=Plan goal=x,z rc=started` per trip opened (the first 8 refusals too); at world
+quit `atlas:longroute auto quit: far N, started N, same N, npc N, refused N, faults N`.
+
+Checks: `tools/selftest/longroute/run.ts` PASS 71 checks (16 new), 34 / 34 mutants (10 on this rule: an NPC gets a
+trip, a car gets one, an edge not tested, the edge line taken for far, an empty window, a NaN point or goal, a goal in
+the window, the same request restarting the trip, trip fields read without a trip). `build-mod.ts` builds.
+
+Game job (not written): T-L5b on `AtlasSlide4096` with `Drive=1`, after T-L5a: `auto on` at load; EA's go-here queued
+for the selected Sim to a point 500 m past the east extent: `auto sim=.. rc=started`, EA's route fail for that
+go-here, then `drive push` lines and `drive end .. why=arrived`; the same for an NPC: no `drive start`, `npc 1` in the
+quit line; a go-here inside the window: no `auto` line.
 
 ## 5. Hard stops
 
@@ -785,7 +838,7 @@ no realistic big-world judgments yet).
 | LR-3 | re-key-on-enter incl. §4.4 steps 3-7, `[RouteSnap]` discard | 5-8 | 1 (T-L2) |
 | LR-4 | host tile graph: entrances, per-tile distance tables, per-mode graphs, query (**built 2026-11-27, §4.8**) | 4-6 | 0 (offline vs full A*) |
 | LR-5 | native guard (option B): far goal refused + counter (**built 2026-11-27, §4.8**) | 1-2 | 0 |
-| LR-6 | script leg driver for walking (decision, leg loop, failure pass-through, household test) (**LR-6a and LR-6b built 2026-12-04, §4.10-4.11: corridor calls, leg rule, probe, explicit-trip driver; the funnel hook on EA's own route requests is left**) | 7-11 (about 4-6 left) | 2 (T-L4, T-L5) + 1 probe job (T-L5a) |
+| LR-6 | script leg driver for walking (decision, leg loop, failure pass-through, household test) (**LR-6a and LR-6b built 2026-12-04, §4.10-4.11: corridor calls, leg rule, probe, explicit-trip driver; §4.12: auto-start at EA's plan entry `Route.AboutToPlanCallback`; the leg loop inside `DoRoute` is left**) | 7-11 (about 4-6 left) | 2 (T-L4, T-L5) + 1 probe job (T-L5a) |
 | LR-7 | car and service-vehicle legs, off-screen exits handed to far-sim | 7-11 | 2 (T-L6) |
 | LR-8 | far-Sim arrival times from the tile graph into the far-sim state machine | 3-5 | 1 |
 | LR-9 | (**built 2026-11-27, §4.8**) cut module (region graph -> tiles, seam links), seam bands from square CAW window builds cut by the ring rule (`tools/seam-band.ts`, built 2026-11-27), block output shared with docs/047 CW-4 (CW-4's join becomes this module's output A) | 3-5 | 0 (+1 CAW job per window: 8 for a 4 x 4 block, checkerboard, §4.7.2) |
