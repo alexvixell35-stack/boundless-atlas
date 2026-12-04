@@ -42,6 +42,12 @@ static void SelfCheckMaskRt() {
     g_mk.slot = 0; const bool plain = MkSlotShift(0) == 64; g_mk.slot = 1;
     Chk(plain, "mask Rt: without a mask the frame is the window shift alone");
     SeamUndoRun(A3(R)); g_shift[0] = 0; MkHReset(); g_mk.slot = 1; g_r.mkSet = 0;
+    { // a chunk table that does not fit the armed grid (15 chunks over 2 cells) fails the pass and is not half moved
+      BYTE* a2; DWORD* t2; BYTE* R2 = FakeR(15, 8, &a2, &t2); static DWORD tmp2[120], c2[120]; memcpy(c2, t2, sizeof c2);
+      static RunState rs; memset(&rs, 0, sizeof rs); rs.nDirs = 2; rs.rt.R = A3(R2); rs.rt.w = 15; rs.rt.h = 8; rs.rt.tmp = tmp2;
+      const LONG odd0 = g_mkOdd; const int tt0 = g_ttActive; g_ttActive = 0;
+      Chk(RouteApply(rs, 64.0f, 0.0f) == 3 && g_mkOdd > odd0 && !memcmp(t2, c2, sizeof c2) && g_mkBack == 0, "mask Rt: a routing table that does not fit the armed grid fails the pass, nothing rotated");
+      g_mkOdd = odd0; g_ttActive = tt0; _aligned_free(R2); _aligned_free(a2); _aligned_free(t2); }
     _aligned_free(R); _aligned_free(area); _aligned_free(t); _aligned_free(R1); _aligned_free(a1); _aligned_free(t1); free(area0); }
   { // G keys: the shoreline tree (the step changes the order), the reverse map, the blocked buckets, the one-way erase
     auto e0 = g_gkRbErase; auto i0 = g_gkRbInsert; auto a0 = g_gkAlloc; auto fr0 = g_gkFree; auto be0 = g_gkBlkErase; auto bi0 = g_gkBlkInsert; const int tt0 = g_ttActive;

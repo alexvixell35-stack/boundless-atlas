@@ -1002,6 +1002,7 @@ static int RouteApply(RunState& r, float dx, float dz) {
   int dcx = (int)(dx / 32.0f), dcz = (int)(dz / 32.0f), rc = 1; bool moved = false;
   if (g_lockEnter && g_lockEnter(r.rt.lock) <= 0) return 0;
   g_mkBack = r.nDirs == 2 && r.dir == 1;   // MW-2: the way back of a round trip undoes the way out
+  const LONG odd0 = g_mkOdd;
   __try {
     // R-3: kept records next to the dropped column lose their references into it (stashed), before the rotation
     if (r.oneWay && SeamCompact(r.rt.R, r.rt.w, r.rt.h, dcx, dcz, &r.seamRecs, &r.seamRefs) < 0) rc = 3;
@@ -1028,6 +1029,8 @@ static int RouteApply(RunState& r, float dx, float dz) {
     // R-8: G's cells, layer grids and payload trees with the routing table, under the same lock
     if (rc == 1 && moved && g_ttActive) { if (TtGrid(g_tt.G, r.rt.w, dx, dz)) g_tt.gridDone[r.dir] = 1; else rc = 3; }
     if (rc == 1 && moved && UhApply(r.dir) < 0) rc = 4;   // UH-1..3: world-lot tree, polygons, lot entries (planned at the gate)
+    // MW-2: a table that does not fit the armed grid stood still while the rest moved: the pass fails (the rollback restores)
+    if (rc == 1 && g_mkOdd != odd0) { rc = 3; Log("ERROR pass Rt: a routing table of %d x %d chunks does not fit the armed grid of %d x %d cells", r.rt.w, r.rt.h, g_mk.cols, g_mk.rows); }
     if (moved) RouteAfterMove(r.rt, "Rt");  // G-506, G-519: the table moved (also when the seam scan refuses: the rollback redoes it)
   } __finally { g_mkBack = 0; if (g_lockLeave) g_lockLeave(r.rt.lock); }
   return rc;
