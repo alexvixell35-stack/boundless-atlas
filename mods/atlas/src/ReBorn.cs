@@ -189,6 +189,7 @@ namespace Atlas
         internal static bool Do(ulong lot, string why, bool loaderHasIt)
         {
             if (!AtlasNative.Has(AtlasNative.kBorn)) return false;   // never call a missing internal call (icall-guard-check)
+            if (!On()) return false;   // off: no line, nothing counted (a caller need not ask On() first)
             int may = May(lot);
             string no = may != ReBornCore.kMay ? ReBornCore.kWhy[may] + (may == ReBornCore.kDirty ? " (" + ReBornCore.Names(sSession.Mask(lot)) + ")" : "")
                 : !ReBornCore.Take(may, loaderHasIt) ? "loader A is paging the lot in" : PagedLots.GiveUpRefusal(lot);

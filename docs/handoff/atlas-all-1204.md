@@ -153,11 +153,18 @@ here with a note. The slide lane renumbers: `PLAN.md` (2 places), `docs/022`, `d
 `feature/slide-next-1204`, `feature/sims-next-1204` and `feature/mw-next-1204` each added an entry "0y.". Renamed
 here only (§1); each lane branch still has "0y.".
 
-### 5.5 `ReBorn.Do` is not silent with the switch off (stream lane, not changed)
-The streaming handoff says that with `ReBorn=0` `Do` returns false and nothing changes. It also writes
-`atlas:reborn refused .. switch-off` and counts `reBornRefusedOther` [verified in `ReBorn.cs`]. Callers: the save gate
-(`PagedLots.DropGate`) and the probe command ask `ReBorn.On()` first; the slide's new call does the same, so the off
-arm stays silent. A new caller must ask `On()` too, or `Do` should.
+### 5.5 `ReBorn.Do` was not silent with the switch off (stream lane, fixed here)
+The streaming handoff says that with `ReBorn=0` `Do` returns false and nothing changes. It also wrote
+`atlas:reborn refused .. switch-off` and counted `reBornRefusedOther` [verified in `ReBorn.cs`]. No caller reached
+that: the save gate (`PagedLots.DropGate`), the probe command and the slide's call ask `ReBorn.On()` first. `Do` asks
+`On()` itself now, so a new caller cannot break the off arm.
+- The other entry points new on 2026-12-04 were read for the same fault [verified in code]: `Recloud` and `TilePage`
+  (`Tick`, `Command`, `WorldQuit`), `Predict.SampleTick`, `LongRoute` (`Load`, `Store`, `Go`, `AutoArm`, `DriveTick`,
+  `Probe`), `Rebase.DriveTick`, `MultiWindowSlots.InSameSlot` and the sidecar load, `Rings.DropOwed`, and the new
+  internal calls of `longroute.cpp` and `multiwindow.cpp`. None writes a line or changes state with its switch off.
+- One records with the switch off: `ReBorn.FromWorld` (from `Born.PageIn`) adds the lot to the session's set with
+  `ReBorn=0` too. No line, nothing reads the set while off, cleared at world quit. Left as it is: a test of `On()`
+  there could lose lots paged in before the internal calls are registered [inferred].
 
 ### 5.6 Looked for and not found
 - G-720 again (a Mono array bounded by the pad word at `+12`): the six internal calls that take an array read
