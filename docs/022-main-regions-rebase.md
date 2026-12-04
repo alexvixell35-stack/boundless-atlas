@@ -606,7 +606,7 @@ chunks, lot pages) before the slide; paging its lots in afterwards as in block m
 - NPC tasks with a hit are reset by EA's own reset; the slide is under a fade, so no NPC is seen mid-change.
 - No clean moment before the hard line: the window does not slide. The Sim meets the window edge as in switch
   mode (EA's world switch, loading screen), counter `slideVetoed`. Never a forced slide on a household Sim.
-- **Built (G-690, 2026-12-04, native rebase 22, `[Rebase] TaskLocals`, default 0).** Enumeration: entry hooks on the
+- **Built (G-690, 2026-12-04, native rebase 23, `[Rebase] TaskLocals`, default 0).** Enumeration: entry hooks on the
   frame save `0xE53620` (adds the state; the task's 64-bit object id read from host `[0x11EE514]` `+0xBC8` / `+0xBD0`
   when that record names the state) and the state free `0xE52DD0` (removes it), installed before the first world load,
   all or none, nine further sites byte-checked [verified bytes, Steam 1.67]. A resumed state has its slots zeroed by
@@ -5098,8 +5098,8 @@ native half merged (rebase 20; real icall guard passes).
 ### 8.8.49 Rd lazy touch gate (branch `feature/rd-lazy-gate-1204`, 2026-12-04; built, self-checked offline, no game run)
 
 Closes the §8.8.48 "not covered" list: a pending (LATER) root is shifted before any of the three read paths can run on it.
-RdLazy now also needs the interaction start hook (`Fog.UseHooked`) and the native task gate (rebase 21, `Window(28)` = 1);
-otherwise `Rd lazy: off (the interaction start hook is not in | needs native rebase 21 (the task gate) | the native task
+RdLazy now also needs the interaction start hook (`Fog.UseHooked`) and the native task gate (rebase 23, `Window(28)` = 1);
+otherwise `Rd lazy: off (the interaction start hook is not in | needs native rebase 23 (the task gate) | the native task
 gate is not in (N))` and the atomic Apply. Household, selected and unknown-scope roots are never pending (Split, unchanged;
 self-check `gate: the roots pushed to the task gate never include household roots`), so they never reach a gate.
 

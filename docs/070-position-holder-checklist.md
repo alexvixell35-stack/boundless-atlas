@@ -14,7 +14,7 @@ keys, Rd), docs/049 §3.5; the Atlas sources on main (`native/atlas/rebase*.inl`
 a script census of the local decompile (field types that can hold a world position, spawners, broadcasters). The native
 writer census was not redone here: the gap sweeps of §8.8.19-§8.8.21 are the latest one (open question Q-070-1).
 
-Counts: 46 kinds: **41 covered, 1 gap, 4 not in scope** (G-687, G-688, G-689, G-690, G-691 closed 2026-12-04).
+Counts: 48 kinds: **43 covered, 1 gap, 4 not in scope** (G-687, G-688, G-689, G-690, G-691 closed 2026-12-04; the two RdLazy gate rows added with RB_VERSION 23).
 
 ## Table
 
@@ -58,6 +58,8 @@ Method: S = shift in place, R = rebuild, P = park, I = ignore. Self-checks are `
 | task-locals | locals of yielded script tasks | task stack cells `state+0x3C` [verified s3 130]; states from the frame save `0xE53620` / state free `0xE52DD0` hooks [verified bytes] | W: every hit waits (offsets of locals not read, nothing provable), veto at the ceiling (`[Rebase] TaskLocals`) | `task locals: hit found (frame 1, cell +8, method name)` | `hub: task locals: scanned ` (Rebase.cs TaskLocalsWait) | covered |
 | sim-positions | Sims in the dropped column | script hub | wait for household, NPC park | `slide precheck: nothing in the dropped column` | `hub: slide check: window x [` (Rebase.cs:728) | covered |
 | sim-destinations | saved targets, route goals | `InteractionInstance.mSavedTargetPosition` etc. | S by Rd + UH-7 | `UH-7 gate: route, goal, two nodes` | `Rd cost: in-window ` (Rebase.cs:409) | covered |
+| rd-lazy-task-gate | pending (lazy) roots when a task resumes (RdLazy=1) | `ScriptHost_RunTask 0xD7F000`, the four call sites 0xD7FA74 / 0xD7FB53 / 0xD7FE01 / 0xD800FC [verified, E8 rel32] | owner shifted first, each root once (§8.8.49) | `rd gate: a pending Sim's own task (ScriptProxy.mTarget) shifts it before the task resumes` | `RdLazy task gate: in at the four ScriptHost_RunTask sites (chained to 0x%08X)` (rebase-rdgate.inl) | covered; needed only by jobs with `Rebase.RdLazy=1` |
+| rd-lazy-gate-script | pending (lazy) roots at interaction start, statics and callbacks (RdLazy=1) | `InteractionInstance.RunInteractionWithoutCleanup` swap; statics walk before far roots (§8.8.49) | actor and target shifted first; static-held and callback roots NOW | `gate: a task resume and an interaction start each read the shifted value` | `Rd lazy: now N, later L holders pending behind the gate (` (Rebase.cs) | covered; needed only by jobs with `Rebase.RdLazy=1` |
 | broadcasters | broadcasters, reaction volumes | no stored position: live `mBroadcastingObject.Position` [verified ReactionBroadcaster.cs:426, 574] | I (follows pass O) | `objects: listed` | verify line | covered |
 | spawners | spawners | no Vector3 member in the `*Spawner*` classes [verified, grep] | I (spawned objects in pass O) | `objects: listed` | verify line | covered |
 | parked-dropped | parked dropped-column objects, their shapes and models | §8.8.37 | P, follow | `§8.8.37: the parked object's three items` | `park follow: object %016I64x moved by` (rebase.cpp:895) | covered |
