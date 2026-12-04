@@ -73,7 +73,8 @@
 //       the four road partitions and the terrain road records marked dirty; ponds (WM+0x100): seed +0x230, lookup
 //       rect +0x524..+0x530, int rect +0x21C..+0x228 and the lookup nodes (rect +0x00..+0x0C [inferred]).
 //   M   locomotion bodies of the agent list [0x11D9140]+0x40: rail target +0x100 / +0x108 / +0x10C, stairs motion
-//       rows +0xD0 and +0xF0 (x, z and the x copy in lane 3). Other body kinds are counted (unmapped).
+//       rows +0xD0 and +0xF0 (x, z and the x copy in lane 3). The factory's other five kinds hold no position (§8.8.32);
+//       only an unknown vtable is counted (unmapped, safety net).
 //   Rd  nothing native: the script half shifts script-held positions after the gate (lag shim, Rebase.cs).
 // P3 (rebase-p3.inl): seam-link compaction and the bounds scan in Rt of a one-way slide (R-3), EA's whole-graph rebuild
 // run first when pending (R-6, §8.8.31), the window shift in the sidecar and the load hook at 0xC6CF80 (R-1, T1), the G map
@@ -111,8 +112,8 @@ typedef void* P;
 
 static wchar_t g_dir[MAX_PATH];
 static int g_verbose, g_quiet;
-// [Rebase] InferredSlots (default 0): the sticker's second point +0x40 and the pond lookup nodes are [inferred] slots;
-// off = not shifted, and a one-way slide with stickers or ponds present is refused (Unmapped)
+// [Rebase] InferredSlots (default 0): the pond lookup nodes are [inferred] slots (off = not shifted). The sticker's +0x40
+// is its rotation angle and is never shifted (§8.8.32)
 static int g_inferred;   // g_quiet: the self-check's own runs log nothing but its FAIL and result lines
 void AtlasLogV(const char* fmt, va_list a);  // atlas.cpp: the one writer of atlas.log
 static void Log(const char* fmt, ...) {
@@ -174,7 +175,7 @@ static int Slots(const Item& it, SlotRef* s) {
     case H_ROAD:                                                      // 2D points: lane 0 x, lane 1 z
       S(0x30, 0, 0); S(0x34, 1, 0);
       if (it.a == 0) { S(0x40, 0, 0); S(0x44, 1, 0); S(0x50, 0, 0); S(0x54, 1, 0); S(0x60, 0, 0); S(0x64, 1, 0); }
-      if (it.a == 2 && g_inferred) { S(0x40, 0, 0); S(0x44, 1, 0); }  // sticker second point [inferred]
+      // sticker: +0x40 is the rotation angle (0xB73A70), +0x44 padding [verified]: not shifted; vtable +0x44 rebuilds the corners
       break;
     case H_BRIDGE: break;                                             // no stored position: EA's recompute from its object
     case H_POND:
@@ -226,6 +227,7 @@ struct Stats { int items, shifted; double ms; int slices; };
 static Win g_modelWin;   // window of the first direction: a model's key is its gate value (ox, oz)
 static int g_modelBack;  // 1 in the second direction of a round trip: models go back to their gate value
 
+static void PondMoved(DWORD pd, int dx, int dz);   // §8.8.32, after RunState: the pond follow-up and its net step
 // one-way: the camera bounds box +0x840 / +0x850 (0xAB4040) is the world box, which the slide does not move
 static bool CamFixed(int holder, DWORD off);
 // shifts one item when its key point is in the window, then EA's follow-up call. Returns 1 when shifted.
@@ -251,6 +253,7 @@ static int Apply(const Item& it, const Win& w, float dx, float dz) {
   }
   if (it.holder == H_SHAPE && g_reinsert && RD(it.p + 0x48)) g_reinsert(it.a, it.p);  // only shapes that are in the tree
   if (it.holder == H_ROAD && g_elemFix) g_elemFix(it.p);   // box, curve terms, samples or corners again from the points
+  if (it.holder == H_POND) PondMoved(it.p, (int)dx, (int)dz);   // §8.8.32: clamp, +0x22C, surface buffer, scene entry
   if (it.holder == H_CELL) { R7Moved(it.p); g_r7Shifted++; }   // the key sites keep the source key (R-7)
   if (it.holder == H_LOT && g_lotMoved) {
     __declspec(align(16)) float m[16];
@@ -466,7 +469,7 @@ static int EnumTracks(DWORD lm, Item* out, int cap) {
 }
 // T: road network RN = [WM+0x5C] (ctor 0xB7BD60): vectors of element pointers (begin +0, end +4) [verified, loader
 // 0xB80E40]: splines +0x30 +0x40 +0x54 +0x64 (0x1B0, control points +0x30..+0x64), intersections +0x78 +0x88 +0x9C
-// +0xAC (0xC0, position +0x30), stickers +0xD0 +0xE0 (0xA0, +0x30 [verified] and +0x40 [inferred]), bridges +0xF0
+// +0xAC (0xC0, position +0x30), stickers +0xD0 +0xE0 (0xA0, +0x30 [verified]; +0x40 is the angle), bridges +0xF0
 // +0x100 (0x70, no stored position). Bridges are listed last.
 static const WORD kRoadLists[] = { 0x30, 0x40, 0x54, 0x64, 0x78, 0x88, 0x9C, 0xAC, 0xD0, 0xE0, 0xF0, 0x100 };
 static const BYTE kRoadKind[] = { 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3 };
@@ -515,11 +518,66 @@ static int EnumPonds(DWORD wm, Item* out, int cap) {
   }
   return n;
 }
+// §8.8.32 pond follow-up once its slots moved (pass T, rollback), as Pond_Activate does after its rect (0xB632E0..
+// 0xB6332A): EA's terrain clamp 0xC29C10 (ecx = [[pond+0x214]+0x54], arg &pond+0x21C, ret 4), +0x22C = x1 - x0 + 1; the
+// surface vertex buffer (holder G+0x3C, G = pond+0x480, record count [G+0], 12-byte records, built flag G+0xB5: 0xB5E810)
+// shifted in place through EA's lock 0x619E80 (ret 0xC) / unlock 0x616C10; the scene entry on [0x11D1860] removed
+// 0x6E84C0 (ret 4), dirtied 0x6FAC70 (ecx = pond) and added 0x6E84B0 (pond, 0; ret 8) [verified calls]. Pond_Activate
+// itself is not called again (it frees +0x214). Record layout SHORT4 x +0, z +4 in quarter metres [inferred].
+static int (*g_pondFix)(DWORD pond, int dx, int dz);   // NULL (EA sites differ): ponds stay on the unmapped list
+static LONG g_pondFixed, g_pondBufRefused;
+// n 12-byte records (SHORT4 x +0, z +4, quarter metres) moved by (dx, dz) metres; -1 and nothing written on int16 overflow
+static int PondBufShift(BYTE* v, int n, int dx, int dz) {
+  for (int i = 0; i < n; i++) {
+    const int x = *(short*)(v + 12 * i) + 4 * dx, z = *(short*)(v + 12 * i + 4) + 4 * dz;
+    if (x < -32768 || x > 32767 || z < -32768 || z > 32767) return -1;
+  }
+  for (int i = 0; i < n; i++) { *(short*)(v + 12 * i) += (short)(4 * dx); *(short*)(v + 12 * i + 4) += (short)(4 * dz); }
+  return n;
+}
+// before any write (safety net): the int rect after the step stays in int16 quarter metres (the buffer lies in it [inferred])
+static bool PondRangeOk(DWORD pd, int dx, int dz) {
+  const __int64 r[4] = { (__int64)(int)RD(pd + 0x21C) + dx, (__int64)(int)RD(pd + 0x220) + dz, (__int64)(int)RD(pd + 0x224) + dx, (__int64)(int)RD(pd + 0x228) + dz };
+  for (int i = 0; i < 4; i++) if (r[i] * 4 < -32768 || r[i] * 4 > 32767) return false;
+  return true;
+}
+static int EaPondFix(DWORD pd, int dx, int dz) {
+  const DWORD t = RD(pd + 0x214), ter = t ? RD(t + 0x54) : 0, G = pd + 0x480;
+  if (ter) ((void(__fastcall*)(P, P, DWORD))(DWORD_PTR)0x00C29C10)((P)(DWORD_PTR)ter, 0, pd + 0x21C);
+  RD(pd + 0x22C) = RD(pd + 0x224) - RD(pd + 0x21C) + 1;
+  int r = 0;
+  if ((dx || dz) && *(volatile BYTE*)(DWORD_PTR)(G + 0xB5) && RD(G)) {
+    BYTE* v = (BYTE*)(DWORD_PTR)((DWORD(__fastcall*)(P, P, DWORD, DWORD, DWORD))(DWORD_PTR)0x00619E80)((P)(DWORD_PTR)(G + 0x3C), 0, 0, 0, 0);
+    if (v) { r = PondBufShift(v, (int)RD(G), dx, dz); ((void(__fastcall*)(P, P))(DWORD_PTR)0x00616C10)((P)(DWORD_PTR)(G + 0x3C), 0); }
+    else r = -1;
+  }
+  const DWORD sc = RD(0x011D1860);
+  if (sc) {
+    ((void(__fastcall*)(P, P, DWORD))(DWORD_PTR)0x006E84C0)((P)(DWORD_PTR)sc, 0, pd);
+    ((void(__fastcall*)(P, P))(DWORD_PTR)0x006FAC70)((P)(DWORD_PTR)pd, 0);
+    ((void(__fastcall*)(P, P, DWORD, DWORD))(DWORD_PTR)0x006E84B0)((P)(DWORD_PTR)sc, 0, pd, 0);
+  }
+  return r;
+}
+static const struct { DWORD a; BYTE n; BYTE b[12]; } kPondSites[] = {
+  { 0x00C29C10, 9, { 0x8B, 0x44, 0x24, 0x04, 0x83, 0x38, 0x00, 0x7D, 0x06 } },                       // terrain clamp
+  { 0x006E84B0, 12, { 0x8B, 0x49, 0x08, 0x85, 0xC9, 0x74, 0x05, 0xE9, 0xC4, 0xDF, 0xFF, 0xFF } },   // scene add
+  { 0x006E84C0, 12, { 0x8B, 0x49, 0x08, 0x85, 0xC9, 0x74, 0x05, 0xE9, 0x54, 0xC4, 0xFF, 0xFF } },   // scene remove
+  { 0x006FAC70, 9, { 0x85, 0xC9, 0x74, 0x05, 0x8D, 0x41, 0x18, 0xEB, 0x02 } },                       // scene dirty
+  { 0x00619E80, 10, { 0x8A, 0x44, 0x24, 0x0C, 0x33, 0xD2, 0xA8, 0x01, 0x74, 0x05 } },               // buffer lock
+  { 0x00616C10, 12, { 0x8B, 0x41, 0x14, 0x8B, 0x08, 0x8B, 0x51, 0x30, 0x50, 0xFF, 0xD2, 0xC3 } },   // buffer unlock
+  { 0x006E8330, 6, { 0xA1, 0x60, 0x18, 0x1D, 0x01, 0xC3 } },                                         // scene getter [0x11D1860]
+};
+
 // M: locomotion agents, circular list with its head node at LM+0x40, link agent+0x40, agent = node - 0x40, live when
 // [agent+0x10] (0x83CEF3..0x83CF40); body = [agent+0x30] (0x839D75); rail body vtable 0x1027690, stairs (the 0x160
-// motion object) 0x1027390 [verified]. Other bodies (paddle boat, simple body) also write +0xD0..+0xF4 (0x855942,
-// 0x8566D8) and are not mapped: counted in *other.
+// motion object) 0x1027390 [verified]. §8.8.32: the body factory 0x956850 makes six kinds (animated Sim 0x1027294, car
+// 0x10274DC, bicycle 0x10273D0, paddle boat 0x10275D4, rail 0x1027690, simple 0x102770C) [verified]; their +0xD0..+0xF4
+// writes are rig-bone lookups (0x575E30), the paddle boat and simple body hold velocities only, so the five besides rail
+// hold no world position and are accepted unshifted [inferred: they read the owner's position]. Only an unknown vtable
+// counts in *other (safety net).
 static const DWORD kVtRail = 0x01027690, kVtStairs = 0x01027390;
+static const DWORD kVtBodyNoPos[] = { 0x01027294, 0x010274DC, 0x010273D0, 0x010275D4, 0x0102770C };
 static int EnumBodies(DWORD lm, Item* out, int cap, int* other) {
   *other = 0;
   if (!lm) return 0;
@@ -530,7 +588,11 @@ static int EnumBodies(DWORD lm, Item* out, int cap, int* other) {
     if (!RD(ag + 0x10)) continue;
     DWORD body = RD(ag + 0x30); if (!body) continue;
     DWORD vt = RD(body);
-    if (vt != kVtRail && vt != kVtStairs) { (*other)++; continue; }
+    if (vt != kVtRail && vt != kVtStairs) {
+      bool known = false; for (int k = 0; k < 5; k++) known |= vt == kVtBodyNoPos[k];
+      if (!known) (*other)++;
+      continue;
+    }
     if (out) { if (n >= cap) return -3; out[n].p = body; out[n].a = vt == kVtRail ? 0 : 1; out[n].id = ag; out[n].holder = H_BODY; }
     n++;
   }
@@ -594,6 +656,7 @@ struct RunState {
   DWORD wm;            // for the lot index dirty byte (0 in the self-check unless faked)
   DWORD rn;            // road network (T follow-up)
   int cleared, velZeroed; BYTE velOld[3][32]; DWORD velCam[3];  // one-way: Rt chunks cleared, camera velocities
+  struct { DWORD p; int dx, dz; } pondNet[512]; int nPondNet;      // §8.8.32: net step of each pond buffer (rollback)
   // cursor
   int dir, step, cursor; volatile LONG done, fault;
   Stats st[2][PS_N];
@@ -611,6 +674,14 @@ struct RunState {
   int load;                 // window restore at load (rebase-wr.inl): world-file holders only; no effects, fog or camera hooks
 };
 static RunState g_r;
+static void PondMoved(DWORD pd, int dx, int dz) {
+  if (!g_pondFix || (!dx && !dz) || g_wrLoading) return;   // load-time window restore: the buffer is built after it
+  RunState& r = g_r; int k = 0;
+  while (k < r.nPondNet && r.pondNet[k].p != pd) k++;
+  if (k == r.nPondNet) { if (k >= 512) { g_pondBufRefused++; return; } r.pondNet[k].p = pd; r.pondNet[k].dx = r.pondNet[k].dz = 0; r.nPondNet++; }
+  if (g_pondFix(pd, dx, dz) < 0) { g_pondBufRefused++; Log("ERROR pond 0x%08lX: surface buffer not shifted (int16 range or lock failed)", pd); return; }
+  r.pondNet[k].dx += dx; r.pondNet[k].dz += dz; g_pondFixed++;
+}
 // Routing world +0x981 = 1 means R equals the world file's (set by the ctor 0x82FBE9 and the teardown 0x82D140 on message
 // 0x38E3C6C): EA's save 0xAAC24C then leaves R out, and world init 0xC626E8 re-reads R from the world file at load. A
 // one-way slide rotates R, so it clears the flag as EA's own rebuild 0x8349C0 does at 0x834AA7: the save then carries the
@@ -1080,6 +1151,8 @@ static int RollbackBody() {
   }
   for (int i = 0; i < r.n[PS_T]; i++) { const Item& it = r.items[PS_T][i]; if ((it.holder == H_ROAD || it.holder == H_BRIDGE) && g_elemFix) { g_elemFix(it.p); roads++; } }
   if (roads) RoadsDirty(r.rn);
+  for (int k = 0; k < r.nPondNet; k++) if (g_pondFix && (r.pondNet[k].dx || r.pondNet[k].dz)) {   // §8.8.32: slots are back
+    if (g_pondFix(r.pondNet[k].p, -r.pondNet[k].dx, -r.pondNet[k].dz) < 0) ok = 0; else r.pondNet[k].dx = r.pondNet[k].dz = 0; }
   if (g_uhFx) UhFxUndo(r.oneWay);
   if (g_uhScene) { int fb = UhFogUndo(RD(kUhSomPP)); if (fb) Log("UH-5 rollback: fog records written back %d", fb); }
   for (int k = 0; k < r.velZeroed; k++) memcpy((void*)(DWORD_PTR)(r.velCam[k] + 0x7E0), r.velOld[k], 32);
@@ -1125,9 +1198,10 @@ static int Unmapped(int otherBodies, int ponds, int stickers, char* out, size_t 
   // UH: a covered entry leaves the list (docs/022 §8.8.17); what is left of it is a note, logged, not counted (G-624)
   if (!g_stubsMapped) for (int i = 0; i < (int)(sizeof kUnmapped / sizeof kUnmapped[0]); i++) if (UhCovers(i) && UhLeft(i)) Log("unmapped note (entry covered, not counted): %s", UhLeft(i));
   char b[96];
-  if (otherBodies) { _snprintf(b, sizeof b, "%d locomotion bodies of other kinds (paddle boat, simple body)", otherBodies); b[95] = 0; ADD(b); }
-  if (ponds) { _snprintf(b, sizeof b, "%d ponds: lookup +0x8C..+0x9C / +0xB8 and the terrain registration", ponds); b[95] = 0; ADD(b); }
-  if (stickers && !g_inferred) { _snprintf(b, sizeof b, "%d road stickers: second point +0x40 [inferred] (InferredSlots=0)", stickers); b[95] = 0; ADD(b); }
+  // §8.8.32: known body kinds, ponds (with their EA sites) and stickers are mapped; what stays is the safety net
+  if (otherBodies) { _snprintf(b, sizeof b, "%d locomotion bodies of unknown kinds (vtable not one of the factory's six)", otherBodies); b[95] = 0; ADD(b); }
+  if (ponds && !g_pondFix) { _snprintf(b, sizeof b, "%d ponds: pond follow-up EA sites differ (clamp, buffer, scene)", ponds); b[95] = 0; ADD(b); }
+  (void)stickers;
 #undef ADD
 #undef ADDP
   out[cap - 1] = 0;
@@ -1296,6 +1370,45 @@ static void SelfCheckGate(DWORD svc, const Item* objItems, int nObj, const Item*
   Chk(!Exact(100.0f + u17, 256.0f), "inverse: a value under 256 shifted by 256 loses its low bits");
   int bad = 0; for (int i = 0; i < 4096; i++) { const float x = 1024.0f + (float)i * 0.1875f + u13 * (float)(i & 7); if (x + 256.0f < 2048.0f && !Exact(x, 256.0f)) bad++; }
   Chk(bad == 0, "inverse: every sampled value of [1024, 1792) + 256 is exact");
+}
+// §8.8.32 self-checks on fake memory: body kinds, pond buffer shift / overflow / rollback, sticker angle
+static int g_fakePondCalls, g_fakePondDx, g_fakePondDz;
+static int FakePondFix(DWORD, int dx, int dz) { g_fakePondCalls++; g_fakePondDx += dx; g_fakePondDz += dz; return 1; }
+static void Chk(bool ok, const char* what);
+static void KnownCasesCheck() {
+  // bodies: the five position-free kinds accepted unshifted, rail and stairs listed, only an unknown vtable counted
+  { static DWORD lm[0x20], ag[9][0x20], body[9][0x48];
+    static const DWORD vts[9] = { 0x01027294, 0x010274DC, 0x010273D0, 0x010275D4, 0x0102770C, kVtRail, kVtStairs, 0x01234560, 0 };
+    memset(lm, 0, sizeof lm); memset(ag, 0, sizeof ag); memset(body, 0, sizeof body);
+    const DWORD head = (DWORD)(DWORD_PTR)lm + 0x40;
+    for (int i = 0; i < 8; i++) { body[i][0] = vts[i]; ag[i][0x10 / 4] = 1; ag[i][0x30 / 4] = (DWORD)(DWORD_PTR)body[i]; ag[i][0x40 / 4] = i < 7 ? (DWORD)(DWORD_PTR)ag[i + 1] + 0x40 : head; }
+    lm[0x40 / 4] = (DWORD)(DWORD_PTR)ag[0] + 0x40;
+    Item it[8]; int other = -1; const int n = EnumBodies((DWORD)(DWORD_PTR)lm, it, 8, &other);
+    Chk(n == 2 && other == 1 && it[0].a == 0 && it[1].a == 1, "known cases: six body kinds accepted (rail, stairs listed), only the unknown vtable counted"); }
+  // pond surface buffer: shift, int16 overflow refused with nothing written, the reverse step restores the bits
+  { BYTE v[36], v0[36]; for (int i = 0; i < 36; i++) v[i] = (BYTE)(i * 7 + 1);
+    *(short*)(v + 0) = 1000; *(short*)(v + 4) = 2000; *(short*)(v + 12) = -500; *(short*)(v + 16) = 30000; *(short*)(v + 24) = 0; *(short*)(v + 28) = 4;
+    memcpy(v0, v, 36);
+    Chk(PondBufShift(v, 3, 32, -64) == 3 && *(short*)(v + 0) == 1128 && *(short*)(v + 4) == 1744 && *(short*)(v + 16) == 29744 && *(short*)(v + 2) == *(short*)(v0 + 2) && !memcmp(v + 6, v0 + 6, 6),
+        "known cases: pond buffer x / z moved by 4 * step, other bytes untouched");
+    BYTE v1[36]; memcpy(v1, v, 36);
+    Chk(PondBufShift(v, 3, 0, 1024) == -1 && !memcmp(v, v1, 36), "known cases: pond buffer int16 overflow refused, nothing written");
+    Chk(PondBufShift(v, 3, -32, 64) == 3 && !memcmp(v, v0, 36), "known cases: pond buffer rollback (reverse step) restores every byte");
+    static DWORD pd[0x240]; memset(pd, 0, sizeof pd); pd[0x21C / 4] = 100; pd[0x220 / 4] = 100; pd[0x224 / 4] = 200; pd[0x228 / 4] = 200;
+    Chk(PondRangeOk((DWORD)(DWORD_PTR)pd, 2048, 2048) && !PondRangeOk((DWORD)(DWORD_PTR)pd, 8000, 0), "known cases: pond range precheck (safety net)");
+    int (*pf)(DWORD, int, int) = g_pondFix; g_pondFix = FakePondFix; g_fakePondCalls = g_fakePondDx = g_fakePondDz = 0; g_r.nPondNet = 0;
+    PondMoved((DWORD)(DWORD_PTR)pd, 64, -32); PondMoved((DWORD)(DWORD_PTR)pd, 0, 0); PondMoved((DWORD)(DWORD_PTR)pd, -64, 32);
+    Chk(g_fakePondCalls == 2 && g_r.nPondNet == 1 && !g_r.pondNet[0].dx && !g_r.pondNet[0].dz, "known cases: pond follow-up per move, net step 0 after a round trip, none for a zero step");
+    g_r.nPondNet = 0; g_pondFix = pf; }
+  // road sticker: +0x30 / +0x34 move, the angle +0x40 and padding +0x44 do not (also with InferredSlots=1)
+  { static float st[0x28]; memset(st, 0, sizeof st); st[0x30 / 4] = 100.0f; st[0x34 / 4] = 200.0f; st[0x40 / 4] = 0.5f; st[0x44 / 4] = 7.0f;
+    const int inf = g_inferred; g_inferred = 1; void (*ef)(DWORD) = g_elemFix; g_elemFix = NULL;
+    Item it; memset(&it, 0, sizeof it); it.p = (DWORD)(DWORD_PTR)st; it.a = 2; it.holder = H_ROAD;
+    SlotRef sr[kMaxSlots]; const int ns = Slots(it, sr);
+    Win w = { 0.0f, 1000.0f, 0.0f, 1000.0f };
+    Chk(ns == 2 && Apply(it, w, 32.0f, -64.0f) == 1 && st[0x30 / 4] == 132.0f && st[0x34 / 4] == 136.0f && st[0x40 / 4] == 0.5f && st[0x44 / 4] == 7.0f,
+        "known cases: sticker position moved, rotation angle +0x40 untouched");
+    g_inferred = inf; g_elemFix = ef; }
 }
 static void SelfCheckP2(Item* objItems, int nObj, Item* shItems, int nSh, Item* lItems, int nLot, int nCam, DWORD R, DWORD* tab, DWORD* idx, DWORD wm, const Win& w, BYTE* ctl);
 static long g_fakeInits, g_fakeClears; static DWORD g_fakeW;
@@ -1716,10 +1829,11 @@ static void SelfCheckP2(Item* objItems, int nObj, Item* shItems, int nSh, Item* 
     Chk(pr.dropped == 0 && pr.inexact == 0, "slide precheck: nothing in the dropped column");
     char list[1024];
     g_stubsMapped = 0; Chk(Unmapped(0, 0, 0, list, sizeof list) == (int)(sizeof kUnmapped / sizeof kUnmapped[0]), "slide: static unmapped list counted");
-    Chk(Unmapped(1, 1, 0, list, sizeof list) == (int)(sizeof kUnmapped / sizeof kUnmapped[0]) + 2 && strstr(list, "paddle boat"), "slide: live unmapped bodies and ponds counted");
+    Chk(Unmapped(1, 1, 0, list, sizeof list) == (int)(sizeof kUnmapped / sizeof kUnmapped[0]) + 2 && strstr(list, "unknown kinds"), "slide: unknown bodies and ponds without their sites counted");
     g_stubsMapped = 1; Chk(Unmapped(0, 0, 0, list, sizeof list) == 0, "slide: nothing unmapped when the list is mapped");
-    { int inf = g_inferred; g_inferred = 0; Chk(Unmapped(0, 0, 2, list, sizeof list) == 1 && strstr(list, "stickers"), "slide: stickers unmapped with InferredSlots=0");
-      g_inferred = 1; Chk(Unmapped(0, 0, 2, list, sizeof list) == 0, "slide: stickers mapped with InferredSlots=1"); g_inferred = inf; }
+    { int inf = g_inferred; g_inferred = 0; Chk(Unmapped(0, 0, 2, list, sizeof list) == 0, "slide: stickers mapped (angle +0x40 not a slot, §8.8.32)");
+      int (*pf)(DWORD, int, int) = g_pondFix; g_pondFix = FakePondFix; Chk(Unmapped(0, 3, 0, list, sizeof list) == 0, "slide: ponds mapped with their sites"); g_pondFix = pf; g_inferred = inf; }
+    KnownCasesCheck();
     g_fakeFloods = 0;
     DWORD x0 = RD(objItems[3].p + 0x20), m0 = vItems[5].ox, t0 = RD(tItems[0].p), pz = RD(A(pond) + 0x21C);
     int guard = 0; while (!Slice(0.05) && ++guard < 100000) {}
@@ -2418,6 +2532,10 @@ static int Session(int dx, int dz, int oneWay) {
   }
   Log("precheck: exact %d, inexact %d, caught on the way back %d, outside the window %d, physics root %g m, outside the root after the step %d",
       pr.exact, pr.inexact, pr.caught, pr.outside, root, rootOut);
+  { int bad = 0; DWORD first = 0;   // §8.8.32 safety net: a pond buffer the step would push past int16 quarter metres
+    for (int i = 0; i < r.n[PS_T]; i++) { const Item& it = r.items[PS_T][i]; if (it.holder != H_POND || !In(win, RF(it.p + 0x230), RF(it.p + 0x234))) continue;
+      if (!PondRangeOk(it.p, dx, dz)) { if (!bad++) first = it.p; } }
+    if (bad) { Log("RESULT REFUSED pond-buffer-range: %d ponds would leave int16 quarter metres (first 0x%08lX; safety net); nothing written", bad, first); return -1; } }
   if (oneWay) { char ln[640]; LotAudit(r.items[PS_L], r.n[PS_L], win, dx, dz, RD(wm + 0xB0), ln, sizeof ln); Log("%s", ln); }   // I-058-5 / I-058-6
   // UH (rebase-uh.inl): world-lot tree, its polygons, lot entries; planned and proved here, before any write
   if (UhGate(rw, wm, R, win, (float)dx, (float)dz, oneWay, r.nDirs, r.items[PS_L], r.n[PS_L]) < 0) return -1;
@@ -2927,6 +3045,9 @@ static DWORD WINAPI Boot(LPVOID) {
   { int rb = 0; for (int i = 0; i < (int)(sizeof kShapeRebuild / sizeof kShapeRebuild[0]); i++) rb += Readable(kShapeRebuild[i].a, kShapeRebuild[i].n) && !memcmp((const void*)(DWORD_PTR)kShapeRebuild[i].a, kShapeRebuild[i].b, kShapeRebuild[i].n);
     g_eaRebuild = rb == (int)(sizeof kShapeRebuild / sizeof kShapeRebuild[0]) ? EaRebuild : NULL;
     Log("R-6: whole-graph rebuild 0x8349C0 sites %d/%d (%s)", rb, (int)(sizeof kShapeRebuild / sizeof kShapeRebuild[0]), g_eaRebuild ? "a pending rebuild runs before a slide" : "off: a pending rebuild refuses the slide"); }
+  { int ps = 0; for (int i = 0; i < (int)(sizeof kPondSites / sizeof kPondSites[0]); i++) ps += Readable(kPondSites[i].a, kPondSites[i].n) && !memcmp((const void*)(DWORD_PTR)kPondSites[i].a, kPondSites[i].b, kPondSites[i].n);
+    g_pondFix = ps == (int)(sizeof kPondSites / sizeof kPondSites[0]) ? EaPondFix : NULL;
+    Log("ponds: follow-up sites %d/%d (%s)", ps, (int)(sizeof kPondSites / sizeof kPondSites[0]), g_pondFix ? "clamp, surface buffer and scene entry follow a slide" : "off: a one-way slide with ponds is refused"); }
   g_gkAlloc = EaGkAlloc; g_gkFree = (void(__cdecl*)(DWORD))(DWORD_PTR)aEaFree; g_gkBlkErase = EaBlkErase; g_gkBlkInsert = EaBlkInsert;   // §8.8.30
   g_rcVt[0] = aAddRef; g_rcVt[1] = aRelease; g_rcVt[2] = (DWORD)(DWORD_PTR)RcDtor; g_rcVt[3] = aQuery; g_rcVt[4] = (DWORD)(DWORD_PTR)RcRun;
   g_rc.vt = g_rcVt; g_rc.ref = 1;                // our own reference: EA's Release never reaches 0

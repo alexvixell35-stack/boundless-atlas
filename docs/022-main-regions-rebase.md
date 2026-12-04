@@ -2939,6 +2939,52 @@ thread and nothing else holds R or G pointers while the route worker is parked [
 RW+0x97C set, then routes across the new edge and a save]. I-022-115 nothing the rebuild leaves dirty needs the save
 path's 0xC6BCC0 to finish it [inferred].
 
+### 8.8.32 One-way-unmapped holders mapped: bodies, ponds, road stickers (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+Replaces the `one-way-unmapped` entries for locomotion bodies, ponds and road stickers with real fixes (§8.8.27 plan,
+Rodney: no refusal for a known case). Native only (`rebase.cpp`). No new switch. Static RE on the Steam 1.67 copy
+(capstone).
+
+- **Locomotion bodies.** The body factory 0x956850 makes six kinds: animated Sim (vtable 0x1027294), car 0x10274DC,
+  bicycle 0x10273D0, paddle boat 0x10275D4, rail 0x1027690, simple 0x102770C [verified]. Their +0xD0..+0xF4 writes
+  (0x855942, 0x8566D8) are rig-bone lookups (0x575E30); the paddle boat stores only a velocity (+0x20) and speeds, the
+  simple body +0x80 is displacement / dt [verified]. `EnumBodies` lists rail (target point, as before) and stairs
+  (0x1027390, as before) and accepts the other five unshifted; only an unknown vtable counts as "other" and keeps the
+  one-way refusal (safety net). Before this, every animated Sim, car and bicycle body counted as "other", so every live
+  one-way slide with a Sim in the world was refused.
+- **Ponds.** After the existing shift of +0x230 / +0x234, +0x524..+0x530 and +0x21C..+0x228 (the lookup rect G+0xA4..
+  G+0xB0 is pond+0x524.., written by 0xB62900 [verified]), `PondMoved` runs what Pond_Activate runs after its rect
+  (0xB632E0..0xB6332A) [verified]: EA's terrain clamp 0xC29C10 (ecx = [[pond+0x214]+0x54], arg &pond+0x21C, ret 4),
+  +0x22C = x1 - x0 + 1, scene remove 0x6E84C0 on [0x11D1860] (getter 0x6E8330), dirty 0x6FAC70 (ecx = pond), add
+  0x6E84B0 (pond, 0; ret 8). Pond_Activate itself is not called (it frees +0x214). The surface vertex buffer (holder
+  G+0x3C, G = pond+0x480; record count [G+0], 12-byte records, built flag G+0xB5; filled once by 0xB5E810 from a
+  temporary vector, so there is no CPU copy to redo it from [verified]) is shifted in place through EA's lock 0x619E80
+  (thiscall, three 0 args, ret 0xC) and unlock 0x616C10 [verified]. Each record: SHORT4 x +0, z +4 in quarter metres,
+  +4 * dx / +4 * dz [inferred, static RE brief; not re-proved here]. An int16 overflow writes nothing; before any write
+  the gate refuses `pond-buffer-range` when a pond in the window would leave int16 quarter metres by its int rect
+  (safety net). The rollback runs the follow-up with the reverse of each pond's net step (`RunState.pondNet`). The
+  seven EA entries are byte-checked at start (`ponds: follow-up sites 7/7`); a mismatch leaves ponds on the unmapped
+  list. The load-time window restore does not run it (the buffer is built after the restore).
+  The pond lookup nodes (G+0x5C, rect +0x00..+0x0C) are compared against world query points by 0xB5E350 [verified],
+  so they are world space; they stay behind InferredSlots as before.
+- **Road stickers.** The sticker ctor 0xB73E70 stores +0x30 as the position and +0x40 as the rotation angle (0xB73A70
+  takes fsin / fcos of -[+0x40], rotates the corners +0x50..+0x80 and adds +0x30; 0xB73BF0 rebuilds the box)
+  [verified]. InferredSlots=1 shifted +0x40 / +0x44 (live bug: it shifted the angle). Those slots are gone; +0x30 /
+  +0x34 and the vtable +0x44 rebuild 0xB71860 stay. Stickers left the unmapped list.
+
+Not changed: unmapped entries 3 (effects) and 5 (window restore) wait for the live comparisons G-605 / G-606.
+
+Self-check (7 new checks): six body kinds with one unknown -> two listed, one counted; pond buffer moved by 4 * step
+with other bytes untouched; int16 overflow refused with nothing written; reverse step restores every byte; pond range
+precheck; pond follow-up per move with a net 0 after a round trip; sticker angle +0x40 untouched with InferredSlots=1.
+Rebase self-check 799/799.
+
+Claims: I-022-116 the five non-rail body kinds hold no world position (they read their owner's) [inferred]. I-022-117
+the pond surface buffer records are SHORT4 quarter metres with x at +0 and z at +4 [inferred]. I-022-118 EA's buffer
+lock 0x619E80 is safe from the main-thread T pass (and from the sim thread in the fallback, while the main thread runs
+no frame) [inferred]. I-022-119 scene remove / dirty / add re-keys the pond's scene entry at its new place [inferred;
+live check: a pond renders at its new place after a slide].
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,
