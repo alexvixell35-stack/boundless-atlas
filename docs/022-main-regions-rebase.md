@@ -549,7 +549,7 @@ shift in place, one write pass; **R** = rebuild from source; **I** = intercept a
 | Managed: `Lot.mWorldToLotTransform` | `Lot.cs` 630: a world-to-lot matrix, its translation is not a position and fails the range test | R: fetched again from the native lot | [verified] |
 | Managed: routes | `Route` 19 and `RouteManager` 8 calls; the plan is native | with the native path, above | [inferred] |
 | Managed: alarms and events with positions | objects on the managed heap | typed walk | [inferred] |
-| Managed: locals of yielded script tasks | task stacks: per yielded task state, one saved cell per depth at `state+0x3C + 4 * depth` (`+0x20` arena base, `+0x24` arena size, `+0x28` this) [verified s3 130 §1.6, §10.5]; locals untyped in the arena | §8.5: range-tested scan of each cell's arena block (RB-2, §8.7.8 item 7) | [verified] layout; types [inferred] |
+| Managed: locals of yielded script tasks | task stacks: per yielded task state, one saved cell per depth at `state+0x3C + 4 * depth` (`+0x20` arena base, `+0x24` arena size, `+0x28` this) [verified s3 130 §1.6, §10.5]; locals typed by the runtime method's offset arrays and the header / signature (§8.5, rebase 24) | §8.5: typed Vector3 slots shift with the slide; a hit in an unknown layout waits (RB-2, §8.7.8 item 7) | [verified] layout and types |
 | Positions kept as two floats, or packed | **counted (RB-1, §8.7.7 item 3).** Script side: none (no x / z float pair fields, no integer casts of a position, `LotLocation` is lot-local tiles). Native side: listed with a method each in §8.7.7 item 3 | per form | [measured] script; native [verified] per row there |
 | Saved positions | the `.sims3` | none: the save hub slides the window back to the save's origin slots before the native save (exact both ways, §8.1), or the sidecar records the window origin. Saves follow block mode (§2.3) | [inferred] |
 
@@ -622,6 +622,38 @@ chunks, lot pages) before the slide; paging its lots in afterwards as in block m
   holding a window position, ...` per slide. Open [inferred]: a state freed by a path other than `0xE52DD0` would stay
   in the set (the scan's cell checks skip it); with ts3native's M5 a second thread may yield (the set is locked, the
   scan reads frames that thread could be saving).
+- **Typed and shifted (G-690 close, 2026-12-04, native rebase 24).** The saved frames are no longer untyped (Steam 1.67,
+  capstone; EA 1.69 not checked). Layout of one cell's arena block, in order [verified: push `0xE563FD`-`0xE5642B`,
+  generate `0xE63D23` / `0xE63D2F`, transform `0xE6492A`-`0xE64A7D`, all sizes u16]: args (`RuntimeMethod +0x3E` bytes,
+  this frame's own copy, written by the `stinarg` prologue), eval stack (`+0x34`, 8-byte slots), vt stack (`+0x36`),
+  locals (`+0x3C`); the four add up to `+0x38`. Local i sits at locals + `RuntimeMethod +0x20 [i]`, arg i at args +
+  `RuntimeMethod +0x1C [i]` (u32 offset arrays the transform fills; `ldloc` / `ldarg` operands are copied from them).
+  Types: locals from the method header (`MonoMethod +0x20`, count u16 `+0x10`, `MonoType*` array `+0x18`), args from
+  the signature (`MonoMethod +0xC`, count u16 `+4`, array `+0x10`) [verified]; the count must equal u16
+  `RuntimeMethod +0x40` [inferred]. `MonoType`: `+0` class, dword `+4` attrs (bit 30 byref, `0x10` static), byte `+6`
+  element type; `MonoClass`: `+0x14` flags (`0x8` value type, `0x10` enum), `+0x34` name, `+0x38` namespace, `+0x68`
+  field count [inferred meaning], `+0x88` fields (`0x1C` each: `+0` type, `+8` offset incl. the 4-byte object header
+  [verified], `+0xC` name [ledger s3 I-444-1]). Objects have a 4-byte header, a boxed value starts at `+4` (unbox
+  `0xE5661B`) [verified]. Live untyped parts: eval base .. + 8 x cell `+0xC`, vt base .. + cell `+0x10` (relative to the
+  vt base; corrects s3 130 §1.6) [verified: save `0xE536A3`-`0xE536DB`]; past those tops a slot is dead [inferred].
+  **The shift:** every local and arg is walked by type: a `Sims3.SimIFace.Vector3`, a `Matrix44`'s `pos` row, a struct's
+  Vector3 fields (4 deep) and a boxed Vector3 in a class / object slot are slots; byref slots are not followed (their
+  storage is its own holder); primitives, strings, arrays and other references are known non-positions. A slot holding a
+  window position (the §8.5 test: x, z normal and in the window, y finite under 8192) is shifted by the native slide in the
+  same tick as the census: a round trip moves it there and back and compares the bits (inexact ones stay as read), a
+  one-way slide writes the nearest float of v + d at the commit (`TlGate`, `TlCommit` in `rebase-tl.inl`). Household and
+  selected Sims' tasks are shifted too: it is the exact correctness fix, not a cut. Vector3 locals in the window are taken
+  as positions [inferred: the window is the top binade, so directions and offsets never fall in it]; a zero Vector3 is
+  never one. Managed walk overlap: a boxed Vector3 that a heap field also holds is written by both, to the same value
+  (`RebaseWalk.Apply` writes census value + d, not current + d) [verified in the source]. **The ceiling:** a pattern hit
+  that overlaps a slot whose type is not known (a generic instance, a type variable, a live eval / vt-stack slot, a cell
+  whose sizes or arrays do not add up) is an unknown layout: the hub waits as before (10 s household scope, 2 s other
+  Sims, then `slideVetoed`) and logs why (`hub: waiting: task locals: ... unknown layout: local 7 type 0x15`); at the
+  gate itself such a hit fails the run (rollback). Look-alikes in known non-position slots (three float locals) are
+  counted, not waited on. Lines: `task locals: shifted N of N slots (L locals, A args, S in structs, B boxed) in T tasks,
+  F frames; dropped column D, errors 0, look-alikes K` (one-way), `... there and back ...` (round trip), `slide-check: N
+  slots would shift` (dry run). Open [inferred]: objects reachable only from task locals (a `List<Vector3>` local) are
+  heap holders the managed walk does not reach from its roots; struct fields of generic instances are not walked.
 - Reserve if clean moments are rare (measured first, RB-1): the **lag shim**, native slides now and scripts
   later, with the 139 boundary calls translating in between. Exact only while script positions stay under
   8192, so it buys at most the 768 m of the trigger band, and it adds every native-to-script position path that

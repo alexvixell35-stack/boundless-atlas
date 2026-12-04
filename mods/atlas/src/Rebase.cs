@@ -453,7 +453,8 @@ namespace Atlas
         }
 
         // G-690 (docs/022 §8.5): wait until no yielded script task holds a position in the window (native scan,
-        // rebase-tl.inl). Every hit waits (no local is provably a position); ceilings and veto in TaskLocalsCore. once: the
+        // rebase-tl.inl). Typed slots (Vector3 locals, args, struct fields, boxes) shift with the native slide; only a hit in an
+        // unknown frame layout waits (crash-guard ceiling, logged with why); ceilings and veto in TaskLocalsCore. once: the
         // last check right before the slide (no wait: a hit there refuses, the hub asks again). null = go on.
         static int sSlideVetoed;
         static string TaskLocalsWait(bool once)
@@ -472,13 +473,14 @@ namespace Atlas
                 if (n == 0 || once)
                 {
                     Say("hub: task locals: scanned " + RebaseNative.TaskLocals(1, -1) + " yielded tasks (" + RebaseNative.TaskLocals(2, -1) + " frames, " + RebaseNative.TaskLocals(3, -1)
-                        + " skipped), " + n + " holding a window position, " + (once ? "right before the slide" : "waited " + ((now - t0) / 1000) + " ms over " + waited + " ticks"));
+                        + " skipped), " + n + " holding a window position in an unknown frame layout, " + RebaseNative.TaskLocals(4, -1) + " typed slots (the slide shifts them), "
+                        + RebaseNative.TaskLocals(5, -1) + " look-alikes, " + (once ? "right before the slide" : "waited " + ((now - t0) / 1000) + " ms over " + waited + " ticks"));
                     if (n == 0) return null;
                 }
                 for (int i = 0; i < k; i++) { st[i] = (uint)RebaseNative.TaskLocals(1, i); sc[i] = TaskScope(i); }
                 string veto = once ? null : core.Step(st, sc, k, now, fresh);
                 for (int i = 0; i < k; i++) if (once || fresh[i]) Say(TaskLocalsCore.WaitLine(st[i], TaskOwner(i), TaskScopeName(i), RebaseNative.TaskLocals(4, i), TaskMethod(i),
-                    RebaseNative.TaskLocals(5, i), TaskF(6, i), TaskF(7, i), TaskF(8, i), RebaseNative.TaskLocals(9, i)));
+                    RebaseNative.TaskLocals(5, i), TaskF(6, i), TaskF(7, i), TaskF(8, i), RebaseNative.TaskLocals(9, i), TaskStr(200, 23, i)));
                 if (once) return "task locals: " + n + " yielded tasks hold a window position right before the slide (the hub asks again)";
                 if (veto != null) { sSlideVetoed++; return "slideVetoed " + sSlideVetoed + ": task locals: " + veto + " (the window meets the edge as in switch mode; no Sim is moved)"; }
                 if (!RebaseTask.Running) return "halted while waiting for yielded script tasks";
@@ -491,8 +493,13 @@ namespace Atlas
         static string TaskMethod(int i)
         {
             if (!AtlasNative.Has(AtlasNative.kRebase)) return "";
-            char[] c = new char[47]; int n = 0;
-            for (; n < 47; n++) { int ch = RebaseNative.TaskLocals(100 + n, i); if (ch == 0) break; c[n] = (char)ch; }
+            return TaskStr(100, 47, i);
+        }
+        static string TaskStr(int op0, int max, int i)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase)) return "";
+            char[] c = new char[max]; int n = 0;
+            for (; n < max; n++) { int ch = RebaseNative.TaskLocals(op0 + n, i); if (ch == 0) break; c[n] = (char)ch; }
             return new string(c, 0, n);
         }
         // the task's owner (the task object id the native save hook read): a Sim of household scope (household, selected,

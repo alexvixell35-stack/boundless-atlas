@@ -389,12 +389,12 @@
       ]
     },
     { "id": "task-locals",
-      "kind": "Locals of yielded script tasks (untyped stack cells)",
-      "half": "script",
-      "literal": "hub: task locals: scanned ",
-      "sample": "atlas:rebase hub: task locals: scanned 412 yielded tasks (1630 frames, 0 skipped), 0 holding a window position, right before the slide",
-      "regex": "^atlas:rebase hub: task locals: scanned [1-9]\\d* yielded tasks \\(\\d+ frames, \\d+ skipped\\), 0 holding a window position, right before the slide$",
-      "selfCheck": "task locals: hit found",
+      "kind": "Locals of yielded script tasks (typed saved frames: Vector3 locals, args, struct fields, boxes)",
+      "half": "native",
+      "literal": "task locals: shifted %d of %d slots (%d locals, %d args, %d in structs, %d boxed) in %d tasks, %d frames; dropped column %d, errors %d, look-alikes %d",
+      "sample": "atlas:rebase task locals: shifted 37 of 37 slots (21 locals, 9 args, 4 in structs, 3 boxed) in 18 tasks, 1630 frames; dropped column 0, errors 0, look-alikes 2",
+      "regex": "^atlas:rebase task locals: shifted (\\d+) of \\1 slots \\(\\d+ locals, \\d+ args, \\d+ in structs, \\d+ boxed\\) in \\d+ tasks, \\d+ frames; dropped column \\d+, errors 0, look-alikes \\d+$",
+      "selfCheck": "task locals typed: one-way commit shifted",
       "status": "covered",
       "runs": [
         "slide"
