@@ -1,0 +1,26 @@
+{
+  "id": "gate-snap-2048",
+  "note": "docs/032 §1.2: the AtlasSlide4096 gate snap on a flat 2048 m world (seam line z 1024 of a 2 x 2 grid). Gate: a junction on the line at (1400, 1024) turned 0.58295 rad (the planned slide-4096 gate's angle), road A from the south ending on its port 3 and road B from the north ending on its port 1, both with snap end (the host fails the step when that end does not snap). Control (off the line): a second junction at (1800, 1300), a road ending at its centre with no snap requirement must report snappedEnd=0 (the 10:38 cause). Saved, reopened. Then offline: node tools/seam-roads.ts check <out>/GateSnap2048.world must print gates: 1, problems: 0 and exit 0. Needs a quiet machine, ~5 min.",
+  "readyTimeoutS": 300,
+  "timeoutMin": 20,
+  "heightmaps": [{ "file": "flat-2048.png", "size": 2048 }],
+  "runs": [
+    { "steps": [
+      { "op": "new", "image": "${out}/flat-2048.png", "heightScale": 100, "timeoutS": 900 },
+      { "op": "info", "expect": { "sizeX": 2048, "sizeZ": 2048 } },
+      { "op": "junction", "x": 1400, "z": 1024, "rot": 0.58295, "sidewalk": "0" },
+      { "op": "road", "path": "1286.6,852.02;1319.63,902.11;1352.66,952.2;1385.69,1002.29;1396.7,1018.99", "snap": "end", "expect": { "snappedEnd": 1 } },
+      { "op": "road", "path": "1513.4,1195.98;1480.37,1145.89;1447.34,1095.8;1414.31,1045.71;1403.3,1029.01", "snap": "end", "expect": { "snappedEnd": 1 } },
+      { "op": "junction", "x": 1800, "z": 1300, "rot": 0.58295, "sidewalk": "0" },
+      { "op": "road", "path": "1690,1133.04;1745,1216.52;1800,1300", "expect": { "snappedEnd": 0 } },
+      { "op": "save", "path": "${out}/GateSnap2048.world", "timeoutS": 900 },
+      { "op": "close" }
+    ] },
+    { "steps": [
+      { "op": "open", "path": "${out}/GateSnap2048.world", "timeoutS": 900 },
+      { "op": "info", "expect": { "sizeX": 2048, "sizeZ": 2048 } },
+      { "op": "close" }
+    ] }
+  ],
+  "expect": { "files": [{ "path": "${out}/GateSnap2048.world", "minBytes": 100000 }], "maxPeakVirtMB": 3800 }
+}

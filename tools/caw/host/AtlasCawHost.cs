@@ -466,7 +466,8 @@ static class AtlasCawHost
     // split. junction = start|end|both puts a junction (CmdCreateRoadIntersection, rotation junctionRot radians, default the
     // road's heading) at that end first. Then both road ends snap to a free junction port in CAW's snap range as the tool
     // snaps its last piece (knot to the port, the next knot 15 m out along the port normal, ports joined): a gate at a seam
-    // (docs/022 §3.3) is a road that ends in a junction on the seam line.
+    // (docs/022 §3.3) is a road that ends in a junction on the seam line. snap = start|end|both: that end must snap (default: the
+    // junction ends); a gate road ends on a port of a junction laid before it (CAW's snap radius is 1 m around the port, docs/032 §1.2).
     static bool Road(object world, Dictionary<string, string> a, out string detail)
     {
         if (world == null) { detail = "no world"; return false; }
@@ -493,7 +494,7 @@ static class AtlasCawHost
             len += l;
         }
         bool sidewalk = a.ContainsKey("sidewalk") && a["sidewalk"] == "1";
-        string junction = a.ContainsKey("junction") ? a["junction"] : "";
+        string junction = a.ContainsKey("junction") ? a["junction"] : "", must = a.ContainsKey("snap") ? a["snap"] : junction;
         int junctions = 0;
         if (junction == "start" || junction == "both") { if (!Junction(terrain, v2, p2[0], p2[1], a, sidewalk)) { detail = "junction at the start refused"; return false; } junctions++; }
         if (junction == "end" || junction == "both") { if (!Junction(terrain, v2, p2[p2.Count - 1], p2[p2.Count - 2], a, sidewalk)) { detail = "junction at the end refused"; return false; } junctions++; }
@@ -516,7 +517,7 @@ static class AtlasCawHost
         int snapStart = Snap(terrain, v2, first, 0u), snapEnd = Snap(terrain, v2, prev, 1u), snapped = snapStart + snapEnd;
         detail = "pieces=" + pieces + " joined=" + joined + " junctionsMade=" + junctions + " snapped=" + snapped + " snappedStart=" + snapStart + " snappedEnd=" + snapEnd + " lengthM=" + len.ToString("0") + " " + RoadCounts(world);
         // per end: the other end snapping to a nearby junction must not hide a junction end left unjoined (AtlasSlide4096 gate, 2026-12-04)
-        if (((junction == "start" || junction == "both") && snapStart == 0) || ((junction == "end" || junction == "both") && snapEnd == 0)) { detail += " reason=a_junction_end_did_not_snap"; return false; }
+        if (((must == "start" || must == "both") && snapStart == 0) || ((must == "end" || must == "both") && snapEnd == 0)) { detail += " reason=a_required_end_did_not_snap"; return false; }
         return pieces > 0 && joined == pieces - 1;
     }
 
