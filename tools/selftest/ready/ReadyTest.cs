@@ -75,7 +75,7 @@ static class ReadyTest
 
         // once-per-world load steps (houseboat line and FarDock start) are in the fallback too; their Check is "ran"
         Check(Array.IndexOf(ReadyCore.kFallback, "houseboat") >= 0, "the fallback runs the houseboat load step");
-        Check(Array.IndexOf(ReadyCore.kFallback, "p1 task") == 0 && ReadyCore.kFallback.Length == 5, "fallback order: p1, rings, rebase, long route, houseboat");
+        Check(Array.IndexOf(ReadyCore.kFallback, "p1 task") == 0 && ReadyCore.kFallback.Length == 6, "fallback order: p1, rings, rebase, long route, houseboat, multiwindow");
         bool hbLoaded = false; int hbRuns = 0;
         ReadyCore.Check hbCheck = delegate { return hbLoaded; };
         ReadyCore.Step hbStep = delegate { if (hbLoaded) return; hbLoaded = true; hbRuns++; };

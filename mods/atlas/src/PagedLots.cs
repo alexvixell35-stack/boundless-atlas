@@ -152,6 +152,7 @@ namespace Atlas
                 Step("load", "rings task", delegate { RingsTask.Start(); });
                 Step("load", "rebase task", delegate { RebaseTask.Start(); });
                 Step("load", "long route task", delegate { LongRouteTask.Start(); });
+                Step("load", "multiwindow task", delegate { MultiWindowTask.Start(); });   // docs/069: [MultiWindow] Track, logging only
             };
             World.OnWorldLoadFinishedEventHandler += delegate { Step("load", "houseboat", delegate { HouseboatGuard.OnLoadFinished(); }); };  // docs/057 HB-0..HB-2 switch and strip line
             World.OnWorldQuitEventHandler += delegate { Step("quit", "houseboat", delegate { HouseboatGuard.WorldQuit(); }); };  // docs/057: drop the last boat points
@@ -163,6 +164,7 @@ namespace Atlas
                 Step("quit", "rings task", delegate { RingsTask.Quit(); });
                 Step("quit", "rebase task", delegate { RebaseTask.Halt(); });
                 Step("quit", "long route task", delegate { LongRouteTask.Halt(); });
+                Step("quit", "multiwindow task", delegate { MultiWindowTask.Halt(); });
             };
             Step("script load", "seed", delegate { SeedSims.Boot(); });  // [Regions] SeedSims (SeedSims.cs): event handlers only; the switch is read at world load. After the task starts above
             World.OnWorldLoadFinishedEventHandler += delegate { AtlasNative.Stage = "load-finished"; };
@@ -200,9 +202,9 @@ namespace Atlas
             string started = ReadyCore.StartMissing(
                 ReadyCore.kFallback,
                 new ReadyCore.Check[] { delegate { return PollTask.Running; }, delegate { return RingsTask.Running; }, delegate { return RebaseTask.Running; }, delegate { return LongRouteTask.Running; },
-                    delegate { return HouseboatGuard.Loaded; } },
+                    delegate { return HouseboatGuard.Loaded; }, delegate { return MultiWindowTask.Running; } },
                 new ReadyCore.Step[] { delegate { PollTask.Start(); }, delegate { RingsTask.Start(); }, delegate { RebaseTask.Start(); }, delegate { LongRouteTask.Start(); },
-                    delegate { HouseboatGuard.OnLoadFinished(); } },
+                    delegate { HouseboatGuard.OnLoadFinished(); }, delegate { MultiWindowTask.Start(); } },
                 out errs);
             if (errs != null) AtlasNative.Say("atlas: world load: fallback: " + errs);
             if (started.Length == 0) return;
