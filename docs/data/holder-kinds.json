@@ -391,9 +391,11 @@
     { "id": "task-locals",
       "kind": "Locals of yielded script tasks (untyped stack cells)",
       "half": "script",
-      "selfCheck": null,
-      "status": "gap",
-      "gap": "G-690",
+      "literal": "hub: task locals: scanned ",
+      "sample": "atlas:rebase hub: task locals: scanned 412 yielded tasks (1630 frames, 0 skipped), 0 holding a window position, right before the slide",
+      "regex": "^atlas:rebase hub: task locals: scanned [1-9]\\d* yielded tasks \\(\\d+ frames, \\d+ skipped\\), 0 holding a window position, right before the slide$",
+      "selfCheck": "task locals: hit found",
+      "status": "covered",
       "runs": [
         "slide"
       ]

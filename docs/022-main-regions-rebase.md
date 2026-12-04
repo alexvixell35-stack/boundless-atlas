@@ -606,6 +606,22 @@ chunks, lot pages) before the slide; paging its lots in afterwards as in block m
 - NPC tasks with a hit are reset by EA's own reset; the slide is under a fade, so no NPC is seen mid-change.
 - No clean moment before the hard line: the window does not slide. The Sim meets the window edge as in switch
   mode (EA's world switch, loading screen), counter `slideVetoed`. Never a forced slide on a household Sim.
+- **Built (G-690, 2026-12-04, native rebase 22, `[Rebase] TaskLocals`, default 0).** Enumeration: entry hooks on the
+  frame save `0xE53620` (adds the state; the task's 64-bit object id read from host `[0x11EE514]` `+0xBC8` / `+0xBD0`
+  when that record names the state) and the state free `0xE52DD0` (removes it), installed before the first world load,
+  all or none, nine further sites byte-checked [verified bytes, Steam 1.67]. A resumed state has its slots zeroed by
+  `0xE535E0` and is skipped. Every yielded task is scanned (all Sims and object tasks, not only household): each cell's
+  arena block in 4-byte steps, x and z in the window and normal floats, y finite under 8192 m [inferred: 0 and denormals
+  are counters, no height reaches 8192]. The offsets of locals inside a runtime method were not read, so **no hit is
+  provably a position and nothing is shifted: every hit waits.** Scope from the owner id: a household-scope Sim or an
+  owner that is not a Sim (unknown) 10 s, any other Sim 2 s (Rebase.cs has no seen test, so seen or not), the whole wait
+  10 s; then `slideVetoed`. EA's NPC task reset of the second bullet is not wired (no reset path in the mod), so an NPC
+  hit vetoes too. The hub scans before the census and again right before the native slide (no yield between); a hit
+  there refuses and the hub asks again. Lines: `hub: waiting: task locals: task 0x.. owner 0x.. scope .., frame depth ..,
+  method .., cell +0x.., values (..)` per task, `hub: task locals: scanned N yielded tasks (F frames, S skipped), H
+  holding a window position, ...` per slide. Open [inferred]: a state freed by a path other than `0xE52DD0` would stay
+  in the set (the scan's cell checks skip it); with ts3native's M5 a second thread may yield (the set is locked, the
+  scan reads frames that thread could be saving).
 - Reserve if clean moments are rare (measured first, RB-1): the **lag shim**, native slides now and scripts
   later, with the 139 boundary calls translating in between. Exact only while script positions stay under
   8192, so it buys at most the 768 m of the trigger band, and it adds every native-to-script position path that

@@ -56,6 +56,34 @@ static class RebaseWalkTest
     static int sChecks, sFails;
     static void Chk(bool ok, string what) { sChecks++; if (!ok) { sFails++; Console.WriteLine("FAIL " + what); } }
 
+    // G-690: the hub's wait on yielded script tasks (TaskLocalsCore): ceilings per scope, runs of hits, the whole-wait cap
+    static void TaskLocals()
+    {
+        long s = 1000000L; Atlas.TaskLocalsCore c = new Atlas.TaskLocalsCore(0);
+        uint[] st = { 0x100, 0x200 }; int[] sc = { Atlas.TaskLocalsCore.kHousehold, Atlas.TaskLocalsCore.kNpc }; bool[] nw = new bool[2];
+        Chk(c.Step(st, sc, 2, 0, nw) == null && nw[0] && nw[1], "task locals: first scan waits, both tasks new");
+        Chk(c.Step(st, sc, 2, s, nw) == null && !nw[0] && !nw[1], "task locals: 1 s later still waiting, nothing new to log");
+        string v = c.Step(st, sc, 2, 2 * s, nw);
+        Chk(v != null && v.Contains("0x00000200") && v.Contains("npc"), "task locals: npc task vetoes at 2 s (" + v + ")");
+        c = new Atlas.TaskLocalsCore(0);
+        uint[] h = { 0x100 }; int[] hs = { Atlas.TaskLocalsCore.kHousehold }; bool[] hn = new bool[1];
+        Chk(c.Step(h, hs, 1, 0, hn) == null && c.Step(h, hs, 1, 9 * s, hn) == null, "task locals: household task waits up to 10 s");
+        v = c.Step(h, hs, 1, 10 * s, hn);
+        Chk(v != null && v.Contains("household"), "task locals: household task vetoes at 10 s");
+        c = new Atlas.TaskLocalsCore(0);
+        Chk(c.Step(st, sc, 2, 0, nw) == null && c.Step(st, sc, 0, s, nw) == null && c.Step(st, sc, 2, 2 * s, nw) == null && nw[1], "task locals: a task that stepped past starts a new run (new, timer from 0)");
+        c = new Atlas.TaskLocalsCore(0);
+        Chk(c.Step(h, hs, 1, 0, hn) == null, "task locals: whole wait starts");
+        uint[] h2 = { 0x300 };
+        for (int i = 1; i < 10; i++) c.Step(i % 2 == 0 ? h : h2, hs, 1, i * s, hn);
+        v = c.Step(h2, hs, 1, 10 * s, hn);
+        Chk(v != null && v.StartsWith("no clean scan"), "task locals: tasks taking turns: the whole wait vetoes at 10 s (" + v + ")");
+        string line = Atlas.TaskLocalsCore.WaitLine(0x0ABC1230, 0x00000000DEADBEEFUL, "household", 2, "Run", 0x1C, 100.5f, 5f, 200.25f, 3);
+        Chk(line == "hub: waiting: task locals: task 0x0ABC1230 owner 0x00000000DEADBEEF scope household, frame depth 2, method Run, cell +0x1C, values (100.5, 5, 200.25), hits 3; checked again every tick",
+            "task locals: wait line (" + line + ")");
+        Chk(new System.Text.RegularExpressions.Regex(@"hub: waiting: task locals: task 0x[0-9A-F]{8} owner 0x[0-9A-F]{16} scope (household|npc|unknown), frame depth \d+, method \S+, cell \+0x[0-9A-F]+, values \(").IsMatch(line), "task locals: wait line regex");
+    }
+
     // G-689: position-keyed collections are re-keyed in the slide tick, exactly, keeping entry order
     static Sims3.SimIFace.Vector3 V(float x, float z) { return new Sims3.SimIFace.Vector3(x, 1.5f, z); }
     static string Order<TV>(Dictionary<Sims3.SimIFace.Vector3, TV> d) { string s = ""; foreach (KeyValuePair<Sims3.SimIFace.Vector3, TV> e in d) s += e.Key.x + "," + e.Key.z + "=" + e.Value + ";"; return s; }
@@ -907,6 +935,7 @@ static class RebaseWalkTest
 
         Sentinels();
         Rekey();
+        TaskLocals();
         Registry();
         StaticInits();
         LateHolders();

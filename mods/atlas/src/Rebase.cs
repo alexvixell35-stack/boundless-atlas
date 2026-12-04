@@ -31,8 +31,9 @@
 //
 // Order in the slide hub (§8.8.2): EA's black layer (UIManager.BlackBackground, as EA's own world states use it), two
 // ticks so it is drawn, the route worker of sims3-modernization parked (polled once per tick so a job in flight can
-// finish its managed calls), the native gate, then release, black layer off. Not built here: the household task-stack
-// veto (§8.5), the audio duck and the modal input blocker.
+// finish its managed calls), the native gate, then release, black layer off. The task-stack wait (§8.5, G-690,
+// [Rebase] TaskLocals) runs before the census and again right before the native slide (TaskLocalsWait). Not built here:
+// the audio duck and the modal input blocker.
 //
 // Household Sims: a round trip ends with every value as it was, proved bit for bit; a refusal writes nothing; a slide
 // never runs with a household, selected or unknown-scope Sim in the dropped column (they are never dropped).
@@ -98,6 +99,10 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern long StaticSpan(Type t);
         // RdIdle: s3's ts3native_simframe field i (0 version, 1 frames, 2 lastIterUs, 3 lastIdleUs, 4 ewmaIterUs); -1 missing
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern long SimFrame(int i);
+        // G-690 (22+, [Rebase] TaskLocals): op 0 scans the yielded script tasks for a window position (tasks with a hit; -1 off,
+        // -2 fault, -3 the task set is incomplete); i = -1: 1 yielded tasks, 2 frames, 3 skipped; i = hit: 1 state, 2 owner id
+        // low, 3 high, 4 frame depth, 5 cell offset, 6..8 x, y, z bits, 9 hits in the task, 100 + k method name character k
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int TaskLocals(int op, int i);
     }
 
     // §8.8.45 the init reader's live check: nothing else touches this class, so its type initializer runs only at the check
@@ -271,6 +276,8 @@ namespace Atlas
                     Simulator.Sleep(1);
                 }
                 if (step[0] != dx || step[1] != dz) { Say("hub: smaller step (" + step[0] + ", " + step[1] + ") of (" + dx + ", " + dz + "): the full step would drop a household Sim or cut a household lot; the hub asks again after it"); dx = step[0]; dz = step[1]; }
+                string tl = TaskLocalsWait(false);   // G-690 (§8.5): yielded script tasks holding a window position
+                if (tl != null) return Refuse(tl);
                 ParkSims(dx, dz);
                 ParkObjects(dx, dz);
                 string why = SlideRefusal(dx, dz, true);
@@ -361,6 +368,11 @@ namespace Atlas
                         string lateInit = pre.Block();
                         if (lateInit != null) return Refuse("one-way-unmapped-script: " + lateInit + " (type initializers since the census)");
                     }
+                    {
+                        // G-690: the yielded tasks again in this tick (no yield between this scan and the native slide)
+                        string tlLate = TaskLocalsWait(true);
+                        if (tlLate != null) return Refuse(tlLate);
+                    }
                     r = RebaseNative.Slide(dx, dz, 0);
                     // the shift rows move right after the native PASS, before this task yields
                     if (r == 1)
@@ -438,6 +450,60 @@ namespace Atlas
             Say("hub: " + line + ", black layer off");
             return line;
         }
+
+        // G-690 (docs/022 §8.5): wait until no yielded script task holds a position in the window (native scan,
+        // rebase-tl.inl). Every hit waits (no local is provably a position); ceilings and veto in TaskLocalsCore. once: the
+        // last check right before the slide (no wait: a hit there refuses, the hub asks again). null = go on.
+        static int sSlideVetoed;
+        static string TaskLocalsWait(bool once)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase) || RebaseNative.Version() < 22) return null;   // older atlas.asi: as before
+            long t0 = ClockUs();
+            TaskLocalsCore core = new TaskLocalsCore(t0);
+            uint[] st = new uint[64]; int[] sc = new int[64]; bool[] fresh = new bool[64];
+            int waited = 0;
+            while (true)
+            {
+                int n = RebaseNative.TaskLocals(0, 0);
+                if (n == -1) { if (once) Say("hub: task locals: off (TaskLocals=0 or hooks not in): yielded script tasks not scanned"); return null; }
+                if (n < -1) { sSlideVetoed++; return "slideVetoed " + sSlideVetoed + ": task locals: scan " + (n == -3 ? "incomplete (task set full)" : "fault") + " (code " + n + ")"; }
+                int k = Math.Min(n, 64); long now = ClockUs();
+                if (n == 0 || once)
+                {
+                    Say("hub: task locals: scanned " + RebaseNative.TaskLocals(1, -1) + " yielded tasks (" + RebaseNative.TaskLocals(2, -1) + " frames, " + RebaseNative.TaskLocals(3, -1)
+                        + " skipped), " + n + " holding a window position, " + (once ? "right before the slide" : "waited " + ((now - t0) / 1000) + " ms over " + waited + " ticks"));
+                    if (n == 0) return null;
+                }
+                for (int i = 0; i < k; i++) { st[i] = (uint)RebaseNative.TaskLocals(1, i); sc[i] = TaskScope(i); }
+                string veto = once ? null : core.Step(st, sc, k, now, fresh);
+                for (int i = 0; i < k; i++) if (once || fresh[i]) Say(TaskLocalsCore.WaitLine(st[i], TaskOwner(i), TaskScopeName(i), RebaseNative.TaskLocals(4, i), TaskMethod(i),
+                    RebaseNative.TaskLocals(5, i), TaskF(6, i), TaskF(7, i), TaskF(8, i), RebaseNative.TaskLocals(9, i)));
+                if (once) return "task locals: " + n + " yielded tasks hold a window position right before the slide (the hub asks again)";
+                if (veto != null) { sSlideVetoed++; return "slideVetoed " + sSlideVetoed + ": task locals: " + veto + " (the window meets the edge as in switch mode; no Sim is moved)"; }
+                if (!RebaseTask.Running) return "halted while waiting for yielded script tasks";
+                waited++;
+                Simulator.Sleep(1);
+            }
+        }
+        static ulong TaskOwner(int i) { return AtlasNative.Has(AtlasNative.kRebase) ? (ulong)(uint)RebaseNative.TaskLocals(2, i) | ((ulong)(uint)RebaseNative.TaskLocals(3, i) << 32) : 0; }
+        static float TaskF(int op, int i) { return AtlasNative.Has(AtlasNative.kRebase) ? BitConverter.ToSingle(BitConverter.GetBytes(RebaseNative.TaskLocals(op, i)), 0) : 0f; }
+        static string TaskMethod(int i)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase)) return "";
+            char[] c = new char[47]; int n = 0;
+            for (; n < 47; n++) { int ch = RebaseNative.TaskLocals(100 + n, i); if (ch == 0) break; c[n] = (char)ch; }
+            return new string(c, 0, n);
+        }
+        // the task's owner (the task object id the native save hook read): a Sim of household scope (household, selected,
+        // unknown) or an owner that is not a Sim = household rules; any other Sim = npc
+        static Sim TaskSim(int i)
+        {
+            ulong id = TaskOwner(i);
+            if (id == 0) return null;
+            try { return GameObject.GetObject(new ObjectGuid(id)) as Sim; } catch (Exception) { return null; }
+        }
+        static int TaskScope(int i) { Sim s = TaskSim(i); return s != null && !HouseholdScope(s) ? TaskLocalsCore.kNpc : TaskLocalsCore.kHousehold; }
+        static string TaskScopeName(int i) { Sim s = TaskSim(i); return s == null ? "unknown" : HouseholdScope(s) ? "household" : "npc"; }
 
         static int Drain()
         {
