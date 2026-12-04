@@ -36,6 +36,28 @@ static DWORD FkGetRes(int x, int z) { return 0x40000000u | (DWORD)(z << 16) | (D
 static void FkRelease(DWORD) {}
 static DWORD g_r9ShellLot; static int FkShell(DWORD l) { return l == g_r9ShellLot; }
 
+// StripBackground self-check: what the strip build leaves, by value (no pointers): every cell's place, size, rect, flag
+// bytes, state and shape presence, every descriptor's position and shape frame, every scene model translation, every
+// R-7 source key. FNV-1a over the words.
+static DWORD R9Print(DWORD vec, DWORD desc, int n) {
+  DWORD h = 2166136261u; auto mix = [&](DWORD v) { h = (h ^ v) * 16777619u; };
+  for (int i = 0; i < n; i++) {
+    const DWORD c = RD(vec + 4 * i), d = desc + 0x70 * i;
+    static const int kOff[] = { 0, 4, 8, 0xC, 0x10, 0x14, 0x18, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x5C };
+    for (int k = 0; k < 14; k++) mix(RD(c + kOff[k]));
+    mix(RD(c + 0x70) != 0);
+    static const int kD[] = { 0, 4, 8, 0xC, 0x10, 0x14, 0x20, 0x24, 0x28 };
+    for (int k = 0; k < 9; k++) mix(RD(d + kD[k]));
+    mix(RD(d + 0x38) ? RD(RD(d + 0x38) + 0x10) : 0); mix(RD(d + 0x38) ? RD(RD(d + 0x38) + 0x18) : 0);
+    mix(RD(c + 0x6C) ? RD(RD(c + 0x6C) + 0xB0) : 0); mix(RD(c + 0x6C) ? RD(RD(c + 0x6C) + 0xB8) : 0);
+    int sx = 0, sz = 0; R7Src(c, &sx, &sz); mix((DWORD)sx); mix((DWORD)sz);
+  }
+  return h;
+}
+static int StripBgSelfRun(int x, int z, int* notReady);   // rebase-strip-bg.inl
+static int g_fkFogPend, g_fkFogDone, g_fkFogTile; static void FkFogMark(int tx, int tz, int p, int, int) { (p ? g_fkFogPend : g_fkFogDone)++; g_fkFogTile = tz << 16 | tx; }
+static void StripBgArm(int dx, int dz); static void StripPendingTile(DWORD tileId, bool pending);
+bool AtlasStripTilePending(float x, float z); int AtlasRebaseStripWait(const char* who);
 static void SelfCheckR9() {
   const int savedSb = g_stripBuild, savedTs = g_terrainSlide, savedOk = g_r9ShapeOk, savedInf = g_inferred, sq = g_quiet;
   void (*savedMw)(DWORD, const float*) = g_modelWrite;
@@ -123,6 +145,7 @@ static void SelfCheckR9() {
   Chk(keysEq, "r9 one-way: R-7 source keys of kept and entered cells are the source frame (entered x 1024)");
   Chk(loadState && g_r9Removed == kFr && g_r9Added == kFr, "r9 one-way: entered cells in EA's load state (+0x51..+0x53 = 1, +0x5C = 0, state 2, shape in physics)");
   Chk(noDangling && g_tt.nModel == n, "r9 one-way: R-8's model list holds the new models, none freed");
+  const DWORD printGate = R9Print(A32(a.vec), A32(a.desc), n); char callsGate[512]; strcpy(callsGate, g_r9Calls);
   // rollback: R-9 first (the cells that wrapped in, rebuilt EA's way), then R-8 and the cell slots back
   Chk(R9Undo() == 1, "r9 rollback: every rebuilt cell has a shape");
   { bool follow = true;
@@ -139,8 +162,45 @@ static void SelfCheckR9() {
       R7Src(ci[i].p, &sx, &sz); srcOk &= sx == (int)RD(ci[i].p + 4) && sz == (int)RD(ci[i].p + 8);
     }
     Chk(back && dback && srcOk && g_ttShift[0] == 0, "r9 rollback: every cell and descriptor position as at the gate, source keys = own keys"); }
+  // [Rebase] StripBackground (docs/022 §8.8.38): the same slide on a fresh copy of the fake world; the gate only detaches
+  // the wrapped cells' shapes, the commit arms the build, slices of one cell build it after the commit (no pass P list,
+  // no snapshot any more)
   R9Free(); R7Reset("self-check");
-  TtFakeFree(a); TtFakeFree(b); _aligned_free(flags); _aligned_free(lot); _aligned_free(g_r9Pool); g_r9Pool = NULL;
+  TtFake c2; memset(&c2, 0, sizeof c2); TtFakeBuild(c2, 256);
+  RD(A32(c2.owner) + 0x14) = A32(flags); RD(A32(c2.td) + 0x34) = 10;
+  Item ci2[kFc * kFr], sh2[kFc * kFr];
+  for (int i = 0; i < n; i++) {
+    ci2[i].p = RD(A32(c2.vec) + 4 * i); ci2[i].a = 0; ci2[i].id = i; ci2[i].holder = H_CELL;
+    sh2[i].p = R9Alloc(0x20); sh2[i].a = 0; sh2[i].id = 100 + i; sh2[i].holder = H_SHAPE; RD(ci2[i].p + 0x70) = sh2[i].p;
+  }
+  Chk(TtGateW(c2, -256, 0, w, sh2, n) == 0 && R9Gate(&li, 1, -256, 0, 1) == 1, "strip bg: gate ready on the fresh world");
+  for (int i = 0; i < n; i++) R7Add(ci2[i].p, (int)RD(ci2[i].p + 4), (int)RD(ci2[i].p + 8));
+  for (int i = 0; i < n; i++) Apply(ci2[i], w, -256.0f, 0.0f);
+  Chk(TtTables(-256.0f, 0.0f) && TtGrid(A32(c2.G), 32, -256.0f, 0.0f), "strip bg: R-8 applied");
+  g_r9NCalls = 0; g_r9Calls[0] = 0; g_r9Removed = g_r9Added = 0;
+  { const int r0 = g_r9Removed;
+    Chk(StripBgDetach() == 1 && g_r9Removed == r0 + kFr && !strcmp(g_r9Calls, "RRRR"), "strip bg: at the commit only the wrapped cells' shapes leave the physics world");
+    const Snap* ss = g_snap; const int sn = g_nSnap; Item* sp = g_r.items[PS_P]; const int np = g_r.n[PS_P];
+    g_snap = NULL; g_nSnap = 0; g_r.items[PS_P] = NULL; g_r.n[PS_P] = 0;
+    const int sb = g_stripBg; g_stripBg = 1; g_fogMark = FkFogMark; g_fkFogPend = g_fkFogDone = 0; g_fkFogTile = -1;
+    StripBgArm(-256, 0);
+    Chk(g_fkFogPend == 1 && g_fkFogDone == 0 && g_fkFogTile == 0, "strip bg: the commit marks the strip's one 2048 m fog tile pending (lane C seam)");
+    int notReady = 1; const int slices = StripBgSelfRun(g_r9.c[kFr - 1].x, g_r9.c[kFr - 1].z, &notReady);
+    Chk(slices == kFr && notReady && g_sbPending == 0 && !g_sbRun, "strip bg: one cell per slice, the strip's last tile not terrain-ready until the last slice");
+    Chk(!AtlasStripTilePending(769.0f, 1.0f) && !AtlasStripTilePending(769.0f, 769.0f) && g_sbTileN == 0, "strip bg: every strip tile terrain-ready after the last slice");
+    Chk(R9Print(A32(c2.vec), A32(c2.desc), n) == printGate, "strip bg: background build equals the in-gate build bit for bit (cells, descriptors, shapes, models, R-7 keys)");
+    Chk(!strcmp(g_r9Calls, "RRRRMDBCSKAMDBCSKAMDBCSKAMDBCSKA") && !strcmp(callsGate, "MRDBCSKAMRDBCSKAMRDBCSKAMRDBCSKA") && g_r9Added == kFr,
+        "strip bg: per cell EA's order, the physics remove moved to the commit (no shape removed twice)");
+    Chk(g_sbFails == 0 && g_sbBuilt == 1, "strip bg: built, nothing marked damaged");
+    Chk(g_fkFogPend == 1 && g_fkFogDone == 1, "strip bg: the last slice marks the fog tile done, once"); g_fogMark = NULL;
+    g_snap = (Snap*)ss; g_nSnap = sn; g_r.items[PS_P] = sp; g_r.n[PS_P] = np; g_stripBg = sb; g_sbBuilt = 0; }
+  // the pending set and the hold: a tile set pending answers, a waiter on a done strip does not wait
+  StripPendingTile(512u << 16 | 256u, true);
+  Chk(AtlasStripTilePending(300.0f, 600.0f) && !AtlasStripTilePending(200.0f, 600.0f) && g_sbTileN == 1, "strip bg: the seam marks one 256 m tile not terrain-ready");
+  StripPendingTile(512u << 16 | 256u, false);
+  Chk(!AtlasStripTilePending(300.0f, 600.0f) && AtlasRebaseStripWait("self-check") == 0, "strip bg: cleared; nothing pending, no hold");
+  R9Free(); R7Reset("self-check");
+  TtFakeFree(c2); TtFakeFree(a); TtFakeFree(b); _aligned_free(flags); _aligned_free(lot); _aligned_free(g_r9Pool); g_r9Pool = NULL;
   g_ttShift[0] = g_ttShift[1] = 0; g_ttActive = 0; memset(&g_tt, 0, sizeof g_tt); g_r9GridTest = 0;
   g_r9Gates = g_r9Ready = g_r9Refused = g_r9Built = g_r9Undone = 0;
   g_r9Shell = savedShell;

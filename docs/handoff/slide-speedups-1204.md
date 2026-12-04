@@ -52,6 +52,10 @@ or replace it with the all-ON queue below once the steps land.
    == inline decode; c) **done** (same branch: Born's queue jump + hurry) the lot a Sim waits to enter jumps the queue.
 8. **R-9 strip build** of the entered column in the background under a cloud (rebase-strip*.inl), timed: terrain cells,
    meshes, kd-trees, keys apart from lots.
+   **Done 2026-12-04** (docs/022 §8.8.38, branch `feature/strip-background-1204`): `[Rebase] StripBackground=0`; gate only
+   detaches the wrapped shapes, frame-begin hook builds in SliceMs slices, fog tiles marked via `AtlasFogMarkTile`,
+   readers held (next slide, every lot load, window save, striphash); `Strip cost:` line; self-check 824 PASS. Queue: set
+   StripBackground=1 with StripBuild=1 on the strip set and match the `Strip cost: ... (background 1, N cells, ok)` line.
 
 `cost:` additions still to add: terrain ms, routing ms, per-lot ms (worker decode vs sim create), clouded vs visible
 budget, prefetch hits, edge holds (count, ms, household max), black-layer ms.

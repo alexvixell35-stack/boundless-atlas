@@ -480,7 +480,9 @@ static void WrIdentity(const char* place, u64 ticks, const char* witness);
 // A crash between EA's save and Post leaves the .new line; the load adopts it only when it names the loaded save.
 // 0 done, else an error code
 static bool PendingPath(const wchar_t* path, wchar_t* tmp) { int n = _snwprintf(tmp, MAX_PATH, L"%s.new", path); tmp[MAX_PATH - 1] = 0; return n > 0; }
+int AtlasRebaseStripWait(const char* who);   // rebase-strip-bg.inl: hold until a background R-9 strip is built
 static int WindowSaveImpl(int op, const char* key, u64 ticks, const char* witness) {
+  if (op == 0 && AtlasRebaseStripWait("window save") < 0) return 5;   // the save never writes a half-built strip
   wchar_t path[MAX_PATH], tmp[MAX_PATH]; char b[384];
   if (!SidecarPath(key, path) || !WitnessOk(witness)) return 1;
   if (!PendingPath(path, tmp)) return 2;
