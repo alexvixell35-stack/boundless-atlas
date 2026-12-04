@@ -311,6 +311,7 @@ namespace Atlas
                     RouteAware.Tick();                         // route-aware paging (docs/020 §12): marks, replans, priority page-in
                     if (n % 300 == 0) Oop.NoticeIfNeeded(); // a host loss in play
                     Born.Tick();                               // paced on Native.Micros inside; Edit Town and build mode at once
+                    Recloud.Tick();                            // [Stream] Recloud=1 (docs/071): once a second, off = returns at once
                     if (++n % 3 == 0)
                     {
                         int cmd = Native.Poll();
@@ -547,6 +548,7 @@ namespace Atlas
         {
             string[] w = (text ?? "").Trim().Split(' ');
             if (w[0] == "born") { string b = Born.Command(w); Say(b); return b; }
+            if (w[0] == "recloud") { string b = Recloud.Command(w); Say(b); return b; }
             int cmd = Array.IndexOf(kWords, w[0]);
             ulong arg = 0;
             int pick = w.Length > 1 ? Array.IndexOf(kPicks, w[1]) : -1; // same, small, median, dense
@@ -889,6 +891,15 @@ namespace Atlas
             finally { RouteAware.sCommit = false; }
         }
         public static Lot FindLot(ulong id) { return Find(id); }
+        internal static bool Damaged { get { return sDamaged; } }
+        // re-cloud (Recloud.cs): a page was written and its drop refused. The lot was never touched, so the page is not
+        // needed: back to stage 0 (the file stays until 'clean'; the route-aware mark goes with OutLot).
+        internal static void AbandonWritten()
+        {
+            if (sStage != kWritten) return;
+            Say("p1: written page of lot 0x" + sLot.ToString("X16") + " abandoned (drop refused, lot untouched)");
+            sStage = kNone; sBefore = null; sKept = null; sKeptLayout = null;
+        }
 
         internal static Lot Find(ulong id)
         {
