@@ -149,7 +149,7 @@ export function parsePrintf(fmt: string): Seg[] {
 }
 
 // ---------- extraction ----------
-export type Entry = { id: string; file: string; line: number; kind: 'native' | 'managed'; prefix: string; format: string; regex: string; partial?: true; lines?: number[]; gate?: string[] };
+export type Entry = { id: string; file: string; line: number; kind: 'native' | 'managed'; prefix: string; format: string; regex: string; partial?: true; lines?: number[]; gate?: string[]; fn?: string[] };
 export type Manifest = { version: 1; commit: string; built: string; counts: { native: number; managed: number; partial: number }; switches?: Record<string, Switch>; formats: Entry[] };
 
 // native log wrappers: name -> { fmtArg: index of the format argument, pre: format text the wrapper puts before it }.
@@ -233,6 +233,7 @@ function splitOp(toks: Tok[], ch: string): Tok[][] {   // split at a top-level d
   }
   return out.filter(x => x.length);
 }
+const KEYWORDS = new Set(['if', 'while', 'for', 'switch', 'return', 'sizeof', 'catch', '__except', 'defined']);
 const COND_KW = new Set(['if', 'while']), BLOCK_KW = new Set(['for', 'switch', 'catch', '__except', 'foreach', 'using', 'lock', 'fixed']);
 export function gateOf(toks: Tok[], i: number): string[] {
   const out: string[] = [];
@@ -262,9 +263,12 @@ export function gateOf(toks: Tok[], i: number): string[] {
   }
   return [...new Set(out)];
 }
-export type Switch = { section: string; key: string; def: number; ini: 'atlas' | 'ts3native'; cmp?: string };
+// selfCalls: functions a self-check calls right after setting the switch non-zero; a line logged in one of them can show up at
+// boot whatever the ini says (s3 preflight: unknown, not off)
+export type Switch = { section: string; key: string; def: number; ini: 'atlas' | 'ts3native'; cmp?: string; selfCalls?: string[] };
 // name of the function around toks[i] ('' at file level; a lambda counts as its enclosing function)
-export function fnOf(toks: Tok[], i: number): string {
+export const fnOf = (toks: Tok[], i: number): string => fnAt(toks, i).name;
+export function fnAt(toks: Tok[], i: number): { name: string; open: number } {
   for (let k = i - 1, d = 0; k >= 0; k--) {
     const t = toks[k];
     if (t.t !== 'p') continue;
@@ -273,22 +277,30 @@ export function fnOf(toks: Tok[], i: number): string {
     if (d > 0) { d--; continue; }
     if (t.v !== '{' || toks[k - 1]?.v !== ')') continue;
     const o = openBack(toks, k - 1), kw = toks[o - 1];
-    if (kw?.t === 'id' && !COND_KW.has(kw.v) && !BLOCK_KW.has(kw.v)) return kw.v;
+    if (kw?.t === 'id' && !COND_KW.has(kw.v) && !BLOCK_KW.has(kw.v)) return { name: kw.v, open: k };
     if (o > 0) k = o;
   }
-  return '';
+  return { name: '', open: -1 };
 }
 // g_x = ... GetPrivateProfileIntW(L"Sec", L"Key", def, ini) [== n | != n | > n | >= n] ...;  a second ini source or a set to a
 // value other than 0 / false / a plain local (a restore) makes the switch unknown (left out). Sets inside self-check code
 // (a *check* file or a function named *Check* / *Test*) are scaffolding and do not count.
 export function switchesOf(toksOf: Map<string, Tok[]>): Record<string, Switch> {
-  const sw: Record<string, Switch | null> = {};
+  const sw: Record<string, Switch | null> = {}, self: Record<string, Set<string>> = {};
   for (const [file, toks] of toksOf) for (let i = 1; i + 1 < toks.length; i++) {
     const t = toks[i];
     if (t.t !== 'id' || !/^g_\w+$/.test(t.v) || toks[i + 1].v !== '=' || toks[i + 2]?.v === '=' || '=!<>&|+-*/.'.includes(toks[i - 1].v)) continue;
     let j = i + 2, d = 0; for (; j < toks.length; j++) { const x = toks[j]; if (x.t !== 'p') continue; if (OPEN.includes(x.v)) d++; else if (CLOSE.includes(x.v)) { if (d === 0) break; d--; } else if (d === 0 && (x.v === ';' || x.v === ',')) break; }
     const rhs = toks.slice(i + 2, j), call = findCalls(rhs, n => n === 'GetPrivateProfileIntW')[0];
-    if (!call) { if (/check/i.test(file) || /check|test/i.test(fnOf(toks, i))) continue; if (!(rhs.length === 1 && (/^(0|false|NULL)$/.test(rhs[0].v) || (rhs[0].t === 'id' && !/^g_/.test(rhs[0].v) && !/^(1|true)$/.test(rhs[0].v))))) sw[t.v] = null; continue; }
+    const fa = !call ? fnAt(toks, i) : null;
+    if (fa && (/check/i.test(file) || /check|test/i.test(fa.name))) {
+      if (!(rhs.length === 1 && /^(0|false|NULL)$/.test(rhs[0].v)) && fa.open >= 0) {   // a self-check that sets g_quiet = 1 writes no lines but its own "self-check" ones
+        const body = toks.slice(fa.open, matching(toks, fa.open));
+        if (!body.some((x, n) => x.v === 'g_quiet' && body[n + 1]?.v === '=' && body[n + 2]?.v === '1')) for (const c of findCalls(body, n => !KEYWORDS.has(n))) if (!c.def) (self[t.v] ??= new Set()).add(c.name);
+      }
+      continue;
+    }
+    if (!call) { if (!(rhs.length === 1 && (/^(0|false|NULL)$/.test(rhs[0].v) || (rhs[0].t === 'id' && !/^g_/.test(rhs[0].v) && !/^(1|true)$/.test(rhs[0].v))))) sw[t.v] = null; continue; }
     const [s, k, df, ini] = call.args;
     if (s?.length !== 1 || s[0].t !== 'str' || k?.length !== 1 || k[0].t !== 'str') { sw[t.v] = null; continue; }
     const before = text(rhs.slice(0, call.i)).replace(/^\(\w+\)$/, ''), after = text(rhs.slice(call.close + 1));
@@ -299,7 +311,7 @@ export function switchesOf(toksOf: Map<string, Tok[]>): Record<string, Switch> {
     sw[t.v] = old === undefined ? cur : old && cur && JSON.stringify(old) === JSON.stringify(cur) ? old : null;
   }
   const out: Record<string, Switch> = {};
-  for (const [k, v] of Object.entries(sw).sort(([a], [b]) => a.localeCompare(b))) if (v) out[k] = v;
+  for (const [k, v] of Object.entries(sw).sort(([a], [b]) => a.localeCompare(b))) if (v) out[k] = self[k] ? { ...v, selfCalls: [...self[k]].sort() } : v;
   return out;
 }
 
@@ -396,7 +408,7 @@ export function extract(src: Src): Manifest {
         if (!w && /^atlas:%s$/.test(r.cfmt)) continue;
         if (r.cfmt === '%s' || r.cfmt === '') continue;                        // a bare pass-through carries no format
         const partial = r.partial || (!!w && r.cfmt === pre + '%s' && !!pre);   // prefix plus a pre-built line: only the prefix is known
-        const e = mkEntry(f, c.nameTok.line, 'native', r.segs, r.cfmt, partial); e.gate = gate; raw.push(e);
+        const e = mkEntry(f, c.nameTok.line, 'native', r.segs, r.cfmt, partial); e.gate = gate; if (gate.length) e.fn = [fnOf(toks, c.i)]; raw.push(e);
       }
     }
   }
@@ -443,9 +455,9 @@ export function extract(src: Src): Manifest {
   }
   // dedupe: same file and format = one entry, every line kept
   const byId = new Map<string, Entry>();
-  for (const e of raw) { const o = byId.get(e.id); if (!o) byId.set(e.id, e); else { (o.lines ??= [o.line]).push(e.line); if (!e.partial) delete o.partial; o.gate = (o.gate ?? []).filter(x => (e.gate ?? []).includes(x)); } }   // gate: what every site needs
+  for (const e of raw) { const o = byId.get(e.id); if (!o) byId.set(e.id, e); else { (o.lines ??= [o.line]).push(e.line); if (!e.partial) delete o.partial; o.gate = (o.gate ?? []).filter(x => (e.gate ?? []).includes(x)); o.fn = [...new Set([...(o.fn ?? []), ...(e.fn ?? [])])]; } }   // gate: what every site needs
   const formats = [...byId.values()].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
-  for (const e of formats) { if (e.lines) { e.lines.sort((a, b) => a - b); e.line = e.lines[0]; } if (!e.gate?.length) delete e.gate; }
+  for (const e of formats) { if (e.lines) { e.lines.sort((a, b) => a - b); e.line = e.lines[0]; } if (!e.gate?.length) { delete e.gate; delete e.fn; } }
   const counts = { native: formats.filter(e => e.kind === 'native').length, managed: formats.filter(e => e.kind === 'managed').length, partial: formats.filter(e => e.partial).length };
   if (!counts.native || !counts.managed) throw new Error(`log-formats: extraction found ${counts.native} native and ${counts.managed} managed formats; both must be above 0 (is the source tree complete?)`);
   return { version: 1, commit: src.commit(), built: new Date().toISOString(), counts, switches: switchesOf(toksOf), formats };
@@ -741,7 +753,8 @@ static int g_scene, g_fx, g_split, g_two, g_raw;
 void Init() { g_scene = (int)GetPrivateProfileIntW(L"Rebase", L"SceneMaps", 0, ini) == 1; g_fx = (int)GetPrivateProfileIntW(L"Rebase", L"Effects", 0, ini) == 1;
   g_split = (int)GetPrivateProfileIntW(L"Rebase", L"SplitRender", 0, ini) == 1; g_two = GetPrivateProfileIntW(L"A", L"B", 0, ini); g_raw = GetPrivateProfileIntW(L"Rebase", L"Offload", 4, ini); }
 void Other() { g_two = 7; }
-void SelfCheck() { g_scene = 1; }
+void SelfCheck() { g_scene = 1; Fx(0); g_scene = 0; }
+void QuietCheck() { g_quiet = 1; g_fx = 1; Fx(0); g_fx = 0; g_quiet = 0; }
 void Pass(int oneWay) {
   if (p == 1 && g_scene && !g_split) { if (dir == 0) Log("UH-5 dir %d: fog %d", 0, 1); }
   for (int i = 0; i < 3; i++) { if (oneWay) Log("R-9 plan %d", i); }
@@ -760,10 +773,11 @@ static int Fx(int dir) {
   assert.deepStrictEqual(gby('R-9').gate, ['oneWay'], 'a for loop adds nothing, its if does');
   assert.strictEqual(gby('else line').gate, undefined, 'an else branch adds nothing');
   assert.deepStrictEqual(gby('UH-6').gate, ['g_fx'], 'early return: only !X disjuncts, not !a && !b');
+  assert.deepStrictEqual([gby('UH-6').fn, gby('UH-5').fn], [['Fx'], ['Pass']], 'function of each gated site');
   assert.deepStrictEqual(gby('case two').gate, ['g_fx'], 'a return behind a case label does not gate the next case (g_split), the function start does');
   assert.deepStrictEqual(gby('lambda').gate, undefined, 'a lambda body stops the walk');
   assert.deepStrictEqual(gm.switches, { g_fx: { section: 'Rebase', key: 'Effects', def: 0, ini: 'atlas', cmp: '==1' }, g_raw: { section: 'Rebase', key: 'Offload', def: 4, ini: 'atlas' },
-    g_scene: { section: 'Rebase', key: 'SceneMaps', def: 0, ini: 'atlas', cmp: '==1' }, g_split: { section: 'Rebase', key: 'SplitRender', def: 0, ini: 'atlas', cmp: '==1' } }, 'g_two set to 7 elsewhere: unknown; SelfCheck sets ignored');
+    g_scene: { section: 'Rebase', key: 'SceneMaps', def: 0, ini: 'atlas', cmp: '==1', selfCalls: ['Fx'] }, g_split: { section: 'Rebase', key: 'SplitRender', def: 0, ini: 'atlas', cmp: '==1' } }, 'g_two set to 7 elsewhere: unknown; SelfCheck sets ignored');
   console.log('log-formats: PASS (self-check)');
 }
 
