@@ -2986,6 +2986,39 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
 - Queue checks to add when built: no black-layer line on the normal path; a cloud over a pending tile; a Sim held at the
   edge, then released; household hold < 10 s; prefetch hits.
 
+#### 6. Lot load speedups, step 7 a and b (built 2026-12-04, branch `feature/lot-load-speedups-1204`; offline, no game run)
+
+- **7a `[PagedLots] CloudedBudgetMs`** (default 0 = off; tests 6-8): loader A's init budget per tick is CloudedBudgetMs
+  only while the lot is clouded and no Sim is on it; visible, occupied or unknown lots keep `BudgetMs` (3). The script half
+  asks each tick before `LoadAStep`: `Native.LoadABudget(clouded, simsOnLot)` (1 / 0 / -1 unknown, `lot.GetSimsCount()`
+  or -1); unknown counts as visible and occupied. The release batch size (`NextPerTick`) follows that tick's budget.
+  "Clouded" is a seam, `PagedLots.LotClouded(lot, far)`: until lane C's fog query (7c / item 5) lands it means the
+  camera target is FarM or more from the lot (the P1 camera refusal's notion of not in view; a lot in loader A still
+  shows its imposter) [inferred: that the fog query and this notion agree for lots in flight]. Household lots never reach
+  loader A (refusal list), and a household Sim near the lot still releases everything at once (hurry).
+- **7b `[PagedLots] DecodeAhead`** (default 0): `Native.P1DecodeAhead(lotId)` (entry point for lane C's prefetch; probe
+  command `ahead` for queues) decodes the last page on a worker: header check, page read, length, CRC-32, DBPF index,
+  object list, script stream unpacked (RefPack). `native/atlas/decodecore.h` holds that code with no game address or
+  state; W1's checks and the reader's `SrFind` / RefPack are the same functions (moved there). Hand-over: one slot
+  (P1 has one last page), states 0 empty / 1 worker / 2 ready, the worker sets 2 with `InterlockedExchange` after every
+  field. `LoadABegin` takes it only when it is still the last page and both files keep the size and write time seen
+  before the worker's reads and the 64 header bytes are equal (the header holds the page's length and CRC-32); then no
+  W1 worker runs. Else `ahead-stale` and W1 decodes inline as before. `SrLoad` (OwnReader) uses the unpacked stream after
+  the same check. Object creation (the lot load call), parking, inits and the scene add stay on the sim thread, sliced
+  as before.
+- **Log:** start line `atlas:loadA start version 5 ... BudgetMs=3 CloudedBudgetMs=%d DecodeAhead=%d ...`; per loadA
+  `P1 cost: lot 0x<id16> decode N ms (worker|inline), create N ms (sim), budget N ms (clouded|visible|mixed), ticks N`
+  (decode = W1 ms; worker = decoded ahead before loadA, inline = W1 at loadA begin, waited for; create = call + park +
+  init excess over the base tick + scene add; ticks = LoadAStep calls); `atlas:loadA w1-ahead`, `ahead-stale`,
+  `budget`, `ahead-refused` lines. Script half `loadA-5`, P1 internal call version 3.
+- **Self-checks:** `tools/selftest/decodeahead` 32 checks (six fixture pages written from the format: worker decode
+  equals inline decode bit for bit, refusals alike; script stream equals the fixture text, pagecore's RefPack agrees;
+  page rewritten, header rewritten at the same size and time, other lot, other last page: all refused; the budget
+  table). In the asi: loadA self-check 21 (the budget table added), reader self-check 13 [verified offline].
+- **Unproven:** the gain. W1 is already on a worker, so 7b saves the W1 wait tick(s) and, with OwnReader=1, the
+  sim-thread read + CRC + unpack of the script stream; EA's lot load call still opens the page itself. 7a shortens
+  clouded loads by larger batches. Both need the s3 queue (lot load ms clouded vs visible, `decode ... (worker)`).
+
 ### 8.8.30 HoldFallback: HoldMain as SplitRender's automatic fallback (2026-12-04, branch `feature/rebase-holdfallback-1204`; built, default off, no game run)
 
 Rodney 2026-12-04: SplitRender stays the normal path (no main hold); HoldMain is kept only as the automatic fallback for

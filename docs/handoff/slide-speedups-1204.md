@@ -41,7 +41,7 @@ or replace it with the all-ON queue below once the steps land.
    household > 10 s = that lot top priority + log; household Sims never moved. Self-check: clouded content unreachable.
    Read how P1 keeps paged lots from autonomy / routing / travel (PagedLots.cs `Refusal`, `BuildScope`) and reuse it.
 6. **Prefetch:** camera / household distance to the edge; terrain first, then nearest lots; prefetch hits on `cost:`.
-7. **Lot load:** a) `[P1] CloudedBudgetMs` (default 0 = off; 6-8 ms per tick for loadA only while the lot is clouded and
+7. **Lot load:** a and b **done** (branch `feature/lot-load-speedups-1204`, docs/022 §8.8.29 item 6: `[PagedLots] CloudedBudgetMs`, `[PagedLots] DecodeAhead`, entry point `Native.P1DecodeAhead(lotId)`, seam `PagedLots.LotClouded` for lane C's fog query; offline only). a) `[P1] CloudedBudgetMs` (default 0 = off; 6-8 ms per tick for loadA only while the lot is clouded and
    no Sim on it; 3 ms stays for visible lots; loader A in native/atlas/loadera.inl); b) decode ahead on a worker (page
    read, decode, record validation; object creation and scripts stay on the sim thread, sliced); self-check decode-ahead
    == inline decode; c) the lot a Sim waits to enter jumps the queue.

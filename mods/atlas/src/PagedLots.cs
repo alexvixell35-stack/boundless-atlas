@@ -87,6 +87,10 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int LoadAHurry(string why);
         // the save bracket handler (SaveBracket, order 10): -1 is loader A on (0) / off (-1); 1 latch + release all, 2 count, 3 block the save (timeout), 0 unlatch + unblock
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int LoadASaveDrain(int phase);
+        // docs/022 §8.8.29 step 7a: each tick before LoadAStep; clouded 1 / 0 / -1 unknown, Sims on the lot (-1 unknown); returns the budget ms
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int LoadABudget(int clouded, int simsOnLot);
+        // step 7b, for prefetch: decode the last page on a worker now ([PagedLots] DecodeAhead=1); 1 started, 2 done already, 0 busy, <0 off or refused
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int P1DecodeAhead(ulong lotId);
         // born paged (born.inl, docs/036): -1 off; the lots empty by born paged; their ids and vanilla count (0) / class census (1)
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int BornCount();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern ulong BornId(int index);
@@ -412,9 +416,9 @@ namespace Atlas
 
     public static class PagedLots
     {
-        public const string kScriptBuild = "loadA-4"; // read back by the harness (atlas.log "script half ready")
-        public const int kCmdInspect = 1, kCmdOut = 2, kCmdDrop = 3, kCmdIn = 4, kCmdVerify = 5, kCmdRun = 6, kCmdStatus = 7, kCmdClean = 8, kCmdLoadA = 9;
-        static readonly string[] kWords = { "", "inspect", "out", "drop", "in", "verify", "run", "status", "clean", "loadA" };
+        public const string kScriptBuild = "loadA-5"; // read back by the harness (atlas.log "script half ready")
+        public const int kCmdInspect = 1, kCmdOut = 2, kCmdDrop = 3, kCmdIn = 4, kCmdVerify = 5, kCmdRun = 6, kCmdStatus = 7, kCmdClean = 8, kCmdLoadA = 9, kCmdAhead = 10;
+        static readonly string[] kWords = { "", "inspect", "out", "drop", "in", "verify", "run", "status", "clean", "loadA", "ahead" };
         static readonly string[] kPicks = { "same", "small", "median", "dense" };
         static readonly string[] kGameplay = { "Sims3GameplaySystems", "Sims3GameplayObjects", "Sims3StoreObjects" };
         // stages: 0 none, 1 page written, 2 lot dropped, 3 paged in, 4 paged in and the world was left since
@@ -574,6 +578,7 @@ namespace Atlas
                     case kCmdStatus: r = (sDamaged ? "FAIL" : "PASS") + " status stage " + sStage + " lot 0x" + sLot.ToString("X16") + (sDamaged ? " damaged" : "") + " loadA state " + Native.LoadAStatus() + " path " + Native.LoadAPath()
                         + " statics " + (sStatics == null ? 0 : sStatics.Count) + " before " + (sBefore == null ? 0 : sBefore.Count); break;
                     case kCmdLoadA: r = LoadA(arg); break;
+                    case kCmdAhead: r = Ahead(arg); break;
                     case kCmdRun:
                         r = Out(arg);
                         if (r.StartsWith("PASS")) r = Drop();
@@ -1481,6 +1486,24 @@ namespace Atlas
             return null;
         }
 
+        // Step 7a seam (docs/022 §8.8.29): is the lot clouded (not visible)? 1 yes, 0 no, -1 unknown. Lane C's fog query
+        // replaces this; until then: a lot loader A pages in still shows its imposter, and it counts as clouded only while
+        // the camera target is FarM or more away (the P1 camera refusal's notion of "not in view").
+        internal static int LotClouded(Lot lot, float far)
+        {
+            if (lot == null || far <= 0f) return -1;
+            try { return Dist(CameraController.GetTarget(), lot) >= far ? 1 : 0; } catch (Exception) { return -1; }
+        }
+
+        // Probe command "ahead": decode the last page on a worker now (step 7b), as prefetch will; loadA then takes it.
+        static string Ahead(ulong lotId)
+        {
+            if (sStage != kDropped) return "REFUSED nothing dropped (stage " + sStage + ")";
+            if (lotId != 0 && lotId != sLot) return "REFUSED lot 0x" + lotId.ToString("X16") + " is not the paged lot";
+            int r = Native.P1DecodeAhead(sLot);
+            return (r > 0 ? "PASS" : r == 0 ? "REFUSED a decode ahead is still running" : "REFUSED") + " ahead " + r + " lot 0x" + sLot.ToString("X16");
+        }
+
         // Page-in of the dropped lot through the dispatch: loader A when atlas.ini has LoaderA=1, else EA's path (the
         // same as "in"). Only the paged lot is accepted; a main-world lot keeps EA's load and has no page to load.
         static string LoadA(ulong lotId)
@@ -1526,6 +1549,7 @@ namespace Atlas
                     else try { hurry = HurryReason(lot, far); } catch (Exception e) { hurry = "check threw " + e.GetType().Name + " (unknown scope)"; }
                     if (hurry != null && Native.LoadAHurry(hurry) == 1) { hurried++; if (firstHurry == null) firstHurry = hurry; }
                     if (OwnReader.Tick(sLot, now, now ? null : hurry)) { steps++; continue; } // our reader's slice this tick (OwnReader=0: never)
+                    try { Native.LoadABudget(LotClouded(lot, far), lot == null ? -1 : lot.GetSimsCount()); } catch (Exception) { Native.LoadABudget(-1, -1); } // step 7a
                     rc = Native.LoadAStep(); steps++;
                 }
             }
