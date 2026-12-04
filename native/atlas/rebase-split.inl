@@ -4,9 +4,9 @@
 // thread itself (budget 0, one go); P, T and L (lots), whose EA follow-ups (realm reinsert, road recompute, lot post)
 // are main-thread callers or have main-thread readers that walk the structures, run in ONE main-thread job (budget 0)
 // while the sim thread waits in the gate. Verify and rollback of the S-set run as before.
-// R-set (render-only: root scene models of pass V; the camera, UH-6 effects and UH-5 fog have sim readers or are not
-// proven render-only, so they are S-set and run in the main S job, docs/022 §8.8.26 table): never read
-// or written by the sim thread while SplitRender is on. After the S-set verified, the gate hands it to the main thread
+// R-set (render-only: root scene models of pass V, UH-6 effects and UH-5 fog [verified, docs/022 §8.8.34]; the camera
+// has sim readers and stays S-set in the main S job, docs/022 §8.8.26 table): never read or written by the sim thread
+// while SplitRender is on. Effects and fog run in the R-set's first chunk, before the first model. After the S-set verified, the gate hands it to the main thread
 // through g_rq and returns; the main thread's frame-begin hook (SplitTick) walks the camera and the models, writes the
 // camera and the models nearest the camera first, the rest in chunks of SplitBudgetMs per frame. Every chunk reads its
 // own writes back at once (no frame between); a write that did not land is written once more, then the session is marked
@@ -19,7 +19,7 @@ static LONG g_rFromSim;                  // R-set code entered on a thread other
 static LONG g_rDone, g_rRetried, g_rDamaged;
 static bool RealIsMain() { return GetCurrentThreadId() == RD(kMainIdP); }
 static bool (*g_isMain)() = RealIsMain;
-struct SplitCost { double sSimMs, sMainMs, rMs, rFirstMs, holdMs; int rFrames, rChunks, rModels, rMis; LONG f0; };
+struct SplitCost { double sSimMs, sMainMs, rMs, rFirstMs, holdMs, uhMs; int rFrames, rChunks, rModels, rMis, rInView, rFrustum; LONG f0; };
 static SplitCost g_sc;
 static float g_camX, g_camZ;             // the camera point the R-set sorts by (slot +0x650 of the first controller [inferred])
 static int g_rRes;
@@ -37,6 +37,40 @@ static const char* const kFbName[6] = { "-", "r-readback", "r-from-sim", "list-c
 static bool FbForced(int n) { if (g_forceFb != n) return false; g_forceFb = 0; Log("fallback: ForceFallback=%d forces %s once (test only)", n, kFbName[n]); return true; }
 static DWORD g_rSomPP = 0x011D1CF8, g_rCamPP = 0x011E9400;   // kSomPP, kCamSvcPP (the self-check points them at fakes)                       // the gate's result, printed on the cost line at the R-set end
 
+// view test (docs/022 §8.8.34) [verified, capstone on the Steam 1.67 copy]: F = 0x96B850() (cdecl; the camera's frustum
+// camera+0x280 via [0x11E9400] -> +0x14 -> +0x8C -> +0xC, null without a camera); sphere test 0x68D130 (thiscall ecx = F,
+// one arg: 16-byte-aligned {x, y, z, r}, ret 4, al = 1 inside every plane; no lock). At the frame-begin hook the frustum
+// is the last consume's (pre-slide), so a model is tested at its gate position and at gate + step; in view if either is.
+static const DWORD kViewFrustumFn = 0x0096B850, kViewSphereFn = 0x0068D130;
+static const BYTE kViewFrustumBytes[5] = { 0xA1, 0x00, 0x94, 0x1E, 0x01 };                       // mov eax, [0x11E9400]
+static const BYTE kViewSphereBytes[9] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x10 };  // push ebp ... sub esp, 0x10
+static const float kViewR = 16.0f;   // conservative model radius (no per-model bound read) [inferred]
+static int g_viewOk = -1;            // both functions' bytes as above (checked once; 0 = distance order only)
+static DWORD RealViewF() {
+  if (g_viewOk < 0) g_viewOk = Readable(kViewFrustumFn, 5) && !memcmp((const void*)(DWORD_PTR)kViewFrustumFn, kViewFrustumBytes, 5)
+                            && Readable(kViewSphereFn, 9) && !memcmp((const void*)(DWORD_PTR)kViewSphereFn, kViewSphereBytes, 9);
+  return g_viewOk ? ((DWORD(__cdecl*)())(DWORD_PTR)kViewFrustumFn)() : 0;
+}
+static bool RealInView(DWORD f, const float* s) { return (BYTE)T1(kViewSphereFn, f, (DWORD)(DWORD_PTR)s) != 0; }
+static DWORD (*g_viewF)() = RealViewF;
+static bool (*g_inView)(DWORD, const float*) = RealInView;
+static bool ModelInView(DWORD f, const Item& it) {
+  __declspec(align(16)) float s[4] = { Flt(it.ox), RF(it.p + 0xB4), Flt(it.oz), kViewR };
+  if (g_inView(f, s)) return true;
+  s[0] = Sh(s[0], g_r.d[0][0]); s[2] = Sh(s[2], g_r.d[0][1]);
+  return g_inView(f, s);
+}
+static int ByCamDist(const void* a, const void* b);
+// the R-set's order: models in view first, then the rest, each part nearest the camera first; returns how many in view
+static int SplitOrder(Item* v, int n) {
+  const DWORD f = n > 1 ? g_viewF() : 0; int nIn = 0;
+  g_sc.rFrustum = f != 0;
+  if (f) for (int i = 0; i < n; i++) if (ModelInView(f, v[i])) { const Item t = v[i]; v[i] = v[nIn]; v[nIn++] = t; }
+  if (nIn > 1) qsort(v, (size_t)nIn, sizeof(Item), ByCamDist);
+  if (n - nIn > 1) qsort(v + nIn, (size_t)(n - nIn), sizeof(Item), ByCamDist);
+  return nIn;
+}
+static int SplitUhR(RunState& r, int d);
 static int ByCamDist(const void* a, const void* b) {
   const Item* x = (const Item*)a; const Item* y = (const Item*)b;
   const float ax = Flt(x->ox) - g_camX, az = Flt(x->oz) - g_camZ, bx = Flt(y->ox) - g_camX, bz = Flt(y->oz) - g_camZ;
@@ -69,8 +103,8 @@ static void SplitEnd(const char* why) {
   if (why) { g_rDamaged++; SetDamaged(why); }
   UhFrameEnd(!why && g_r.oneWay && g_uhFrame);
   g_sc.rMs = g_now() - g_sc.rMs; g_sc.rFrames = (int)(g_frame() - g_sc.f0) + 1;
-  Log("split R done: %s, models %d, chunks %d over %d frames, %.2f ms (first %.2f ms), retried %ld, mismatches %d, R from sim %ld",
-      why ? why : "ok", g_sc.rModels, g_sc.rChunks, g_sc.rFrames, g_sc.rMs, g_sc.rFirstMs, g_rRetried, g_sc.rMis, g_rFromSim);
+  Log("split R done: %s, models %d (in view %d, frustum %s), chunks %d over %d frames, %.2f ms (first %.2f ms, effects + fog %.2f ms), retried %ld, mismatches %d, R from sim %ld",
+      why ? why : "ok", g_sc.rModels, g_sc.rInView, g_sc.rFrustum ? "yes" : "no", g_sc.rChunks, g_sc.rFrames, g_sc.rMs, g_sc.rFirstMs, g_sc.uhMs, g_rRetried, g_sc.rMis, g_rFromSim);
   g_rDone++;
   if (g_rWait) SplitKeepList();   // the waiting gate prints the cost line and frees the run
   else { CostLine(g_rRes); free(g_r.items[PS_V]); FreeRun(); }
@@ -95,6 +129,9 @@ static int SplitRelist() {
 static void SplitFallbackEnd(int t) {
   g_sc.rMs = g_now() - g_sc.rMs; g_sc.rFrames = (int)(g_frame() - g_sc.f0) + 1;
   Log("split R: fallback %s after %d chunks (%d models back to their gate values in the rollback)", kFbName[t], g_sc.rChunks, g_r.n[PS_V]);
+  // effects and fog are main-thread lists: put back here (the gate's rollback runs on the sim thread; its second undo is a no-op)
+  if (g_uhFx) UhFxUndo(g_r.oneWay);
+  if (g_uhScene) { const int fb = UhFogUndo(RD(g_rSomPP)); if (fb) Log("UH-5 rollback (fallback): fog records written back %d", fb); }
   SplitKeepList();
   g_passMask = (1 << PS_N) - 1;
   InterlockedExchange(&g_fbTrig, t);
@@ -115,10 +152,14 @@ static void SplitStep() {
     g_camX = g_camZ = 0;   // the camera slid with the S-set: its point now is the new frame's
     { const DWORD cs = RD(g_rCamPP), glue = cs ? RD(cs + 0x14) : 0, c = glue ? RD(glue + 0x94) : 0;
       if (c && RD(c) == kCamVt) { g_camX = RF(c + 0x650); g_camZ = RF(c + 0x658); } }
-    if (nV > 1) qsort(v, (size_t)nV, sizeof(Item), ByCamDist);
+    g_sc.rInView = SplitOrder(v, nV);
     r.items[PS_V] = v; r.n[PS_V] = nV; g_sc.rModels = nV;
     r.dir = r.step = r.cursor = 0; r.done = 0; r.abortWhy = NULL;
     g_passMask = 1 << PS_V;
+    // UH-6 effects and UH-5 fog, every direction, before the first model (R-class, §8.8.34)
+    const double tu = g_now();
+    for (int d = 0; !r.load && d < r.nDirs; d++) if (SplitUhR(r, d) < 0) { SplitEnd(r.abortWhy); return; }   // unknown shape: damaged
+    g_sc.uhMs = g_now() - tu;
   }
   // models: budget per frame (the first frame also has the camera, so the models nearest it land with it)
   const int d0 = r.dir, c0 = r.cursor;
@@ -203,16 +244,30 @@ static double g_slowT;
 static double SlowNow() { return g_slowT += 0.6; }   // 0.6 ms per clock read: a 1 ms budget ends a chunk at the next read
 // docs/022 §8.8.26 table: every holder the gate writes has a class (S sim-read or unproven, R render-only, D none here)
 static const char kHolderClass[H_N + 1] = "SSSSRSSSSSSS";   // object shape lot camera MODEL track road bridge pond pnode body cell
+static DWORD FakeViewF() { return 0x1234; }
+static bool FakeInView(DWORD f, const float* s) { return f == 0x1234 && s[0] >= 300.0f && s[3] > 0.0f; }   // half-space x >= 300
 static void SelfCheckSplit() {
   { int r = 0, s2 = 0; for (int h = 0; h < H_N; h++) { r += kHolderClass[h] == 'R'; s2 += kHolderClass[h] == 'S'; }
     Chk(r + s2 == H_N && kHolderClass[H_CAM] == 'S' && kHolderClass[H_MODEL] == 'R', "split: every holder has a class (R = scene models only)");
     const int all = (1 << PS_N) - 1;
     Chk((kSplitSimPasses | kSplitMainPasses | 1 << PS_V) == all && !(kSplitSimPasses & kSplitMainPasses) && !((kSplitSimPasses | kSplitMainPasses) & 1 << PS_V),
         "split: every pass in exactly one phase (sim S, main S job, R)"); }
+  { // §8.8.34 view order: in view (gate or gate + step) first, each part nearest the camera first; no frustum = distance only
+    DWORD (*vf)() = g_viewF; bool (*iv)(DWORD, const float*) = g_inView; const float cx = g_camX, cz = g_camZ;
+    BYTE* mm = Z(0x100 * 5); Item it[5]; const float xs[5] = { 100.0f, 310.0f, 250.0f, 900.0f, 50.0f };
+    ResetRun(); g_r.d[0][0] = 64.0f; g_r.d[0][1] = 0.0f; g_camX = g_camZ = 0.0f;
+    for (int i = 0; i < 5; i++) { memset(&it[i], 0, sizeof(Item)); it[i].p = A(mm + 0x100 * i); it[i].ox = Bits(xs[i]); it[i].oz = Bits(0.0f); it[i].id = (u64)i; }
+    g_viewF = FakeViewF; g_inView = FakeInView;
+    const int nIn = SplitOrder(it, 5);   // in view: 310, 900 (gate) and 250 (gate + 64 = 314)
+    Chk(nIn == 3 && it[0].id == 2 && it[1].id == 1 && it[2].id == 3 && it[3].id == 4 && it[4].id == 0 && g_sc.rFrustum == 1,
+        "split view: models in view (gate or gate + step) first, then by camera distance");
+    g_viewF = []() -> DWORD { return 0; };
+    Chk(SplitOrder(it, 5) == 0 && it[0].id == 4 && it[4].id == 3 && g_sc.rFrustum == 0, "split view: no frustum = camera distance only");
+    g_viewF = vf; g_inView = iv; g_camX = cx; g_camZ = cz; _aligned_free(mm); ResetRun(); g_sc = SplitCost(); }
   double (*nw)() = g_now; g_now = SlowNow;
   void (*mw)(DWORD, const float*) = g_modelWrite; bool (*im)() = g_isMain; LONG (*fr)() = g_frame; const DWORD sp = g_rSomPP, cp = g_rCamPP; const int bud = g_splitBudgetMs;
   g_modelWrite = FakeModelWrite; g_isMain = FakeIsMain; g_frame = FakeFrame0;
-  const int NM = 1200; BYTE* som = Z(0x1040); BYTE* models = Z((size_t)NM * 0x220); float* gate = (float*)calloc(NM * 2, sizeof(float)); float* ser = (float*)calloc(NM * 2, sizeof(float));
+  const int NM = 1200; BYTE* som = Z(0x1200); BYTE* models = Z((size_t)NM * 0x220); float* gate = (float*)calloc(NM * 2, sizeof(float)); float* ser = (float*)calloc(NM * 2, sizeof(float));
   static DWORD somP, camP; somP = A(som); camP = 0; g_rSomPP = A(&somP); g_rCamPP = A(&camP);
   for (int i = 0; i < NM; i++) {
     BYTE* m = models + i * 0x220; *(DWORD*)(m + 0x10) = 7000 + i;
@@ -231,6 +286,9 @@ static void SelfCheckSplit() {
     reset();
     // split: handed to the fake main thread, small budget so it takes several chunks
     plan(nDirs); g_splitBudgetMs = 1; g_sc = SplitCost(); g_rRetried = 0; const LONG fs0 = g_rFromSim, dm0 = g_rDamaged;
+    // §8.8.34: UH-5 fog runs in the R-set (one fake record of the fog map SOM+0x1188)
+    BYTE* fog = Z(0x80); DWORD fogBk = A(fog); const int uhs = g_uhScene, spl = g_split; UhFree(); g_uhScene = 1; g_split = 1;   // g_split: pass V leaves UH to the R-set
+    RD(A(som) + 0x1188 + 4) = A(&fogBk); RD(A(som) + 0x1188 + 8) = 1; RD(A(fog)) = 0x51; RF(A(fog) + 0x10) = 100.0f; RF(A(fog) + 0x18) = 200.0f;
     InterlockedExchange(&g_rq, 1);
     g_fakeIsMain = false; SplitTick();
     Chk(g_rFromSim == fs0 + 1 && g_rq == 1, "split: R-set code off the main thread counts and does nothing");
@@ -240,19 +298,23 @@ static void SelfCheckSplit() {
     bool same = true; for (int i = 0; i < NM; i++) { const float* mat = (const float*)(models + i * 0x220 + 0x80); same &= Bits(mat[12]) == Bits(ser[2 * i]) && Bits(mat[14]) == Bits(ser[2 * i + 1]); }
     Chk(same, nDirs == 1 ? "split: R-set result equals the serial pass V (slide)" : "split: R-set result equals the serial pass V (round trip)");
     Chk(chunks >= 3 && g_rRetried == 0, "split: every R chunk's writes read back at once");
+    Chk(nDirs == 1 ? RF(A(fog) + 0x10) == 164.0f && RF(A(fog) + 0x18) == 168.0f && RF(A(fog) + 0x1C) == 164.0f : RF(A(fog) + 0x10) == 100.0f && RF(A(fog) + 0x18) == 200.0f,
+        nDirs == 1 ? "split: UH-5 fog shifted in the R-set (slide)" : "split: UH-5 fog back in the R-set (round trip)");
+    RD(A(som) + 0x1188 + 4) = 0; RD(A(som) + 0x1188 + 8) = 0; g_uhScene = uhs; g_split = spl; UhFree(); _aligned_free(fog);
     reset();
   }
   g_now = nw; g_modelWrite = mw; g_isMain = im; g_frame = fr; g_rSomPP = sp; g_rCamPP = cp; g_splitBudgetMs = bud;
   free(gate); free(ser); _aligned_free(som); _aligned_free(models); ResetRun();
 }
 
-// split, main S job at the start of L of each direction: UH-6 effects and UH-5 fog (pass V's work without SplitRender)
-static int SplitUhS(RunState& r, float dx, float dz) {
-  if (UhFxApply(r.win[r.dir], dx, dz, r.dir, r.oneWay) < 0) { r.abortWhy = "uh6-effects-shape"; Log("ERROR split S dir %d: effect lists of unexpected shape", r.dir); return -1; }
+// split, R-set first chunk (main thread), direction d: UH-6 effects and UH-5 fog (pass V's work without SplitRender)
+static int SplitUhR(RunState& r, int d) {
+  const float dx = r.d[d][0], dz = r.d[d][1];
+  if (UhFxApply(r.win[d], dx, dz, d, r.oneWay) < 0) { r.abortWhy = "uh6-effects-shape"; Log("ERROR split R dir %d: effect lists of unexpected shape", d); return -1; }
   if (g_uhScene) {
-    const int f = UhFogShift(RD(kUhSomPP), dx, dz);
-    if (f < 0) { r.abortWhy = f == -2 ? "uh5-fog-binade" : "uh5-fog-shape"; Log("ERROR split S dir %d: fog map %s", r.dir, r.abortWhy); return -1; }
-    g_uhFog += f;
+    const int f = UhFogShift(RD(g_rSomPP), dx, dz);
+    if (f < 0) { r.abortWhy = f == -2 ? "uh5-fog-binade" : "uh5-fog-shape"; Log("ERROR split R dir %d: fog map %s", d, r.abortWhy); return -1; }
+    g_uhFog += f; if (d == 0) Log("UH-5 dir %d: fog records shifted %d (R-set)", d, f);
   }
   return 0;
 }

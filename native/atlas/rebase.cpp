@@ -775,7 +775,6 @@ static bool Atomic(int p) { return kPass[p].atomic || (p == PS_T && g_ttActive);
 // [Rebase] SplitRender (rebase-split.inl): the passes of the current phase; the others are skipped (another phase runs them)
 static int g_passMask = (1 << PS_N) - 1;
 static int g_split;            // [Rebase] SplitRender, default 0
-static int SplitUhS(struct RunState& r, float dx, float dz);   // rebase-split.inl
 // One slice from the cursor: returns 1 when the whole run is done. budget 0 = no limit. Every 256 items the clock is read.
 static int Slice(double budgetMs) {
   RunState& r = g_r;
@@ -796,8 +795,6 @@ static int Slice(double budgetMs) {
       if (!mirror && worked && budgetMs > 0 && g_now() - t0 >= budgetMs) return 0;
       if (Atomic(p) && worked && !mirror && budgetMs > 0) return 0;  // budget 0 = one stall, no slices
       if (p == PS_L && r.dir == 0 && r.cursor == 0 && g_beforeL && !r.load) g_beforeL();
-      // split: effects (UH-6) and fog (UH-5) are not proven render-only, so they go with the S-set's main job (L is atomic)
-      if (g_split && p == PS_L && r.cursor == 0 && !r.load && SplitUhS(r, dx, dz) < 0) return 0;
       double ps = g_now();
       r.wrote = 1;
       if (r.cursor == 0) Log("pass %s start dir %d step (%g, %g): %d items", kPass[p].tag, r.dir, dx, dz, p == PS_RT ? 1 : r.n[p]);

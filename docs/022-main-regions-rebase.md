@@ -2999,6 +2999,47 @@ reads the owner the same way. `g_r7Owner` stays as a site counter only (`ownerSe
 
 Self-check (3 new): owner read from a fake WM+0x58; wrong vtable gives 0; no owner / no world gives 0. Rebase self-check 802/802.
 
+### 8.8.34 SplitRender: UH-5 / UH-6 in the R-set, real view test (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+**Class change (§8.8.26 table): UH-5 fog / scene maps and UH-6 effects are R (render-only), not S** [verified, capstone on
+the Steam 1.67 copy]:
+- UH-5: only `0x6FE890` (sampler; `0x6FE8C0` inside it), `0x701EA0` (writer), `0x702B40` (dtor) and `0x703510` (ctor)
+  touch SOM+0x1188 / +0x118C / +0x190. The sampler's callers are `0xC13310` <- `0xC13720` (thumbnails `0xD62950`, UI main)
+  and `0xC14860` <- Sky `0xC15D80` <- `WorldManager_Update 0xC6D570` (+0x64) and world init `0xC622D0`; none is in the sim
+  closure (1,759 icalls) or the route-worker closure (`RoutingJob_Execute 0x81B2A0`). The writer is called only from
+  listener `0x703CB0` (vtable `0xFFA1F4`).
+- UH-6: `[0x11D2E50]` users are `0x71DA00` (SwarmService message handler), `0x720C70` (ctor) and getter `0x71AC20`, whose sim
+  callers `0x6E18C0` / `0x985120` touch only manager config (+0x1B4 / +0x240 / +0x384 / +0x3160). The Swarm icalls (lookup
+  `0x939560`, component `0x935770`) read flag +0x18 or post a message via `0x692F70`; their 190-function closure never
+  reaches cVisualEffect code (`0x91A000..0x930000`). `Swarm_SetPosAndOrient` writes the effect game object's transform
+  (`0x959D30` -> `0x959720`), which pass O covers [inferred]; virtual calls `0x944C53` / `0x9455F0` not followed [inferred:
+  message-release paths].
+
+So with SplitRender=1 effects and fog no longer run in the main S job (the sim thread no longer waits for them): they run in
+the R-set's first chunk on the main thread, every direction, before the first model (`SplitUhR`). An unexpected shape
+there ends the R-set damaged, as before. HoldFallback: the fallback end (main thread) undoes effects and fog before the
+gate's rollback (whose sim-thread effect undo would leave them shifted; its second fog undo writes the same gate values).
+The camera stays S (sim readers). No game measurement yet: the `split R done` line now prints `effects + fog X ms`, so the
+first live run shows what the move costs the first R frame; if that cost is above what it saves the S job, move it back.
+
+**View test.** The R-set's first-frame order was camera distance only (slot +0x650 [inferred]). Now: F = `0x96B850()` (cdecl,
+the camera frustum camera+0x280 via `[0x11E9400]` -> +0x14 -> +0x8C -> +0xC, null without a camera) and sphere test
+`0x68D130` (thiscall ecx = F, one arg: 16-byte-aligned {x, y, z, r}, ret 4, al = 1 inside every plane, no lock) [verified:
+both prologues byte-checked once before the first call, `A1 00 94 1E 01` and `55 8B EC 83 E4 F0 83 EC 10`; a mismatch
+gives distance order only]. The frustum is rebuilt by `FrameDb_ConsumeAndInterpolate 0x693780`, which runs after the
+frame-begin hook in the same loop pass, so at the hook it is the last consume's (pre-slide) [verified]. Each model is
+tested at its gate position and at gate + step with a radius of 16 m [inferred: conservative, no per-model bound read];
+in view if either passes. Order: models in view first, then the rest, each part nearest the camera first. Photo mode
+`0x962940` rebuilds a frustum from the sim thread (`0x962D00`): a torn read only misorders [inferred]. The `split R done`
+line prints `in view N, frustum yes|no`.
+
+Self-check (4 new): view order with a fake frustum (gate or gate + step in view, then distance); no frustum = distance
+only; UH-5 fog record shifted by the R-set (slide) and back (round trip). Rebase self-check 806/806.
+
+Claims: I-022-120 the 16 m sphere covers the models that matter for the first frame [inferred; live check: `in view` count
+against what is on screen]. I-022-121 effects + fog in the first R chunk cost less than they saved the S job [inferred;
+live check: the cost line].
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,
