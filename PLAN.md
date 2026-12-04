@@ -86,6 +86,8 @@ Resume point after a context reset. Standards: sims3-modernization (see AGENTS.m
 
 ## Next tasks
 
+0q. P1 page set with inventory contents (docs/handoff/p1-inventory-page-set-1204.md, analysis only, 2026-12-04): replaces the PR #14 refusal, which stays until the fix merges. Rodney picks way A (page carries the contents, native, ~3-5 h + 2 runs) or B (contents stay resident behind tokens, managed, ~1-2 h + 1 run; matches docs/011). Then build and write the rerun queue atlas-stream-reader-diag-rerun3-1204 for the SV dense lot.
+
 0p. Pond test world (docs/026 §9.5, built 2026-11-27, no game run; set `AtlasPondSet` staged offline with `split --staging`): the s3 queue `atlas-pond-world-1127` (G-625 pond surface, G-626 water grid in the moved window, SeaWindow / SeaRange / SeaLocal on).
 0. WS-0 stage A (docs/003 accepted): the heightmap generator (docs/003 §5 item 1), then his CAW build (WS-0c), then the world file check and ring report.
 1. CAW static analysis, pass 3 (docs/005 §8): ~~the 4096 m proof run~~ (done by the harness, docs/009 §4-5), file trace of a failing layer save, PNG loader and routing rebuild size tables, headless use of `Sims3.CSHost.World`. Passes 1 and 2 are done.
