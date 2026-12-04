@@ -2735,6 +2735,23 @@ are rebuilt lazily on the sim thread via 0xB852F0 [verified path]. I-022-105 cam
 photo-mode and map-tag icalls [verified path]. I-022-106 the SOM hash is read on the sim thread at houseboat lot
 creation 0xAE3CD0 [verified path].
 
+### 8.8.27 Known-case refusals replaced (2026-12-04, branch `feature/slide-real-fixes-1204`; built, no game run)
+
+Rodney 2026-12-04: no refusal for a known case; refusals stay only as safety nets for unknown or damaged state.
+
+**D-set page shift** (replaces "pages land in the old frame", I-022-102). `pagedlots.cpp` writes `<page>.shift`
+(`"x z"`, the window shift `g_shift` in metres) next to every page at page-out; absent = (0, 0) (born sources and pages of
+older builds are in the world frame). At page-in, around EA's lot load (vtable +0x24, every mode: plain, loader A, born)
+`rebase-pageshift.inl` lists the root transforms that exist before the load (object service, transform bit) and, after
+it, adds `now - recorded` to x / z (+0x20 / +0x28) of every root transform the load created, before EA's scene add
+(`0xAC1130`) and the names pass. Exact check per value (§8.1 `Exact`); a value the step cannot move exactly stays and is
+counted on the line `p1 in: shift: page frame (x, z), window (x, z): N objects moved, M inexact left in place` (safety net).
+Not a new switch: the delta is non-zero only after a slide, which needs `[Rebase] Enable=1`. The script half
+(PagedLots) is unchanged. Self-check 6 checks (page out, slide, page in: new objects at the slid positions, live objects
+untouched, inexact left and counted, no slide = nothing, end frees, end without begin). Claim I-022-107: EA's scene add
+and the later footprint / shape / model builds read the object transform, so shifting the transform before them is
+enough [inferred; the live check is a page-out, slide, page-in job comparing object positions].
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,

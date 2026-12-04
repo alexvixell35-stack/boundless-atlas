@@ -1143,6 +1143,7 @@ static void Chk(bool ok, const char* what) { g_checks++; if (!ok) { g_fails++; i
 static void SelfCheckWr();   // rebase-wr-check.inl (included with rebase-wr.inl before Session)
 static void SelfCheckSea();  // rebase-sea-check.inl
 static void SelfCheckSplit();   // rebase-split.inl
+static void SelfCheckPageShift();   // rebase-pageshift.inl
 #include "rebase-gaps-check.inl"
 static double g_fakeT;
 static double FakeNow() { return g_fakeT += 0.01; }   // 0.01 ms per read
@@ -1552,6 +1553,7 @@ static bool SelfCheck() {
     SelfCheckGs();
     SelfCheckLotFoot();
     SelfCheckSplit();
+    SelfCheckPageShift();
     g_seamTaken = c0; g_seamRestored = c1; g_seamDropped = c2; g_seamUndone = c3; }
 
   free(objItems); free(shItems); free(lItems); free(g_snap); g_snap = NULL; g_capSnap = 0;
@@ -2228,6 +2230,7 @@ static int R9SplitShapes(RunState& r, const Win& win, float dx, float dz);   // 
 #include "rebase-wr-check.inl"
 #include "rebase-sea.inl"
 #include "rebase-sea-check.inl"
+#include "rebase-pageshift.inl"   // D-set: pages written before a slide come back in the window frame
 
 // G-621: with R-9 ready the leaving cells' physics shapes are freed by R-9's teardown and replaced by the build, so
 // they are not shifted (a shift would push them out of the physics root, a drop). They go to the end of pass P, out of
