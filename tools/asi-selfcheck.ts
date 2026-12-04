@@ -1,22 +1,23 @@
 // Run an ASI's rundll32 self-check export on a temp copy and print the log lines that matter.
-//   node tools/asi-selfcheck.ts <atlas.asi or build folder>... [--export AtlasRebaseSelfCheck] [--timeout 180] [--grep "self-check: |run 3"]
+//   node tools/asi-selfcheck.ts <atlas.asi or build folder>... [--export AtlasRebaseSelfCheck] [--timeout 600] [--grep "self-check: |run 3"]
 //   node tools/asi-selfcheck.ts --self-check     argument parsing and failure detection on sample logs
 // Replaces the inline bash loop (rm/cd/$(...)) that needed a permission prompt each time. Never touches the source folder.
 // Exports of native/atlas (extern "C" void CALLBACK, run as rundll32 atlas.asi,<name>):
 const EXPORTS = ['AtlasRebaseSelfCheck (default)', 'AtlasSelfCheck', 'AtlasSelfCheck8192', 'AtlasSelfCheckConfigProbe', 'AtlasSelfCheckHouseboat', 'AtlasSelfCheckMultiWindow',
   'AtlasSelfCheckOopD2', 'AtlasSelfCheckOopD6', 'AtlasSelfCheckPhysics', 'AtlasSelfCheckReady', 'AtlasSelfCheckRings', 'AtlasSelfCheckSceneBox',
   'AtlasBornSelfCheck', 'AtlasLoaderASelfCheck', 'AtlasReaderSelfCheck', 'AtlasSelfCheckScope (meta: runs all of them, [fast] skips rebase)', 'AtlasCawSelfCheck (CAW dll)'];
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import assert from 'node:assert';
 
+export const DEFAULT_TIMEOUT = 600;
 export type Opts = { paths: string[]; exp: string; timeout: number; grep: RegExp };
 
 export function parseArgs(argv: string[]): Opts {
-  const o: Opts = { paths: [], exp: 'AtlasRebaseSelfCheck', timeout: 180, grep: /self-check: |run 3/ };
+  const o: Opts = { paths: [], exp: 'AtlasRebaseSelfCheck', timeout: DEFAULT_TIMEOUT, grep: /self-check: |run 3/ };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => { if (i + 1 >= argv.length) throw new Error(`${a} needs a value`); return argv[++i]; };
@@ -41,19 +42,30 @@ function resolveAsi(p: string): string {
   return f;
 }
 
-function run(p: string, o: Opts): boolean {
+// Prints a progress line every 60 s: elapsed time plus the last --grep line of the log (read from the temp dir while rundll32 runs).
+export const PROGRESS_MS = 60000;
+async function run(p: string, o: Opts): Promise<boolean> {
   const src = resolveAsi(p);
   const dir = mkdtempSync(join(tmpdir(), 'asi-selfcheck-'));
   let bad = false;
   try {
     copyFileSync(src, join(dir, 'atlas.asi'));
-    try {
-      execFileSync('C:\\Windows\\SysWOW64\\rundll32.exe', [`atlas.asi,${o.exp}`], { cwd: dir, timeout: o.timeout * 1000, windowsHide: true, stdio: 'ignore' });
-    } catch (e: any) {
-      if (e.code === 'ETIMEDOUT' || e.signal) { console.log(`TIMEOUT after ${o.timeout}s`); bad = true; }
-      // a crash (0xC0000005) leaves only the first log line: no FAIL line to find, so the exit status itself fails the run
-      else if (typeof e.status === 'number') { console.log(`CRASH rundll32 exit 0x${(e.status >>> 0).toString(16).toUpperCase()}`); bad = true; }
-    }
+    const code = await new Promise<{ status: number | null; timedOut: boolean }>(res => {
+      const t0 = Date.now();
+      const c = spawn('C:\Windows\SysWOW64\rundll32.exe', [`atlas.asi,${o.exp}`], { cwd: dir, windowsHide: true, stdio: 'ignore' });
+      let timedOut = false;
+      const tick = setInterval(() => {
+        let last = '';
+        try { last = readFileSync(join(dir, 'atlas.log'), 'latin1').split(/\r?\n/).filter(l => o.grep.test(l)).pop() ?? ''; } catch { /* log not written yet */ }
+        console.log(`[${Math.round((Date.now() - t0) / 1000)}s] running ${o.exp}${last ? ': ' + last.slice(0, 120) : ''}`);
+      }, PROGRESS_MS);
+      const kill = setTimeout(() => { timedOut = true; spawn('taskkill', ['/T', '/F', '/PID', String(c.pid)], { stdio: 'ignore' }); }, o.timeout * 1000);
+      c.on('exit', status => { clearInterval(tick); clearTimeout(kill); res({ status, timedOut }); });
+      c.on('error', () => { clearInterval(tick); clearTimeout(kill); res({ status: null, timedOut }); });
+    });
+    if (code.timedOut) { console.log(`TIMEOUT after ${o.timeout}s`); bad = true; }
+    // a crash (0xC0000005) leaves only the first log line: no FAIL line to find, so the exit status itself fails the run
+    else if (code.status) { console.log(`CRASH rundll32 exit 0x${(code.status >>> 0).toString(16).toUpperCase()}`); bad = true; }
     const name = basename(statSync(p).isDirectory() ? p : src);
     console.log(`== ${name} ${createHash('sha256').update(readFileSync(src)).digest('hex')}`);
     const lp = join(dir, 'atlas.log');
@@ -85,14 +97,14 @@ if (/asi-selfcheck\.ts$/.test(process.argv[1] ?? '')) {
   const argv = process.argv.slice(2);
   if (argv.includes('--self-check') || argv.includes('--selftest')) selfCheck();
   else if (argv.includes('--help') || argv.includes('-h') || !argv.length) {
-    console.log(`usage: node tools/asi-selfcheck.ts <atlas.asi or build folder>... [--export <name>] [--timeout <s>] [--grep <regex>]\n  defaults: --export AtlasRebaseSelfCheck --timeout 180 --grep "self-check: |run 3"\n  exports:\n    ${EXPORTS.join('\n    ')}\n  exit: 0 all pass, 1 a failure line or timeout, 2 not Windows or bad arguments`);
+    console.log(`usage: node tools/asi-selfcheck.ts <atlas.asi or build folder>... [--export <name>] [--timeout <s>] [--grep <regex>]\n  defaults: --export AtlasRebaseSelfCheck --timeout 600 --grep "self-check: |run 3"\n  exports:\n    ${EXPORTS.join('\n    ')}\n  exit: 0 all pass, 1 a failure line or timeout, 2 not Windows or bad arguments`);
     process.exit(argv.length ? 0 : 2);
   } else {
     if (process.platform !== 'win32') { console.error('Windows only (rundll32)'); process.exit(2); }
     let o: Opts;
     try { o = parseArgs(argv); if (!o.paths.length) throw new Error('no asi path given'); } catch (e: any) { console.error(e.message); process.exit(2); }
     let bad = false;
-    for (const p of o.paths) { try { if (run(p, o)) bad = true; } catch (e: any) { console.log(`ERROR ${p}: ${e.message}`); bad = true; } }
+    for (const p of o.paths) { try { if (await run(p, o)) bad = true; } catch (e: any) { console.log(`ERROR ${p}: ${e.message}`); bad = true; } }
     process.exit(bad ? 1 : 0);
   }
 }

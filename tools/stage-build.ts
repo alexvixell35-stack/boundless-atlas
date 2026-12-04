@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, parse, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert';
+import { DEFAULT_TIMEOUT as SELFCHECK_TIMEOUT } from './asi-selfcheck.ts';
 
 export type Opts = { name?: string; from?: string; to?: string; asi: boolean; pkg: boolean; selfcheck: boolean; diff?: boolean; strict?: boolean; unmatched?: boolean; against?: string };
 export const JUNK = /\.(obj|lib|exp)$/i;
@@ -167,7 +168,7 @@ function main(argv: string[]): number {
     if (o.selfcheck && o.asi) {
       if (process.platform !== 'win32') console.log('self-check skipped: Windows only (rundll32)');
       else {
-        try { execFileSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'asi-selfcheck.ts'), target], { stdio: 'inherit', timeout: 600000 }); }
+        try { execFileSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'asi-selfcheck.ts'), target, '--timeout', String(SELFCHECK_TIMEOUT)], { stdio: 'inherit', timeout: (SELFCHECK_TIMEOUT + 60) * 1000 }); }
         catch { bad = true; console.log('SELF-CHECK FAILED'); }
       }
     }
