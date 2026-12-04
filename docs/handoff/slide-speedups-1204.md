@@ -1,0 +1,54 @@
+# Handoff: slide speedups (2026-12-04)
+
+Design: docs/022 §8.8.29 (items 1-5, progressive fog in item 5). Earlier handoff of the same lane:
+docs/handoffs/lazy-slide-fog-1204.md. The previous agent stopped at its context limit.
+
+## Merged on main
+- PR #21 (`feature/lazy-slide-fog-1204`, merge affa93e): step 2 registry built. `[Rebase] RdRegistry` (0 off, 1 registry
+  walk, 2 registry + full walk compared, `Rd registry check: equal|DIFF`); background census (4 ms slices, every 300 s,
+  ends when a command is queued); `RebaseWalk.HitRoots / HitDepth / RootTypes / RegistryRoots / RegistryStatics / Diff`;
+  `Rebase.RdWalk`. Also `[Rebase] BlackLayerSkipMs` (default 0) and the `Rd cost:` line (in-window ms, black-layer ms,
+  registry size, census age, `pending at commit 0`). Native: ini reads, `IcWindow(10)` / `(11)` read-back, startup line
+  `RdRegistry=%d BlackLayerSkipMs=%d`. Self-check rebasewalk 40 PASS (registry equals full walk, new root type, +d/-d).
+- PR #22 (merge b3b79f7): progressive-fog design text (docs/022 §8.8.29 item 5, handoff step 3).
+
+## Builds
+`C:\Users\rodne\IdeaProjects\boundless-atlas\game-copy\lazyslide-1204\` (PR #21 code): atlas.asi
+`528a895b527986be49c374342683fcd047c5cf96625c5eeca17478a5fab8af06`, atlas.package
+`0c41a90531b59a1acc55188f21b6cc7b4332302a97a5de183c73b14d6d25c655`, atlas.ini. Build: `node tools/build-mod.ts`, then
+`ATLAS_OUT=<folder> native\atlas\build.cmd`; new folder per build under the main checkout's game-copy.
+
+## s3 queue
+A Sonnet agent was writing `atlas-lazyslide-pond-1204` on s3 branch `bugfix/atlas-lazyslide-queue-1204` (worktree
+`.claude/worktrees/atlas-lazyslide-1204`) for PR #21 only (RdRegistry=2, BlackLayerSkipMs=33). Check its commit; extend
+or replace it with the all-ON queue below once the steps land.
+
+## Open, in order (Rodney 12-04: build all; every switch default OFF, ON in tests)
+1. **Tile-local storage at rest:** tile id + local position; origin applied at load / page-in; P1 `<page>.shift` ->
+   tile id + local (read old files too); entities get tile id at store-write time. Self-check: tile-local + origin round
+   trip bit-exact.
+2. Registry: done. Left: make RdRegistry=1 the test setting; full walk only as self-check (=2).
+3. **No black layer on the normal path:** black only for the HoldMain fallback (`Rebase.Execute`, `useBlack`); report any
+   frame where in-view content cannot move with the S commit. Black-layer ms on `cost:` (expect 0).
+4. **Progressive fog per tile:** general fog -> terrain ready (ground clears, per-lot clouds) -> lot ready (imposter
+   under haze before). Reuse `Rings.CloudsUpdate` (mods/atlas/src/Rings.cs ~373, EdgeClouds) and Dalexlol's PR #5
+   pixels / progressive fill (`Rings.PxAsk`, `FillLots`, `kWorkFill`). Self-check: stage per tile correct.
+5. **Crossing gate per stage:** terrain/roads walkable once terrain routing is ready; entering a lot waits for that lot;
+   household > 10 s = that lot top priority + log; household Sims never moved. Self-check: clouded content unreachable.
+   Read how P1 keeps paged lots from autonomy / routing / travel (PagedLots.cs `Refusal`, `BuildScope`) and reuse it.
+6. **Prefetch:** camera / household distance to the edge; terrain first, then nearest lots; prefetch hits on `cost:`.
+7. **Lot load:** a) `[P1] CloudedBudgetMs` (default 0 = off; 6-8 ms per tick for loadA only while the lot is clouded and
+   no Sim on it; 3 ms stays for visible lots; loader A in native/atlas/loadera.inl); b) decode ahead on a worker (page
+   read, decode, record validation; object creation and scripts stay on the sim thread, sliced); self-check decode-ahead
+   == inline decode; c) the lot a Sim waits to enter jumps the queue.
+8. **R-9 strip build** of the entered column in the background under a cloud (rebase-strip*.inl), timed: terrain cells,
+   meshes, kd-trees, keys apart from lots.
+
+`cost:` additions still to add: terrain ms, routing ms, per-lot ms (worker decode vs sim create), clouded vs visible
+budget, prefetch hits, edge holds (count, ms, household max), black-layer ms.
+
+Queue (s3, AtlasPondSet, all ON, dry-run 0 WARN, not started): slide with no black layer; three fog stages seen; a Sim
+walking on cleared terrain while a lot is clouded; a Sim held at the edge then released; lot load ms clouded vs
+visible; decode on the worker.
+
+Owned by other lanes, stay out: parking, grid keys, routing rebuild, R-7, HoldFallback, the pond lookup holder.
