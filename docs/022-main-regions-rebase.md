@@ -5372,3 +5372,23 @@ Claims:
   resources from the main thread every frame); unproven live. Unproven live overall: hit rate, the real unit costs
   against StripFrameMs=2 (a region load is one indivisible EA call and may exceed it), the file-cache gain of the worker,
   and the pick thresholds (512 m, 20 s are constants).
+
+### 8.8.53 UH round trip: inexact holder values come back to their gate bits (branch `bugfix/uh-roundtrip-gatebits-1204`, 2026-12-04; built, self-checked offline, no game run)
+
+**Case.** s3 queue `atlas-r1-roundtrip-1204u`, job `atlas-rebase-p1-sv` (Sunset Valley, UH switches on): `rebase -32 0`
+and `rebase 0 -32` logged `UH-7 gate: routes 1, points in the window 2, values 2, rounded one-way values so far 0
+(refused: uh-binade)` then `RESULT REFUSED uh-binade; nothing written`. Two route points whose v - 32 + 32 is not v
+(a value near 0 or across a binade edge loses low bits under the step). Not a real loss: `UhShiftOk` refused every
+inexact value on a round trip, a leftover of the time before §8.8.40, although UH never computes the way back. Every UH
+value is a `UhVal` with its gate bits v0; `UhApplyBody(1)` writes v0 and `UhVerify` of a round trip compares with v0
+[verified in code]. Only UH-5 fog computed the way back (`UhFogShift` with -d).
+
+**Fix (RB_VERSION 29).** `UhShiftOk` no longer refuses a round trip: the way out writes the nearest float (`OneUlp`, the
+same bits as every other holder, §8.8.43), the way back the gate bits, as the main slots do since §8.8.40. `UhFogShift`
+on a round trip's way back writes each record's gate value (`UhFogUndo`, the first record of a node) instead of v + d - d.
+`uh-rounding` (broken FPU state) stays the only UH rounding refusal. Log lines unchanged (`rounded one-way values so far`
+now counts round-trip roundings too).
+
+**Checks.** Self-check: a route point at 0.00541703403 under -32 goes out to `(float)((double)v - 32)` and comes back to
+its gate bits through `UhApplyBody(0)` / `(1)`; a fake fog map record does the same through `UhFogShift` both ways, x copy
++0x1C included. Mutation: the old `if (!g_r.oneWay) uh-binade` line back fails both checks.

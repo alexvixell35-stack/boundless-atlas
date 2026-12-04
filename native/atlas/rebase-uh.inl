@@ -94,12 +94,12 @@ static bool UhPush(DWORD addr, DWORD v0, DWORD v1, int kind) {
   }
   UhVal& x = g_uh.v[g_uh.n++]; x.addr = addr; x.v0 = v0; x.v1 = v1; x.kind = (BYTE)kind; return true;
 }
-// a float slot moved by d: a round trip needs it exact both ways (§8.1); a one-way slide writes the nearest float
-// (§8.8.43, the same answer as every other holder), refused only on a broken FPU state
+// a float slot moved by d: the way out writes the nearest float (§8.8.43, the same answer as every other holder); a
+// round trip's way back writes the gate bits (UhVal v0, the fog record), as the main slots do (§8.8.40), so a value
+// whose v + d - d is not v still comes back bit-exact. Refused only on a broken FPU state
 static long g_uhRounded;
 static bool UhShiftOk(float v, float d) {
   if (Exact(v, d)) return true;
-  if (!g_r.oneWay) { g_uhWhy = "uh-binade"; return false; }
   if (!OneUlp(v, d)) { g_uhWhy = "uh-rounding"; return false; }
   g_uhRounded++; return true;
 }
@@ -671,7 +671,9 @@ static bool UhFogGate(DWORD q) {   // true = listed at the S commit (or no filte
   const UhGateFogRec* g = (const UhGateFogRec*)bsearch(&q, g_uhGateFog, (size_t)g_uhGateFogN, sizeof(UhGateFogRec), UhGateFogCmp);
   return g && g->k0 == RD(q) && g->k1 == RD(q + 4);
 }
+static int UhFogUndo(DWORD som);
 static int UhFogShift(DWORD som, float dx, float dz) {
+  if (!g_r.oneWay && g_uh.fogDone[0]) return UhFogUndo(som);   // round trip, way back: the gate bits, not v + d - d
   DWORD map = som + kUhFogMap, bk = RD(map + 4), nb = RD(map + 8); int n = 0;
   if (!bk || !nb) return 0;
   if (nb > 0x10000) return -1;
@@ -692,6 +694,7 @@ static int UhFogShift(DWORD som, float dx, float dz) {
     RF(q + 0x10) = Sh(RF(q + 0x10), dx); RF(q + 0x18) = Sh(RF(q + 0x18), dz); RD(q + 0x1C) = RD(q + 0x10);   // x copy as EA writes it
     n++;
   }
+  g_uh.fogDone[0] = 1;
   return n;
 }
 // rollback: by key, only records still holding what a direction wrote
