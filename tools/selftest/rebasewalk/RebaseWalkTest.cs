@@ -23,6 +23,13 @@ namespace Fake
     public class Closure { public static Action Make(Vector3 v, List<string> sink) { return delegate { sink.Add(v.x.ToString()); }; } }
     // §8.8.29 registry metadata: position-free types, a polymorphic field, an object field, generic boxes
     public sealed class Leaf { public int mX; public Leaf mNext; }
+    // §8.8.45 statics behind type initializers: each initializer leaves a mark, so the test sees whether the walk ran it
+    public static class InitLog { public static bool LateRan, Late2Ran, RanRan, PosFreeRan; }
+    public class LateInit { public static Holder sHolder; public static Vector3 sPoint; public static int sCount;
+        static LateInit() { InitLog.LateRan = true; sPoint = new Vector3(150, 0, 150); sHolder = new Holder(); sHolder.mPos = new Vector3(160, 0, 160); sCount = 1; } }
+    public class LateInit2 { public static Vector3 sPoint; static LateInit2() { InitLog.Late2Ran = true; sPoint = new Vector3(180, 0, 180); } }
+    public class RanInit { public static Vector3 sPoint; static RanInit() { InitLog.RanRan = true; sPoint = new Vector3(170, 0, 170); } }
+    public class PosFreeInit { public static Leaf sLeaf; public static int[] sIds; public static string sName; static PosFreeInit() { InitLog.PosFreeRan = true; sLeaf = new Leaf(); sIds = new int[3]; sName = "x"; } }
     public class Plain { public int mN; public string mS; public int[] mA; public Leaf mLeaf; public Leaf[] mLeaves; }
     public class Base { public int mId; }
     public class Derived : Base { public Vector3 mAt; }
@@ -79,6 +86,70 @@ static class RebaseWalkTest
         else w.Run(roots, null, statics);
         return w;
     }
+    // §8.8.45 a fake native StaticInit: the init bit is the mark each fake initializer leaves; the watch is a list
+    static readonly List<System.Reflection.FieldInfo> sWatch = new List<System.Reflection.FieldInfo>();
+    static int FakeInit(int op, System.Reflection.FieldInfo f, int i)
+    {
+        if (op == 0)
+        {
+            Type t = f.DeclaringType;
+            if (t == typeof(Fake.LateInit)) return Fake.InitLog.LateRan ? 1 : 0;
+            if (t == typeof(Fake.LateInit2)) return Fake.InitLog.Late2Ran ? 1 : 0;
+            if (t == typeof(Fake.RanInit)) return Fake.InitLog.RanRan ? 1 : 0;
+            if (t == typeof(Fake.PosFreeInit)) return Fake.InitLog.PosFreeRan ? 1 : 0;
+            return -1;
+        }
+        if (op == 1) { sWatch.Clear(); return 0; }
+        if (op == 2) { sWatch.Add(f); return sWatch.Count - 1; }
+        for (int k = Math.Max(i, 0); k < sWatch.Count; k++) if (FakeInit(0, sWatch[k], 0) != 0) return k;
+        return -1;
+    }
+
+    static void StaticInits()
+    {
+        System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Fake.RanInit).TypeHandle);
+        Type[] st = { typeof(Fake.PosFreeInit), typeof(Fake.RanInit), typeof(Fake.LateInit), typeof(Fake.LateInit2) };
+        string[] rows = { "shift Fake.RanInit.sPoint", "shift Fake.LateInit.sPoint", "shift Fake.LateInit2.sPoint", "shift Fake.Holder.mPos" };
+        Chk(Atlas.RebaseWalk.CanReach(typeof(Fake.Holder)) && !Atlas.RebaseWalk.CanReach(typeof(Fake.Leaf)) && !Atlas.RebaseWalk.CanReach(typeof(int[]))
+            && !Fake.InitLog.PosFreeRan, "statics: a type that cannot hold a position is told by metadata, no initializer run");
+
+        // no reader: as before, every static behind an initializer that can reach a position is unread and refuses
+        Atlas.RebaseWalk n = New(0, 32); n.Record = true; foreach (string r in rows) n.AddRow(r);
+        n.Run(new object[0], null, st);
+        Chk(n.UnreadFields == 4 && n.UnreadTypes == 3 && n.SkippedStatics == 2 && n.Block() != null && n.Block().StartsWith("statics behind type initializers not read"),
+            "statics: no reader = unread, refused; the position-free type skipped (" + n.Line() + ")");
+
+        // the census with the reader: skipped by type, ran = read, not run = uninitialized; unread 0
+        Atlas.RebaseWalk w = New(0, 32); w.Record = true; w.Init = FakeInit; foreach (string r in rows) w.AddRow(r);
+        w.Run(new object[0], null, st);
+        Chk(w.UnreadFields == 0 && w.SkippedStatics == 2 && w.UninitFields == 3 && w.UninitTypes == 2 && w.Rows.ContainsKey("Fake.RanInit.sPoint") && w.Recorded == 1,
+            "statics: census unread 0 (skipped 2 by type, read 1 that ran, uninitialized 3 in 2 types): " + w.Line());
+        Chk(!Fake.InitLog.LateRan && !Fake.InitLog.Late2Ran && !Fake.InitLog.PosFreeRan, "statics: the census ran no type initializer");
+        Chk(w.Block() == null, "statics: nothing unread blocks the slide");
+        Chk(w.Watch() && w.Watched == 2 && w.Inits() == 0, "statics: the uninitialized types are watched; nothing ran since");
+
+        // a type initializer runs after the census (a later tick): read in the slide tick, recorded and moved by the step
+        System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Fake.LateInit).TypeHandle);
+        Chk(w.Inits() == 1 && w.LateInits == 1 && w.Recorded == 3 && w.Block() == null && w.Rows.ContainsKey("Fake.LateInit.sPoint") && w.Rows.ContainsKey("Fake.Holder.mPos"),
+            "statics: an initializer run since the census is read before the slide (" + w.Line() + ")");
+        Chk(w.Validate() && w.Apply() == 3 && Fake.LateInit.sPoint.x == 182 && Fake.LateInit.sHolder.mPos.x == 192 && Fake.RanInit.sPoint.x == 202, "statics: its positions move with the slide");
+        Chk(w.Inits() == 0, "statics: read once");
+
+        // one that runs inside the slide is listed afterwards (the race guard)
+        System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Fake.LateInit2).TypeHandle);
+        List<Type> late = w.InitsLate();
+        Chk(late.Count == 1 && late[0] == typeof(Fake.LateInit2) && w.InitsLate().Count == 0, "statics: an initializer run inside the slide is listed once");
+
+        // an unknown state (no answer for the type) stays unread and refuses
+        Atlas.RebaseWalk u = New(0, 32); u.Init = delegate(int op, System.Reflection.FieldInfo f, int i) { return -1; };
+        u.Run(new object[0], null, new Type[] { typeof(Fake.RanInit) });
+        Chk(u.UnreadFields == 1 && u.Block() != null, "statics: an unknown init state is unread (refuses)");
+        // a watch that fails refuses
+        Atlas.RebaseWalk v = New(0, 32); v.Init = delegate(int op, System.Reflection.FieldInfo f, int i) { return op == 0 ? 0 : op == 2 ? -1 : 0; };
+        v.Run(new object[0], null, new Type[] { typeof(Fake.WithInit) });
+        Chk(v.UninitFields == 2 && !v.Watch() && v.Block() != null && v.Block().Contains("not watched"), "statics: a watch that fails refuses");
+    }
+
     static void Registry()
     {
         Chk(!Atlas.RebaseWalk.CanReach(typeof(Fake.Leaf)) && !Atlas.RebaseWalk.CanReach(typeof(Fake.Leaf[])) && !Atlas.RebaseWalk.CanReach(typeof(Fake.Plain))
@@ -562,6 +633,7 @@ static class RebaseWalkTest
 
         Sentinels();
         Registry();
+        StaticInits();
         Console.WriteLine("rebasewalk selftest: " + (sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)");
         return sFails == 0 ? 0 : 1;
     }

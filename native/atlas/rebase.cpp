@@ -106,7 +106,7 @@
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
 #include <malloc.h>
 
-#define RB_VERSION 18   // 18: owner rule (§8.8.44: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
+#define RB_VERSION 19   // 19: Rd statics behind type initializers (§8.8.45, icall StaticInit: the Mono init bit, read only, and the watch); 18: owner rule (§8.8.45: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
 extern const int g_verRb = RB_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -1750,6 +1750,89 @@ static void FakeFpClear(DWORD W) { g_fakeClears++; g_fakeW = W; }
 static int FakeLockFail(DWORD) { return -2; }
 static void ResetRun() { g_ownOn = 0; free(g_own); g_own = NULL; g_ownN = 0; memset(&g_r, 0, sizeof g_r); g_r.lastAtomic = -1; g_nSnap = 0; g_mis = 0; g_rtN = g_rtOom = g_rtOn = g_rtFwd = 0; }
 
+// ---- §8.8.45 Rd statics: has a static field's type initializer run? Read only, never runs it ----
+// The static path of MonoField.SetValueInternal 0xE7B320 [verified, Steam 1.67 disassembly]: MonoClassField = field
+// object +8, its class = MonoClassField +0x14, the domain = the field object's vtable +8; then mono_class_vtable 0xEA2AD0
+// fast path: class +0xB8 runtime info (u16 max domain id at +0, a miss when it is below the id; vtables from +4, indexed by
+// the domain id at domain +0x58) and the init bit vtable +0x18 & 2 that mono_runtime_class_init 0xEA3370 exits on. No
+// runtime info or no vtable for the domain = never initialised (its slow path 0xEA1E30 is not called here). Faults are
+// caught by the caller's filter (OurFault: our own code).
+static int SiClassRan(DWORD cls, DWORD dom) {
+  if (cls < 0x10000 || dom < 0x10000) return -1;
+  DWORD ri = RD(cls + 0xB8);
+  if (!ri) return 0;
+  int id = (int)RD(dom + 0x58);
+  if ((int)*(const volatile WORD*)(DWORD_PTR)ri < id || id < 0) return 0;
+  DWORD vt = RD(ri + 4 + 4 * (DWORD)id);
+  if (!vt) return 0;
+  return (*(const volatile BYTE*)(DWORD_PTR)(vt + 0x18) & 2) ? 1 : 0;
+}
+static bool SiField(const BYTE* fo, DWORD* cls, DWORD* dom) {
+  DWORD f = (DWORD)(DWORD_PTR)fo;
+  if (f < 0x10000) return false;
+  DWORD vt = RD(f), cf = RD(f + 8);
+  if (vt < 0x10000 || cf < 0x10000) return false;
+  *dom = RD(vt + 8); *cls = RD(cf + 0x14);
+  return *cls >= 0x10000 && *dom >= 0x10000;
+}
+// the watch: classes whose initializer had not run at the census of a one-way slide (one domain); freed at clear, at
+// world quit and by the self-check
+static DWORD* g_siW; static int g_siN, g_siCap; static DWORD g_siDom;
+static void SiClear() { free(g_siW); g_siW = NULL; g_siN = g_siCap = 0; g_siDom = 0; }
+static int SiOp(int op, const BYTE* fo, int i) {
+  DWORD cls = 0, dom = 0;
+  if (op == 0) return SiField(fo, &cls, &dom) ? SiClassRan(cls, dom) : -1;
+  if (op == 1) { SiClear(); return 0; }
+  if (op == 2) {
+    if (!SiField(fo, &cls, &dom) || (g_siN && dom != g_siDom)) return -1;
+    if (g_siN == g_siCap) { int c = g_siCap ? g_siCap * 2 : 1024; DWORD* w = (DWORD*)realloc(g_siW, c * sizeof(DWORD)); if (!w) return -1; g_siW = w; g_siCap = c; }
+    g_siDom = dom; g_siW[g_siN] = cls; return g_siN++;
+  }
+  if (op == 3) { for (int k = i < 0 ? 0 : i; k < g_siN; k++) if (SiClassRan(g_siW[k], g_siDom) != 0) return k; return -1; }
+  return -1;
+}
+// fake Mono shapes: field object {vtable, klass, MonoClassField*}, vtable {klass, gc, domain}, MonoClassField +0x14 class,
+// class +0xB8 runtime info {u16 max domain id, vtables from +4}, domain +0x58 id, class vtable +0x18 flags
+static void SelfCheckStaticInit() {
+  struct FakeMono { DWORD fo[3], fvt[3], cf[6], ri[4], vt[8]; BYTE cls[0xC0], dom[0x60], cls2[0xC0]; };
+  FakeMono* m = (FakeMono*)calloc(1, sizeof(FakeMono));
+  if (!m) { Chk(false, "static init: alloc"); return; }
+  DWORD A = (DWORD)(DWORD_PTR)m;
+  #define SI_AT(x) (A + (DWORD)offsetof(FakeMono, x))
+  m->fo[0] = SI_AT(fvt); m->fo[2] = SI_AT(cf); m->fvt[2] = SI_AT(dom); m->cf[5] = SI_AT(cls);
+  *(DWORD*)(m->dom + 0x58) = 1;
+  const BYTE* fo = (const BYTE*)m->fo;
+  int r0 = SiOp(0, fo, 0);   // no runtime info: never initialised
+  *(DWORD*)(m->cls + 0xB8) = SI_AT(ri); *(WORD*)m->ri = 0;
+  int r1 = SiOp(0, fo, 0);   // runtime info without this domain (max id 0 < 1)
+  *(WORD*)m->ri = 1;
+  int r2 = SiOp(0, fo, 0);   // domain slot empty: no vtable yet
+  m->ri[2] = SI_AT(vt);
+  int r3 = SiOp(0, fo, 0);   // vtable, init bit clear (vtable +0x18 = vt[6])
+  m->vt[6] = 1;
+  int r4 = SiOp(0, fo, 0);   // bit 0 only (not the init bit)
+  Chk(r0 == 0 && r1 == 0 && r2 == 0 && r3 == 0 && r4 == 0, "static init: not run (no runtime info, no domain slot, no vtable, bit clear, other bit)");
+  m->vt[6] = 3;
+  Chk(SiOp(0, fo, 0) == 1, "static init: ran (vtable +0x18 bit 1)");
+  Chk(SiOp(0, NULL, 0) == -1 && SiOp(0, (const BYTE*)(DWORD_PTR)0x20, 0) == -1, "static init: no field object = unknown");
+  // the watch: two classes, the first runs its initializer after the census
+  DWORD* sw = g_siW; int sn = g_siN, sc = g_siCap; DWORD sd = g_siDom; g_siW = NULL; g_siN = g_siCap = 0;
+  m->vt[6] = 0;
+  DWORD fo2[3] = { SI_AT(fvt), 0, 0 }; DWORD cf2[6] = { 0 }; cf2[5] = SI_AT(cls2); fo2[2] = (DWORD)(DWORD_PTR)cf2;
+  int w0 = SiOp(1, NULL, 0), i0 = SiOp(2, fo, 0), i1 = SiOp(2, (const BYTE*)fo2, 0);
+  int s0 = SiOp(3, NULL, 0);
+  m->vt[6] = 2;   // the first class's initializer ran
+  int s1 = SiOp(3, NULL, 0), s2 = SiOp(3, NULL, s1 + 1);
+  Chk(w0 == 0 && i0 == 0 && i1 == 1 && s0 == -1 && s1 == 0 && s2 == -1, "static init: watch finds the class whose initializer ran since, only it");
+  for (int k = 0; k < 3000; k++) SiOp(2, (const BYTE*)fo2, 0);
+  Chk(g_siN == 3002 && SiOp(3, NULL, 1) == -1, "static init: watch grows past its first block");
+  SiOp(1, NULL, 0);
+  Chk(g_siW == NULL && g_siN == 0, "static init: clear frees the watch");
+  g_siW = sw; g_siN = sn; g_siCap = sc; g_siDom = sd;
+  #undef SI_AT
+  free(m);
+}
+
 static bool SelfCheck() {
   g_checks = g_fails = 0; g_firstFail = NULL;
   double (*now0)() = g_now; void (*ri)(DWORD, DWORD) = g_reinsert; void (*lm)(DWORD, const float*) = g_lotMoved;
@@ -2143,6 +2226,7 @@ static bool SelfCheck() {
     SelfCheckSplit();
     SelfCheckHoldFallback();
     SelfCheckPageShift();
+    SelfCheckStaticInit();
     g_seamTaken = c0; g_seamRestored = c1; g_seamDropped = c2; g_seamUndone = c3; }
 
   free(objItems); free(shItems); free(lItems); free(g_snap); g_snap = NULL; g_capSnap = 0;
@@ -2809,6 +2893,7 @@ static int DrainImpl(int op) {
     TtReset("world quit");
     UhFrameClear("world quit"); UhCounters("world quit");
     WrQuit(); SeaCounters("world quit");
+    SiClear();   // §8.8.45 the statics watch belongs to this world
     return live;
   }
   if (!op) {
@@ -3478,6 +3563,12 @@ static float __cdecl IcWindow(int i) {
   return v[i];
 }
 static int __cdecl IcDamaged() { return (int)g_damaged; }
+// §8.8.45 (SiOp): a fault reading Mono's structures answers -1 (unknown), -2 for the watch scan, never a crash
+static int __cdecl IcStaticInit(int op, const BYTE* f, int i) {
+  int r = -1;
+  __try { r = SiOp(op, f, i); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = op == 3 ? -2 : -1; }
+  return r;
+}
 // window in the sidecar (P3): op 0 at the save gate, 1 / 2 after EA's save (ok / failed), check after a world load;
 // key = ParkCore.PlaceKey(game guid, save id), ticks and witness name the save (F1, G-630)
 static int __cdecl IcWindowSave(int op, const void* key, u64 ticks, const void* wit) { char k[32], w[48]; Str(key, k, sizeof k); Str(wit, w, sizeof w); int r = 9; __try { r = WindowSaveImpl(op, k, ticks, w); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; } return r; }
@@ -3635,7 +3726,8 @@ static DWORD WINAPI Boot(LPVOID) {
     { "Atlas.RebaseNative::WindowPlant", (const void*)IcWindowPlant },
     { "Atlas.RebaseNative::Parked", (const void*)IcParked }, { "Atlas.RebaseNative::ParkedTile", (const void*)IcParkedTile },
     { "Atlas.RebaseNative::ParkFollow", (const void*)IcParkFollow },
-    { "Atlas.RebaseNative::StripPending", (const void*)IcStripPending } };
+    { "Atlas.RebaseNative::StripPending", (const void*)IcStripPending },
+    { "Atlas.RebaseNative::StaticInit", (const void*)IcStaticInit } };
   const int nIc = (int)(sizeof kIcs / sizeof kIcs[0]);
   if (!AtlasIcallsAdd(kIcGroupRebase, "rebase", kIcs, nIc)) { Log("SKIP internal calls not registered"); return 0; }
   g_enabled = 1;

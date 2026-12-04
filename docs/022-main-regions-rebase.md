@@ -1408,7 +1408,8 @@ Claims:
 - I-022-42 R-7: an I-patch at the two key builds with a per-slot side table keeps terrain resource keys valid after S on
   the cell x / z. Not built; terrain tables stay in `kUnmapped`.
 - I-022-43 statics of types with a type initializer can hold positions; the walk never reads them (it would run the
-  initializer), so they count as unread and refuse a one-way slide until each is classified by name.
+  initializer), so they count as unread and refuse a one-way slide until each is classified by name. Closed by §8.8.45
+  (skip by type, native init bit, watch until the slide).
 
 Still unmapped (`kUnmapped`, one-way slides refused live): terrain tables (R-7 built in §8.8.13 for the cell x / z and their keys; heights, paint, type map and grids not); routing world-lot
 tree, footprint polygons, portals, finished paths, lot planner matrices; FrameDatabase queued frames; unparented effects
@@ -3940,6 +3941,58 @@ the family rule).
 
 - I-022-149 A camera target saved by CameraController.GetTarget() is never exactly (0, 0, 0), so an all-zero
   mPrevPosition (CareerSelectionModel, MapTagPickerDialog, OpportunityDialog) is the never-written default.
+
+### 8.8.45 Rd: statics behind type initializers, the last known refusal (2026-12-04, branch `bugfix/rd-unread-statics-1204`; built, self-checked offline, no game run)
+
+The pond-set census still counted `statics read 2143 in 9829 types, unread 18787 in 9193 types`: every non-primitive
+static of a type with a `.cctor` was unread, because reading it through reflection runs the initializer, and unread
+statics refuse a one-way slide. Now:
+
+1. **Skip by type.** A static of such a type whose declared type cannot reach a Vector3 / Matrix44 (`CanReach`, the
+   registry's metadata proof, §8.8.29: fields, array elements, listed subtypes; `object`, delegates, open generics
+   conservative) needs no read: counted `skipped by type`. Metadata only, nothing initialised [verified offline: the
+   self-check's position-free class keeps its initializer unrun]. `RegistryStatics` keeps a type only for a reaching
+   static now (an initializer alone no longer keeps it).
+2. **Native init bit** (`RebaseNative.StaticInit`, rebase 19). The static path of `MonoField.SetValueInternal`
+   `0xE7B320` [verified, Steam 1.67 disassembly]: the field object `+8` is the MonoClassField, its `+0x14` the class, the
+   field object's vtable `+8` the domain; `mono_class_vtable` `0xEA2AD0` fast path reads class `+0xB8` (runtime info:
+   u16 max domain id, vtables from `+4` by the domain id at domain `+0x58`); `mono_runtime_class_init` `0xEA3370` exits
+   on vtable `+0x18 & 2` [verified]. The icall reads the same words and never calls the slow paths: no runtime info, no
+   vtable for the domain or the bit clear = not run. Faults answer unknown. The script half trusts the reader only
+   after its live check, once per process: `RebaseInitProbe` (touched by nothing else) reads 0 before its initializer
+   and 1 after (`Rd statics: native init reader PASS|FAIL`); FAIL or rebase < 19 = no reader, the old refusal.
+   - **ran**: read as any static (the reflection read takes Mono's fast exit, nothing runs).
+   - **not run**: the static data is still the zero the vtable was allocated with (a write from outside the class runs
+     its initializer first), so nothing in it can be shifted: counted `uninitialized`. Whatever the initializer later
+     computes from world state it computes in the frame it runs in, after the slide [inferred, I-022-156]. A world
+     constant written in an initializer is a constant in code, the same gap as any `new Vector3(...)` literal in a
+     method body, which no heap walk moves.
+   - **unknown**: unread, refuses (as before).
+3. **Initializers that run after the census.** The census is sliced over ticks; an initializer can run in between (its
+   first use on the sim thread) and fill its statics in the old frame. `Watch` hands every uninitialized type to the
+   native watch (one class pointer each; freed at the next census, at world quit and by the self-check); in the slide
+   tick, right before the native slide, `Inits` asks one native scan which watched classes have run since and walks
+   only those statics (recorded like census hits, Block checked again). **Race:** only the sim thread runs script
+   during the slide: the ts3native `[MonoThread]` worker runs only jobs the sim thread hands it and the gate refuses
+   while it is in one (rebase.cpp `MonoBusy`) [verified, ts3native source], finalizers run on demand on the sim thread
+   only (s3 docs/130 §2) [verified there], the route worker proxies managed calls back to the caller (s3 docs/29),
+   and the sim thread sits in the `Slide` icall during the native passes. EA native code calling script from inside a
+   pass is not ruled out [inferred none]: `InitsLate` scans the watch again right after Apply; a type initialised inside
+   the slide is walked in the new frame and any shift / unclassified / refuse / unread hit makes the slide a MISMATCH
+   (session damaged, as every post-native mismatch); none logs `Rd statics: type initializers run inside the slide 0`.
+
+Census line: `statics read N in M types, unread U in V types, skipped by type S, uninitialized I in J types[, initialized
+after the census L types]`. Expected live: unread 0 with the reader PASS; the counts per part come from the known-cases
+rerun (no game run here).
+
+Self-checks: `tools/selftest/rebasewalk` 90 (new 12: metadata skip without running the initializer, no reader = unread
+and refused, census unread 0 on a synthetic heap with skipped / ran / not-run classes, the census runs no initializer,
+watch, an initializer run after the census read in the slide tick and moved, read once, one run inside the slide listed
+once, unknown state and a failed watch refuse); native `AtlasRebaseSelfCheck` 903 (new 7: the init bit on fake Mono
+shapes before and after, no runtime info / domain slot / vtable, other bits, bad field object, watch scan, growth, clear).
+
+- I-022-156 A type initializer that has not run leaves its statics at zero, and what it later computes from world state
+  is in the frame it runs in; a world-absolute constant in an initializer is a code constant, outside the walk's scope.
 
 ### 8.8.43 One-way slides at the world edge: written, not refused (2026-12-04, branch `bugfix/oneway-binade-1204`; built, self-checked offline, no game run)
 
