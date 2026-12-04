@@ -31,4 +31,30 @@ static void SelfCheckMask() {
     Chk(tt, "mask: the sub-grid rotation on the whole table = TtRot (R-8 tables, descriptor size)");
     Chk(sub, "mask: a slot's rectangle rotates as Rotate does on that rectangle alone; nothing outside it changes");
     Chk(wr, "mask: wrapped on the whole table = Wrapped (the column clear of a one-way slide)"); }
+  // ---- blocker 1: the R-9 strip plan of a rectangle against R9Plan and R9InLeaving ----
+  { bool full = true, sub = true, bound = true, lv = true;
+    R9State* st = (R9State*)malloc(sizeof(R9State)); mwm::Cell* c = (mwm::Cell*)malloc(sizeof(mwm::Cell) * kR9Cap);
+    for (int run = 0; st && c && run < 200; run++) {
+      const int cols = 2 + rnd(15), rows = 2 + rnd(15), dx = 256 * (rnd(7) - 3), dz = 256 * (rnd(7) - 3);
+      const int shift[2] = { 256 * (rnd(9) - 4), 32 * (rnd(65) - 32) };
+      auto same = [&](int n, int x0, int z0, int i0, int j0, int w, int gridCols) {
+        bool ok = true;
+        for (int k = 0; k < n; k++) { const R9Cell& a = st->c[k]; const mwm::Cell& b = c[k];
+          ok &= b.slot == (j0 + a.slot / w) * gridCols + i0 + a.slot % w && b.x == a.x + x0 && b.z == a.z + z0 && b.sx == a.sx + x0 && b.sz == a.sz + z0
+             && b.ox == a.ox + x0 && b.oz == a.oz + z0 && b.osx == a.osx + x0 && b.osz == a.osz + z0; }
+        return ok; };
+      int n = R9Plan(cols, rows, dx, dz, shift, *st);
+      full &= mwm::StripPlan(cols, rows, mwm::Full(cols, rows), dx, dz, shift, c, kR9Cap) == n && same(n, 0, 0, 0, 0, cols, cols);
+      for (int z = -128; z < 256 * rows + 256; z += 128) for (int x = -128; x < 256 * cols + 256; x += 128)
+        lv &= R9InLeaving(cols, rows, dx, dz, x, z) == mwm::InLeaving(mwm::Full(cols, rows), dx, dz, x, z);
+      mwm::Rect r; r.i0 = rnd(cols - 1); r.i1 = r.i0 + 1 + rnd(cols - r.i0); r.j0 = rnd(rows - 1); r.j1 = r.j0 + 1 + rnd(rows - r.j0);
+      n = R9Plan(r.i1 - r.i0, r.j1 - r.j0, dx, dz, shift, *st);
+      sub &= mwm::StripPlan(cols, rows, r, dx, dz, shift, c, kR9Cap) == n && same(n, 256 * r.i0, 256 * r.j0, r.i0, r.j0, r.i1 - r.i0, cols);
+      for (int k = 0; k < n; k++) bound &= c[k].x >= 256 * r.i0 && c[k].x < 256 * r.i1 && c[k].z >= 256 * r.j0 && c[k].z < 256 * r.j1;
+    }
+    Chk(st && c && full, "mask: the strip plan of the whole grid = R9Plan, cell by cell");
+    Chk(sub, "mask: a slot's strip plan = R9Plan on that rectangle as a grid of its own, at the slot's place");
+    Chk(bound, "mask: every entered place lies inside the slot's rectangle (EA's builders are asked by the slot's place only)");
+    Chk(lv, "mask: the leaving strip of the whole grid = R9InLeaving");
+    free(st); free(c); }
 }

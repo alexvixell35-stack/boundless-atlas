@@ -26,6 +26,17 @@ const mutants: [string, string, string][] = [
   ['return Has(e, x, z) && !Has(e, x - dcx, z - dcz); }', 'return !Has(e, x - dcx, z - dcz); }', 'wrapped: elements outside the rectangle count'],
   ['r.i0 < r.i1 && r.j0 < r.j1 && r.i1 <= cols && r.j1 <= rows; }', 'r.i0 < r.i1 && r.j0 < r.j1 && r.i1 <= cols && r.j1 <= rows + 1; }', 'rect: a row past the grid accepted'],
   ['return r.i0 >= 0 && r.j0 >= 0 && r.i0 < r.i1', 'return r.i0 < r.i1', 'rect: negative cells accepted'],
+  ['if (Has(r, fi, fj)) continue;', 'if (fi >= 0 && fi < cols && fj >= 0 && fj < rows) continue;', 'strip plan: kept when the source is anywhere in the grid (another slot)'],
+  ['const int wi = r.i0 + Mod(fi - r.i0, W), wj', 'const int wi = Mod(fi, cols) + 0 * W, wj', 'strip plan: the wrapped cell taken around the whole grid'],
+  ['wj = r.j0 + Mod(fj - r.j0, H);', 'wj = r.j0 + Mod(fj - r.j0, H + 1);', 'strip plan: z wraps one row late'],
+  ['e.sx = e.x - (shift[0] + dx);', 'e.sx = e.x - shift[0];', 'strip plan: the source of the frame before the step'],
+  ['e.osx = 256 * wi - shift[0]; e.osz = 256 * wj - shift[1];', 'e.osx = 256 * wi - shift[0]; e.osz = 256 * wj;', 'strip plan: rollback source without the shift'],
+  ['e.ox = 256 * wi + dx; e.oz = 256 * wj + dz;', 'e.ox = 256 * wi; e.oz = 256 * wj + dz;', 'strip plan: rollback place without the step'],
+  ['if (n >= cap) return -1;', 'if (n > cap) return -1;', 'strip plan: one cell written past the cap'],
+  ['if (!Valid(r, cols, rows) || dx % 256 || dz % 256) return -2;', 'if (!Valid(r, cols, rows)) return -2;', 'strip plan: a step of part of a cell planned'],
+  ['if (!Valid(r, cols, rows) || dx % 256 || dz % 256) return -2;', 'if (!Valid(r, cols, rows + 8) || dx % 256 || dz % 256) return -2;', 'strip plan: a rectangle past the last row planned'],
+  ['return Has(r, i, j) && !Has(r, i + dx / 256, j + dz / 256);', 'return Has(r, i, j) && !Has(r, i - dx / 256, j - dz / 256);', 'leaving strip: the entered side taken for the leaving side'],
+  ['return Has(r, i, j) && !Has(r, i + dx / 256, j + dz / 256);', 'return !Has(r, i + dx / 256, j + dz / 256);', 'leaving strip: cells of other slots leave'],
 ];
 
 const out = join(dir, 'out');

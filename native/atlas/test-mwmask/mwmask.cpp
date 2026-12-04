@@ -85,8 +85,82 @@ static void RotTests() {
   Chk(!mwm::Valid(neg, 4, 4) && mwm::IsFull(mwm::Full(16, 16), 16, 16) && !mwm::IsFull(r, 16, 16) && !mwm::IsFull(mwm::Full(16, 15), 16, 16), "rect: negative refused; full only as the whole grid");
 }
 
+// rebase-strip.inl R9Plan and R9InLeaving, written out again as the reference of the whole grid
+static int RefPlan(int cols, int rows, int dx, int dz, const int shift[2], mwm::Cell* c) {
+  const int sx = dx / 256, sz = dz / 256; int n = 0;
+  for (int j = 0; j < rows; j++) for (int i = 0; i < cols; i++) {
+    const int fi = i - sx, fj = j - sz;
+    if (fi >= 0 && fi < cols && fj >= 0 && fj < rows) continue;
+    mwm::Cell& e = c[n++];
+    e.slot = j * cols + i; e.x = 256 * i; e.z = 256 * j;
+    e.sx = e.x - (shift[0] + dx); e.sz = e.z - (shift[1] + dz);
+    const int wi = ((fi % cols) + cols) % cols, wj = ((fj % rows) + rows) % rows;
+    e.ox = 256 * wi + dx; e.oz = 256 * wj + dz;
+    e.osx = 256 * wi - shift[0]; e.osz = 256 * wj - shift[1];
+  }
+  return n;
+}
+static bool RefLeaving(int cols, int rows, int dx, int dz, int x, int z) {
+  if (x < 0 || z < 0) return false;
+  const int i = x / 256, j = z / 256;
+  if (i < 0 || i >= cols || j < 0 || j >= rows) return false;
+  const int ti = i + dx / 256, tj = j + dz / 256;
+  return ti < 0 || ti >= cols || tj < 0 || tj >= rows;
+}
+
+static void StripTests() {
+  static mwm::Cell a[1024], b[1024];
+  bool full = true, sub = true, bound = true, pair = true, src = true, leave = true, leaveFull = true;
+  for (int run = 0; run < 400; run++) {
+    const int cols = 2 + Rnd(15), rows = 2 + Rnd(15), dx = 256 * (Rnd(7) - 3), dz = 256 * (Rnd(7) - 3);
+    const int shift[2] = { 256 * (Rnd(9) - 4), 32 * (Rnd(65) - 32) };
+    // the whole grid = R9Plan
+    const int nf = mwm::StripPlan(cols, rows, mwm::Full(cols, rows), dx, dz, shift, a, 1024), nr = RefPlan(cols, rows, dx, dz, shift, b);
+    full &= nf == nr && !memcmp(a, b, sizeof(mwm::Cell) * (size_t)nr);
+    for (int z = -256; z < 256 * rows + 256; z += 128) for (int x = -256; x < 256 * cols + 256; x += 128)
+      leaveFull &= mwm::InLeaving(mwm::Full(cols, rows), dx, dz, x, z) == RefLeaving(cols, rows, dx, dz, x, z);
+    // a rectangle = R9Plan on the rectangle as a grid of its own, moved to the rectangle's place
+    mwm::Rect r; r.i0 = Rnd(cols - 1); r.i1 = r.i0 + 1 + Rnd(cols - r.i0); r.j0 = Rnd(rows - 1); r.j1 = r.j0 + 1 + Rnd(rows - r.j0);
+    const int W = r.i1 - r.i0, H = r.j1 - r.j0, X0 = 256 * r.i0, Z0 = 256 * r.j0;
+    const int n = mwm::StripPlan(cols, rows, r, dx, dz, shift, a, 1024), ns = RefPlan(W, H, dx, dz, shift, b);
+    sub &= n == ns;
+    int leaving = 0;
+    for (int j = r.j0; j < r.j1; j++) for (int i = r.i0; i < r.i1; i++) leaving += mwm::InLeaving(r, dx, dz, 256 * i + 100, 256 * j + 7);
+    leave &= leaving == n;
+    for (int z = -256; z < 256 * rows + 256; z += 128) for (int x = -256; x < 256 * cols + 256; x += 128)
+      if (x < X0 || x >= 256 * r.i1 || z < Z0 || z >= 256 * r.j1) leave &= !mwm::InLeaving(r, dx, dz, x, z);
+    for (int k = 0; k < n && k < ns; k++) {
+      const mwm::Cell& e = a[k]; const mwm::Cell& s = b[k];
+      const int si = s.slot % W, sj = s.slot / W;
+      sub &= e.slot == (r.j0 + sj) * cols + r.i0 + si && e.x == s.x + X0 && e.z == s.z + Z0 && e.sx == s.sx + X0 && e.sz == s.sz + Z0
+          && e.ox == s.ox + X0 && e.oz == s.oz + Z0 && e.osx == s.osx + X0 && e.osz == s.osz + Z0;
+      // the builders' place: inside the rectangle, so inside the grid, whatever the step
+      bound &= e.x >= X0 && e.x < 256 * r.i1 && e.z >= Z0 && e.z < 256 * r.j1 && e.slot >= 0 && e.slot < cols * rows && e.slot == (e.z / 256) * cols + e.x / 256;
+      // the source of the place after the step, and the wrapped cell: a leaving cell of the rectangle, its own source
+      src &= e.sx == e.x - shift[0] - dx && e.sz == e.z - shift[1] - dz && e.osx == e.ox - dx - shift[0] && e.osz == e.oz - dz - shift[1];
+      pair &= mwm::InLeaving(r, dx, dz, e.ox - dx, e.oz - dz);
+      for (int m = 0; m < k; m++) pair &= a[m].slot != e.slot && (a[m].ox != e.ox || a[m].oz != e.oz);
+    }
+  }
+  Chk(full, "strip plan: the whole grid equals R9Plan, cell by cell (400 random grids, steps and shifts)");
+  Chk(sub, "strip plan: a rectangle equals R9Plan on that rectangle as its own grid, moved to its place");
+  Chk(bound, "strip plan: every entered place lies in the rectangle and the grid (the builders are never asked outside)");
+  Chk(src, "strip plan: source = place - shift - step; the wrapped cell's source = its old place - shift");
+  Chk(pair, "strip plan: each entered cell pairs with one leaving cell of the rectangle, none twice");
+  Chk(leave, "leaving strip: as many leaving cells as entered ones; nothing outside the rectangle leaves");
+  Chk(leaveFull, "leaving strip: the whole grid equals R9InLeaving");
+  const int s0[2] = { 0, 0 }; mwm::Rect r = { 1, 1, 4, 4 }, out = { 1, 1, 4, 9 };
+  for (int i = 0; i < 16; i++) a[i].slot = -7;
+  Chk(mwm::StripPlan(8, 8, r, 256, 0, s0, a, 2) == -1 && a[2].slot == -7 && mwm::StripPlan(8, 8, r, 256, 0, s0, a, 3) == 3, "strip plan: more cells than the cap is refused, nothing written past it");
+  Chk(mwm::StripPlan(8, 8, out, 256, 0, s0, a, 64) == -2 && mwm::StripPlan(8, 8, r, 250, 0, s0, a, 64) == -2 && mwm::StripPlan(8, 8, r, 0, -32, s0, a, 64) == -2,
+      "strip plan: a rectangle outside the grid or a step that is not whole cells is refused");
+  Chk(mwm::StripPlan(8, 8, r, 0, 0, s0, a, 64) == 0 && mwm::StripPlan(8, 8, r, 2048, 0, s0, a, 64) == 9 && !mwm::InLeaving(r, 256, 0, -1, 300) && !mwm::InLeaving(r, 0, 256, 300, -1),
+      "strip plan: no step enters nothing, a step past the width enters every cell; a negative point never leaves");
+}
+
 int main() {
   RotTests();
+  StripTests();
   printf("mwmask self-check: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
   return g_fails ? 1 : 0;
 }

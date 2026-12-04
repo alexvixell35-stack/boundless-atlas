@@ -38,4 +38,38 @@ inline void RotSub(void* t, void* tmp, int esz, int w, const Rect& e, int sx, in
 // A one-way slide clears or rebuilds exactly these (the entered strip). On the whole table: the slide's Wrapped.
 inline bool Wrapped(const Rect& e, int x, int z, int dcx, int dcz) { return Has(e, x, z) && !Has(e, x - dcx, z - dcz); }
 
+// ---- R-9 strip plan of a rectangle (blocker 1) ----
+// A one-way step of (dx, dz) metres (whole cells) inside cell rectangle r: the cells whose content wrapped in are the
+// entered strip, each rebuilt from its place's source. The fields are R9Cell's first nine (rebase-strip.inl R9Plan; on
+// the whole grid the plans are equal): slot index and place (x, z), the source (sx, sz) = place - (shift + step) with
+// shift the metres the rectangle's content stood shifted before the step, and for the rollback the cell that wrapped
+// in: its place after the step's add (ox, oz) and its source (osx, osz).
+// Bounds: (x, z) always lies in r, so inside the grid: EA's builders are asked by (x, z) only (they test the grid
+// unsigned and return outside it). (ox, oz) lies one step outside r and is written to the cell's fields only.
+// Returns the number of cells; -1 more than cap; -2 r not inside the grid, or a step that is not whole cells.
+struct Cell { int slot, x, z, sx, sz, ox, oz, osx, osz; };
+inline int StripPlan(int cols, int rows, const Rect& r, int dx, int dz, const int shift[2], Cell* out, int cap) {
+  if (!Valid(r, cols, rows) || dx % 256 || dz % 256) return -2;
+  const int sx = dx / 256, sz = dz / 256, W = r.i1 - r.i0, H = r.j1 - r.j0; int n = 0;
+  for (int j = r.j0; j < r.j1; j++) for (int i = r.i0; i < r.i1; i++) {
+    const int fi = i - sx, fj = j - sz;
+    if (Has(r, fi, fj)) continue;
+    if (n >= cap) return -1;
+    Cell& e = out[n++];
+    e.slot = j * cols + i; e.x = 256 * i; e.z = 256 * j;
+    e.sx = e.x - (shift[0] + dx); e.sz = e.z - (shift[1] + dz);
+    const int wi = r.i0 + Mod(fi - r.i0, W), wj = r.j0 + Mod(fj - r.j0, H);   // the cell that wraps in
+    e.ox = 256 * wi + dx; e.oz = 256 * wj + dz;
+    e.osx = 256 * wi - shift[0]; e.osz = 256 * wj - shift[1];
+  }
+  return n;
+}
+// (x, z) metres stands in r and its cell's content leaves r with the step: the leaving strip (lots there refuse or
+// page out first). On the whole grid: R9InLeaving.
+inline bool InLeaving(const Rect& r, int dx, int dz, int x, int z) {
+  if (x < 0 || z < 0) return false;
+  const int i = x / 256, j = z / 256;
+  return Has(r, i, j) && !Has(r, i + dx / 256, j + dz / 256);
+}
+
 }   // namespace mwm
