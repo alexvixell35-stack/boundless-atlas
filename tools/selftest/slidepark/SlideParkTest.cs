@@ -103,13 +103,27 @@ static class SlideParkTest
         Chk(SlideParkCore.LeavingLot(false, false, false, false) == SlideParkCore.LotAction.Page, "leaving lot: an ordinary loaded lot is paged out first");
 
         // the plan for the loaded lots of the leaving strip (G-696)
-        Chk(SlideParkCore.LeavingPlan(0, true, true, true) == SlideParkCore.LotPlan.Go && SlideParkCore.LeavingPlan(0, false, false, false) == SlideParkCore.LotPlan.Go, "leaving plan: only shells, the slide goes on");
-        Chk(SlideParkCore.LeavingPlan(1, true, true, true) == SlideParkCore.LotPlan.Hold && SlideParkCore.LeavingPlan(1, false, true, true) == SlideParkCore.LotPlan.Hold && SlideParkCore.LeavingPlan(3, true, true, true) == SlideParkCore.LotPlan.Hold,
-            "leaving plan: the driver never drops a loaded lot (a dropped lot outside the window would refuse every save)");
-        Chk(SlideParkCore.LeavingPlan(1, true, false, false) == SlideParkCore.LotPlan.PageEach && SlideParkCore.LeavingPlan(1, true, false, true) == SlideParkCore.LotPlan.PageEach, "leaving plan: a test command pages one loaded lot out");
-        Chk(SlideParkCore.LeavingPlan(2, true, false, false) == SlideParkCore.LotPlan.OverPager, "leaving plan: two loaded lots are over the one page of a P1 that cannot park");
-        Chk(SlideParkCore.LeavingPlan(2, true, false, true) == SlideParkCore.LotPlan.PageEach && SlideParkCore.LeavingPlan(5, true, false, true) == SlideParkCore.LotPlan.PageEach, "leaving plan: P1 parks, every loaded lot is paged out");
-        Chk(SlideParkCore.LeavingPlan(2, false, false, true) == SlideParkCore.LotPlan.Classified && SlideParkCore.LeavingPlan(2, false, false, false) == SlideParkCore.LotPlan.Classified, "leaving plan: a dry look pages nothing");
+        Chk(SlideParkCore.LeavingPlan(0, 0, true, true) == SlideParkCore.LotPlan.Go && SlideParkCore.LeavingPlan(0, 0, false, false) == SlideParkCore.LotPlan.Go, "leaving plan: only shells, the slide goes on");
+        Chk(SlideParkCore.LeavingPlan(1, 0, true, false) == SlideParkCore.LotPlan.PageEach && SlideParkCore.LeavingPlan(1, 0, true, true) == SlideParkCore.LotPlan.PageEach, "leaving plan: one loaded lot is paged out");
+        Chk(SlideParkCore.LeavingPlan(2, 0, true, false) == SlideParkCore.LotPlan.OverPager, "leaving plan: two loaded lots are over the one page of a P1 that cannot park");
+        Chk(SlideParkCore.LeavingPlan(2, 0, true, true) == SlideParkCore.LotPlan.PageEach && SlideParkCore.LeavingPlan(5, 0, true, true) == SlideParkCore.LotPlan.PageEach, "leaving plan: P1 parks, every loaded lot is paged out");
+        Chk(SlideParkCore.LeavingPlan(2, 0, false, true) == SlideParkCore.LotPlan.Classified && SlideParkCore.LeavingPlan(2, 0, false, false) == SlideParkCore.LotPlan.Classified, "leaving plan: a dry look pages nothing");
+
+        // re-born (docs/071) and the window: mayReBorn is ReBorn.May before the page-out, dropped is PagedLots.IsDropped
+        // clean -> re-born: the driver pages the lot out, born takes it, it is no longer dropped and the slide goes on
+        Chk(!SlideParkCore.Holds(true, false, true), "clean lot: it may be re-born, so it does not hold the driver's window");
+        Chk(SlideParkCore.LeavingPlan(1, 0, true, true) == SlideParkCore.LotPlan.PageEach && SlideParkCore.LeavingPlan(3, 0, true, true) == SlideParkCore.LotPlan.PageEach, "clean lots: the driver's slide pages each out for born");
+        Chk(SlideParkCore.LeavingPlan(1, 0, false, true) == SlideParkCore.LotPlan.Classified, "clean lot: the driver's dry look passes and pages nothing");
+        Chk(!SlideParkCore.Holds(true, false, true) && SlideParkCore.LeavingPlan(0, 0, true, true) == SlideParkCore.LotPlan.Go, "clean lot re-born: an empty born lot, not dropped; the next look goes on");
+        // dirty -> hold: today's rule. The driver never drops the lot, and never leaves a dropped one behind
+        Chk(SlideParkCore.Holds(true, false, false), "dirty lot: it may not be re-born, so it holds the driver's window");
+        Chk(SlideParkCore.Holds(true, true, true) && SlideParkCore.Holds(true, true, false), "a lot that stayed P1's (still dropped) holds the driver's window, whatever born said before");
+        Chk(SlideParkCore.LeavingPlan(1, 1, true, true) == SlideParkCore.LotPlan.Hold && SlideParkCore.LeavingPlan(1, 1, false, true) == SlideParkCore.LotPlan.Hold && SlideParkCore.LeavingPlan(1, 1, true, false) == SlideParkCore.LotPlan.Hold,
+            "dirty lot: the window is held on the dry look and on the slide, nothing paged (a dropped lot outside the window would refuse every save)");
+        Chk(SlideParkCore.LeavingPlan(3, 1, true, true) == SlideParkCore.LotPlan.Hold, "one dirty lot among clean ones holds the window, and no clean one is paged for it");
+        Chk(SlideParkCore.LeavingPlan(0, 1, true, true) == SlideParkCore.LotPlan.Hold && SlideParkCore.LeavingPlan(0, 1, false, true) == SlideParkCore.LotPlan.Hold, "a dropped lot holds the window with no loaded lot beside it");
+        // a test command is never held: it may leave a lot dropped, as before (J16 records why the driver holds)
+        Chk(!SlideParkCore.Holds(false, false, false) && !SlideParkCore.Holds(false, true, false) && !SlideParkCore.Holds(false, true, true), "a test command is not held by a dirty or a dropped lot");
 
         Console.WriteLine("slidepark self-check: " + (fails == 0 ? "PASS" : "FAIL") + " (" + checks + " checks, " + fails + " failed)");
         return fails == 0 ? 0 : 1;

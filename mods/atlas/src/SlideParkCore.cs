@@ -126,17 +126,23 @@ namespace Atlas
             return p1Refuses ? LotAction.Refuse : LotAction.Page;
         }
 
-        // What the hub does once every leaving lot is classified and none refuses (docs/030 G-696). A lot P1 dropped is
-        // session data: the gate "p1-dropped" refuses every save while a lot is dropped, and a lot the window has left
-        // cannot be paged in for the save. So the driver never drops a loaded lot (Hold: the window stays); a test
-        // command pages every loaded lot out (PageEach). many: P1 parks a dropped cycle (P1 version 4), so several lots
-        // can be out; without it P1 holds one page and two loaded lots refuse (OverPager). Classified: a dry look,
-        // nothing paged.
+        // Does a leaving lot hold the window (docs/030 G-696, with re-born: docs/071)? A lot P1 dropped is session data:
+        // the gate "p1-dropped" refuses every save while a lot is dropped, and a lot the window has left cannot be paged
+        // in for the save. So the driver never leaves a lot of P1 behind. dropped: PagedLots.IsDropped, the lot is P1's
+        // (dropped earlier, or still dropped after this slide's page-out and the offer to born; false once re-born).
+        // mayReBorn: for a lot still loaded, ReBorn.May says it may come back as an empty born lot, which a save writes
+        // as world-file state; a dirty lot may not, and holds. A test command is never held: it may leave a lot dropped.
+        public static bool Holds(bool driver, bool dropped, bool mayReBorn) { return driver && (dropped || !mayReBorn); }
+
+        // What the hub does once every leaving lot is classified and none refuses. holding: the lots that hold the
+        // window (Holds), loaded or dropped (Hold: the window stays, nothing is paged). Else every loaded lot is paged
+        // out (PageEach). many: P1 parks a dropped cycle (P1 version 4), so several lots can be out; without it P1
+        // holds one page and two loaded lots refuse (OverPager). Classified: a dry look, nothing paged.
         public enum LotPlan { Go, Hold, Classified, OverPager, PageEach }
-        public static LotPlan LeavingPlan(int loaded, bool page, bool driver, bool many)
+        public static LotPlan LeavingPlan(int loaded, int holding, bool page, bool many)
         {
+            if (holding > 0) return LotPlan.Hold;
             if (loaded <= 0) return LotPlan.Go;
-            if (driver) return LotPlan.Hold;
             if (!page) return LotPlan.Classified;
             return loaded > 1 && !many ? LotPlan.OverPager : LotPlan.PageEach;
         }

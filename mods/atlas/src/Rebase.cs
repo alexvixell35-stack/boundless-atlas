@@ -980,7 +980,7 @@ namespace Atlas
             // them as shells (EaR9Shell); the script half took them for ordinary lots, so one was paged out empty through
             // P1 and two refused the slide (leaving-strip-lots-over-pager)
             Dictionary<ulong, bool> born = new Dictionary<ulong, bool>();
-            string refuse = null; int refused = 0; const int kLotLines = 8;
+            string refuse = null, holdFirst = null; int refused = 0, holding = 0; const int kLotLines = 8;
             if (AtlasNative.Has(AtlasNative.kBorn)) { int n = Native.BornCount(); for (int i = 0; i < n; i++) born[Native.BornId(i)] = true; }
             foreach (Lot lot in leaving)
             {
@@ -988,7 +988,7 @@ namespace Atlas
                 string hh = !p1 && cells ? HouseholdLot(lot, hhSims) : null;
                 string why = p1 || hh != null || bornEmpty ? null : PagedLots.Refusal(lot, scope);
                 SlideParkCore.LotAction act = SlideParkCore.LeavingLot(p1, hh != null, bornEmpty, why != null);
-                if (act == SlideParkCore.LotAction.Shell) { shells++; continue; }
+                if (act == SlideParkCore.LotAction.Shell) { shells++; if (!p1) continue; }
                 if (act == SlideParkCore.LotAction.Refuse)
                 {
                     // every refusing lot is named (the first kLotLines in the log, the first one in the result)
@@ -997,34 +997,46 @@ namespace Atlas
                     if (++refused <= kLotLines) Say("hub: R-9 leaving lot refuses: " + one);
                     continue;
                 }
-                pageable.Add(lot);
+                if (!p1) pageable.Add(lot);
+                // G-696 with re-born (docs/071 "Re-born"): the driver never leaves a lot of P1 behind. A lot P1 dropped
+                // earlier holds its window; a loaded lot holds it unless it may come back re-born (ReBorn.May, asked for
+                // the driver only: dirty, not born-marked, history unknown and [Stream] ReBorn=0 all say no)
+                int may = sAutoCmd && !p1 ? ReBorn.May(lot.LotId) : ReBornCore.kMay;
+                if (SlideParkCore.Holds(sAutoCmd, p1, may == ReBornCore.kMay) && holding++ == 0)
+                    holdFirst = "0x" + lot.LotId.ToString("X16") + " '" + SafeLot(lot) + "': " + (p1 ? "dropped" : ReBornCore.kWhy[may]);
             }
             if (refuse != null) return "lot-in-leaving-strip: " + refuse + (refused > 1 ? " (and " + (refused - 1) + " more)" : "");
             Say("hub: R-9 leaving strip: ordinary lots " + pageable.Count + ", paged shells " + shells + (cells ? ", over a 256 m line " + straddle + " (LotCells=1)" : "") + (page ? "" : " (classified only)"));
             // P1 version 4 parks a dropped cycle (PagedLots.Park), so several lots can be out; an older atlas.asi holds one page
             bool many = AtlasNative.Has(AtlasNative.kP1) && Native.Version() >= 4;
-            SlideParkCore.LotPlan plan = SlideParkCore.LeavingPlan(pageable.Count, page, sAutoCmd, many);
+            SlideParkCore.LotPlan plan = SlideParkCore.LeavingPlan(pageable.Count, holding, page, many);
             if (plan == SlideParkCore.LotPlan.Go || plan == SlideParkCore.LotPlan.Classified) return null;
             // G-696: a lot P1 dropped is session data: gate "p1-dropped" refuses every save while a lot is dropped,
             // and a lot the window has left cannot be paged in for the save. The driver holds the window instead
             if (plan == SlideParkCore.LotPlan.Hold)
-                return "leaving-strip-loaded-lot: " + pageable.Count + " loaded ordinary lots (first 0x" + pageable[0].LotId.ToString("X16") + " '" + SafeLot(pageable[0]) + "'): a lot dropped outside the window would refuse every save (p1-dropped); its page must be save data first (G-696)";
+                return "leaving-strip-loaded-lot: " + holding + " lots hold the window (first " + holdFirst + "): a lot dropped outside the window would refuse every save (p1-dropped); its page must be save data first (G-696)";
             if (plan == SlideParkCore.LotPlan.OverPager) return "leaving-strip-lots-over-pager: " + pageable.Count + " ordinary lots, P1 holds one page";
             // Every loaded lot is paged out and set aside (out, drop, park), then handed to born when it may (docs/071
             // "Re-born": it is then an empty born lot, a shell the save gate does not see). A refused step refuses the slide
             // and names its lot; OutDropPark gives a written page up when the drop refuses (the lot was never touched)
-            int left = 0;
+            int left = 0; ulong leftFirst = 0;
             foreach (Lot lot in pageable)
             {
                 ulong id = lot.LotId;
                 string r = PagedLots.OutDropPark(id);
                 if (!r.StartsWith("p1: RESULT PASS")) return "leaving-strip-page-out: lot 0x" + id.ToString("X16") + ": " + r;
                 // asked only with the switch on: off, Do would write 'atlas:reborn refused .. switch-off' (the save gate asks On() too)
-                if (ReBorn.On() && ReBorn.Do(id, "slide")) continue;
-                left++;
+                if (ReBorn.On()) ReBorn.Do(id, "slide");
+                bool holds = PagedLots.IsDropped(id);   // false once the lot is re-born; true: it stayed P1's
+                if (!holds) continue;
+                if (left++ == 0) leftFirst = id;
                 Say("hub: R-9 leaving strip: lot 0x" + id.ToString("X16") + " paged out (P1 out + drop); a later refusal leaves it paged out ('p1 in' brings it back)");
             }
             if (left > 0) Say("hub: R-9 leaving strip: saves are refused while that lot is dropped (gate p1-dropped)");
+            // the driver paged only lots that ReBorn.May allowed, so this is a lot born refused at the commit: it stayed
+            // dropped inside the window and holds it ('p1 in' brings it back); a test command goes on, as before
+            if (SlideParkCore.Holds(sAutoCmd, left > 0, true))
+                return "leaving-strip-loaded-lot: " + left + " lots hold the window (first 0x" + leftFirst.ToString("X16") + ": dropped, not re-born): a lot dropped outside the window would refuse every save (p1-dropped); its page must be save data first (G-696)";
             return null;
         }
         // the lot's integer footprint box from its four corners (LotFootprint.IntBox); throws when the corners are missing
