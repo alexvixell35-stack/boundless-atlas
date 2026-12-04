@@ -102,6 +102,14 @@ static class SlideParkTest
         Chk(SlideParkCore.LeavingLot(false, true, false, false) == SlideParkCore.LotAction.Refuse && SlideParkCore.LeavingLot(false, false, false, true) == SlideParkCore.LotAction.Refuse, "leaving lot: the household rule and P1's refusal refuse");
         Chk(SlideParkCore.LeavingLot(false, false, false, false) == SlideParkCore.LotAction.Page, "leaving lot: an ordinary loaded lot is paged out first");
 
+        // the plan for the loaded lots of the leaving strip (G-696)
+        Chk(SlideParkCore.LeavingPlan(0, true, true) == SlideParkCore.LotPlan.Go && SlideParkCore.LeavingPlan(0, false, false) == SlideParkCore.LotPlan.Go, "leaving plan: only shells, the slide goes on");
+        Chk(SlideParkCore.LeavingPlan(1, true, true) == SlideParkCore.LotPlan.Hold && SlideParkCore.LeavingPlan(1, false, true) == SlideParkCore.LotPlan.Hold && SlideParkCore.LeavingPlan(3, true, true) == SlideParkCore.LotPlan.Hold,
+            "leaving plan: the driver never drops a loaded lot (a dropped lot outside the window would refuse every save)");
+        Chk(SlideParkCore.LeavingPlan(1, true, false) == SlideParkCore.LotPlan.PageOne, "leaving plan: a test command pages one loaded lot out");
+        Chk(SlideParkCore.LeavingPlan(2, true, false) == SlideParkCore.LotPlan.OverPager, "leaving plan: two loaded lots are over P1's one page");
+        Chk(SlideParkCore.LeavingPlan(2, false, false) == SlideParkCore.LotPlan.Classified, "leaving plan: a dry look pages nothing");
+
         Console.WriteLine("slidepark self-check: " + (fails == 0 ? "PASS" : "FAIL") + " (" + checks + " checks, " + fails + " failed)");
         return fails == 0 ? 0 : 1;
     }

@@ -530,6 +530,13 @@ namespace Atlas
             }
             sDrive.Unheld();
             int dx = ax == 0 ? hstep : 0, dz = ax == 1 ? hstep : 0;
+            {
+                // the hub's own rules first, as a dry look (nothing parked, nothing paged): a loaded lot in the leaving
+                // strip (G-696), a lot P1 refuses, a boat, paging off. A refusal here costs no NPC its place
+                string pre; sAutoCmd = true;
+                try { pre = SlideRefusal(dx, dz, false); } finally { sAutoCmd = false; }
+                if (pre != null) { long w = sDrive.OnRefused(dir, now); Say("drive: not asked, the hub would refuse: " + pre + "; looks again in " + (w / 1000000L) + " s"); return; }
+            }
             sDrive.OnAsked();
             if (sDrive.NeedProbe(ax, shift + hstep))
             {
@@ -973,6 +980,7 @@ namespace Atlas
             // them as shells (EaR9Shell); the script half took them for ordinary lots, so one was paged out empty through
             // P1 and two refused the slide (leaving-strip-lots-over-pager)
             Dictionary<ulong, bool> born = new Dictionary<ulong, bool>();
+            string refuse = null; int refused = 0; const int kLotLines = 8;
             if (AtlasNative.Has(AtlasNative.kBorn)) { int n = Native.BornCount(); for (int i = 0; i < n; i++) born[Native.BornId(i)] = true; }
             foreach (Lot lot in leaving)
             {
@@ -981,18 +989,32 @@ namespace Atlas
                 string why = p1 || hh != null || bornEmpty ? null : PagedLots.Refusal(lot, scope);
                 SlideParkCore.LotAction act = SlideParkCore.LeavingLot(p1, hh != null, bornEmpty, why != null);
                 if (act == SlideParkCore.LotAction.Shell) { shells++; continue; }
-                if (act == SlideParkCore.LotAction.Refuse) return "lot-in-leaving-strip: lot 0x" + lot.LotId.ToString("X16") + " '" + SafeLot(lot) + "': " + (hh ?? why);
+                if (act == SlideParkCore.LotAction.Refuse)
+                {
+                    // every refusing lot is named (the first kLotLines in the log, the first one in the result)
+                    string one = "lot 0x" + lot.LotId.ToString("X16") + " '" + SafeLot(lot) + "': " + (hh ?? why);
+                    if (refuse == null) refuse = one;
+                    if (++refused <= kLotLines) Say("hub: R-9 leaving lot refuses: " + one);
+                    continue;
+                }
                 pageable.Add(lot);
             }
+            if (refuse != null) return "lot-in-leaving-strip: " + refuse + (refused > 1 ? " (and " + (refused - 1) + " more)" : "");
             Say("hub: R-9 leaving strip: ordinary lots " + pageable.Count + ", paged shells " + shells + (cells ? ", over a 256 m line " + straddle + " (LotCells=1)" : "") + (page ? "" : " (classified only)"));
-            if (pageable.Count == 0 || !page) return null;
-            if (pageable.Count > 1) return "leaving-strip-lots-over-pager: " + pageable.Count + " ordinary lots, P1 holds one page";
+            SlideParkCore.LotPlan plan = SlideParkCore.LeavingPlan(pageable.Count, page, sAutoCmd);
+            if (plan == SlideParkCore.LotPlan.Go || plan == SlideParkCore.LotPlan.Classified) return null;
+            // G-696: P1 holds one page and it is session data: gate "p1-dropped" refuses every save while a lot is dropped,
+            // and a lot the window has left cannot be paged in for the save. The driver holds the window instead
+            if (plan == SlideParkCore.LotPlan.Hold)
+                return "leaving-strip-loaded-lot: " + pageable.Count + " loaded ordinary lots (first 0x" + pageable[0].LotId.ToString("X16") + " '" + SafeLot(pageable[0]) + "'): a lot dropped outside the window would refuse every save (p1-dropped); its page must be save data first (G-696)";
+            if (plan == SlideParkCore.LotPlan.OverPager) return "leaving-strip-lots-over-pager: " + pageable.Count + " ordinary lots, P1 holds one page";
             ulong id = pageable[0].LotId;
             string r = PagedLots.Run(PagedLots.kCmdOut, id);
             if (r.IndexOf("RESULT PASS") < 0) return "leaving-strip-page-out: lot 0x" + id.ToString("X16") + ": " + r;
             r = PagedLots.Run(PagedLots.kCmdDrop, 0);
-            if (r.IndexOf("RESULT PASS") < 0) return "leaving-strip-drop: lot 0x" + id.ToString("X16") + ": " + r;
-            Say("hub: R-9 leaving strip: lot 0x" + id.ToString("X16") + " paged out (P1 out + drop); a later refusal leaves it paged out ('p1 in' brings it back)");
+            // a page written and its drop refused: the lot was never touched, P1 goes back to idle (as re-cloud does)
+            if (r.IndexOf("RESULT PASS") < 0) { PagedLots.AbandonWritten(); return "leaving-strip-drop: lot 0x" + id.ToString("X16") + ": " + r; }
+            Say("hub: R-9 leaving strip: lot 0x" + id.ToString("X16") + " paged out (P1 out + drop); a later refusal leaves it paged out ('p1 in' brings it back); saves are refused while it is dropped (gate p1-dropped)");
             return null;
         }
         // the lot's integer footprint box from its four corners (LotFootprint.IntBox); throws when the corners are missing
