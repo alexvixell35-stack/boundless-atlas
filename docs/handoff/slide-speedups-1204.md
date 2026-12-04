@@ -72,6 +72,15 @@ or replace it with the all-ON queue below once the steps land.
    readers held (next slide, every lot load, window save, striphash); `Strip cost:` line; self-check 824 PASS. Queue: set
    StripBackground=1 with StripBuild=1 on the strip set and match the `Strip cost: ... (background 1, N cells, ok)` line.
 
+9. **Parking cases 1 and 6: done** (branch `bugfix/park-save-tilelocal-1204`, docs/022 §8.8.29 item 1 "Parked objects in
+   saves" / "Models and shapes at the out-of-world move"; native rebase 15; offline only). Case 1: with
+   `[Rebase] ParkTileLocal=1` the window sidecar's parked line carries each object's tile-local record (`id/tx,tz,lx,lz`,
+   double bits); the load restores it at the load's shift (`MoveToRecord` + AddToWorld, or parked with the record); old
+   sidecars read as before. Case 6: shapes never follow EA's `SetPosition` [verified]; `MoveToRecord` writes them, models
+   follow by EA's posted move (counted pending). Queue checks to add (ParkTileLocal=1): park an object, slide, save,
+   reload, slide back: `window check: ... tile-local records 1 of 1` and `hub: parked object <id> moved by ... models and
+   shapes ... 0 models pending` a frame later in the object's place; native `park follow:` line.
+
 `cost:` additions still to add: terrain ms, routing ms, per-lot ms (worker decode vs sim create), clouded vs visible
 budget, prefetch hits, edge holds (count, ms, household max), black-layer ms.
 
