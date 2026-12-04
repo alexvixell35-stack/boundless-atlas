@@ -983,9 +983,11 @@ namespace Atlas
             Dictionary<ulong, bool> born = new Dictionary<ulong, bool>();
             string refuse = null, holdFirst = null; int refused = 0, holding = 0; const int kLotLines = 8;
             if (AtlasNative.Has(AtlasNative.kBorn)) { int n = Native.BornCount(); for (int i = 0; i < n; i++) born[Native.BornId(i)] = true; }
+            // G-695: a lot shell the entered-lots probe made is an empty shell too (the native gate: AtlasLotEnteredShell)
+            bool entered = AtlasNative.Has(AtlasNative.kBorn) && Native.Version() >= 7;
             foreach (Lot lot in leaving)
             {
-                bool p1 = PagedLots.IsDropped(lot.LotId), bornEmpty = born.ContainsKey(lot.LotId);   // P1's page is out (its current cycle or a parked one) and the lot is empty
+                bool p1 = PagedLots.IsDropped(lot.LotId), bornEmpty = born.ContainsKey(lot.LotId) || (entered && Native.BornMark(7, lot.LotId, 0, 0, 0) == 1);   // P1's page is out (its current cycle or a parked one) and the lot is empty
                 string hh = !p1 && cells ? HouseholdLot(lot, hhSims) : null;
                 string why = p1 || hh != null || bornEmpty ? null : PagedLots.Refusal(lot, scope);
                 SlideParkCore.LotAction act = SlideParkCore.LeavingLot(p1, hh != null, bornEmpty, why != null);

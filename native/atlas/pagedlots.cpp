@@ -32,7 +32,7 @@
 #include "atlas_icall.h"
 #include "selfscope.h"
 
-#define P1_VERSION 6 // 6: BornMark op 6, the entered-lots plan and probe (entered.inl, docs/036 §13); 2: loader A commands (loadera.inl); 3: LoadABudget, P1DecodeAhead (docs/022 §8.8.29 step 7); 4: PageOk selects a noted page (several pages out, docs/071); 5: BornMark op 5 (re-born, docs/071)
+#define P1_VERSION 7 // 7: BornMark op 7, "is this lot an entered shell" for the leaving strip (entered.inl); 6: BornMark op 6, the entered-lots plan and probe (entered.inl, docs/036 §13); 2: loader A commands (loadera.inl); 3: LoadABudget, P1DecodeAhead (docs/022 §8.8.29 step 7); 4: PageOk selects a noted page (several pages out, docs/071); 5: BornMark op 5 (re-born, docs/071)
 extern const int g_verP1 = P1_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -617,7 +617,10 @@ static void LoaderAAfter(DWORD lot);
 static u64 g_bornReq;
 // entered.inl (G-695): the lot shell in flight (sim thread): the lot, its shift, the steps seen (1 record seam, 2 object layer left empty)
 static DWORD g_entLot; static int g_entD[2], g_entSeen;
+static const int kEntCap = 1;   // shortcut: one shell per session (the probe), raise when job J11 has passed in a game
+static int g_entMade; static u64 g_entIds[kEntCap];   // the shells made in this world
 static void EntSelfCheck(); static int EntRun();
+bool AtlasLotEnteredShell(u64 id);
 static bool BornPage(PageHeader* h, wchar_t* page);
 static DWORD __fastcall BornThunk(P lot, P, DWORD ctx, DWORD table, DWORD set, BYTE* flag);
 
@@ -878,6 +881,9 @@ static int Fault(const char* what, const EXCEPTION_POINTERS* x) {
 // rebase R-9 (docs/022 §8.8.16): a lot born paged in this world and not paged in yet is an empty shell (sim thread); the
 // lot of the page-in in flight is not (F4, G-632: loader A may still be building it at the old coordinates)
 bool AtlasLotBornEmpty(u64 id) { return id != g_bornReq && BornFind(g_set, g_setN, id) >= 0; }
+// a lot shell the entered-lots probe made (entered.inl, G-695) is an empty shell for R-9 too, and for the script half's
+// leaving-strip rule (BornMark op 7): it leaves with the step as a born shell does. It is never paged in (not built).
+bool AtlasLotEnteredShell(u64 id) { for (int i = 0; i < g_entMade && i < kEntCap; i++) if (g_entIds[i] == id) return true; return false; }
 // the rebase gate refuses while a born page-in is in flight (F4, G-632)
 bool AtlasBornBusy() { return g_bornReq != 0; }
 #include "streamreader.inl" // our own script stream reader, native half (docs/035)

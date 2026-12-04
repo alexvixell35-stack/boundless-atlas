@@ -526,6 +526,7 @@ static BornLot g_mark[kBornMax]; static int g_markN; static wchar_t g_markFor[MA
 static int BornMarkImpl(int op, u64 id, DWORD count, DWORD census, DWORD worth) {
   if (op == 5) return BornAgain(id, count != 0);
   if (op == 6) return EntRun();   // entered.inl (G-695): plan or probe the lots of the regions the window touches
+  if (op == 7) return AtlasLotEnteredShell(id) ? 1 : 0;   // the script half's leaving-strip rule
   if (op == 3) {
     if (!id || BornFind(g_set, g_setN, id) < 0) return -6;   // only an empty born lot of this session
     g_bornFailLot = id; g_bornFail = (int)count;
@@ -567,6 +568,7 @@ static int BornQuitImpl() {
   int n = g_setN;
   if (g_bornTmp[0]) { DeleteFileW(g_bornTmp); g_bornTmp[0] = 0; }
   g_setN = 0; g_bornReq = 0; g_bornSrc[0] = 0; g_bornHeldN = 0; memset(&bc, 0, sizeof bc);
+  g_entMade = 0; g_entLot = 0;   // entered.inl: the shells went with the world
   AtlasSaveBlock(6, NULL);
   return n;
 }
@@ -578,7 +580,7 @@ static int BornSelfCheck() {
   SelfCheckScope sc("born");   // the set, skip list and test hooks are live state (selfscope.h); g_set / g_skip bodies are dead past their counts
   SC_KEEP(sc, g_setN); SC_KEEP(sc, g_skipN); SC_KEEP(sc, g_bornReq); SC_KEEP(sc, g_bornHeldN); SC_KEEP(sc, g_bornFail); SC_KEEP(sc, g_bornFailLot); SC_KEEP(sc, g_bornSrcSize); SC_KEEP(sc, g_bornSrcTime); SC_KEEP(sc, bc);
   SC_DRIVEN(sc, g_skipFor); SC_DRIVEN(sc, g_bornSrc);   // path buffers: cleared by [0], the tail bytes differ
-  SC_KEEP(sc, g_entLot); SC_KEEP(sc, g_entD); SC_KEEP(sc, g_entSeen);   // entered.inl: the shell in flight
+  SC_KEEP(sc, g_entLot); SC_KEEP(sc, g_entD); SC_KEEP(sc, g_entSeen); SC_KEEP(sc, g_entMade); SC_KEEP(sc, g_entIds);   // entered.inl: the shell in flight, the shells made
   int c0 = g_checks, f0 = g_fails; g_firstFail = NULL;
   BornLot l[4];
   const char* txt = "# x\n00000000004f3a21 214 0a0b0c0d 5120\r\nzz\n0000000000000007 3\n\n";

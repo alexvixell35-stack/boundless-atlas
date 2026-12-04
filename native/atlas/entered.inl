@@ -32,8 +32,10 @@
 //   after   the post-load event 0x792140(id) (script: Lot.PostWorldLoad, EnsureLotObjects), as 0x792CA0 posts it.
 // Not called and not written, because unread: the routing add 0x835110, 0xAB22B0, 0xC645F0, WM+0x40 and layer+0x76
 // (all in EA's run-time create of an empty lot). The shell has no routing entry of its own making.
+// Leaving strip: the shell is an empty shell for the R-9 gate (EaR9Shell) and the script half (BornMark op 7), as a born
+// shell is: it leaves with the step and comes back with it.
 // Not built: page-in of an entered lot (born entry with the region file as source and EnPageRec as its shift record),
-// the save manifest for it, the shell as a "shell" of the R-9 leaving strip (it holds the window there: refused).
+// the save manifest for it.
 //
 // Household rule: no Sim is read or touched. Only lots on the region file's own born-skip list are taken (P1's rules,
 // written by "born mark" in a session that loaded that region file: community lots without a household).
@@ -44,9 +46,8 @@ bool AtlasRebaseRegionFile(int rx, int rz, wchar_t* out);  //   the region file 
 static const DWORD aNodeFactory = 0x00C64420, aLotLayer = 0x00AFF070, aNodeRemove = 0x00C65A20, aLotPostLoad = 0x00792140, aRecRead = 0x00AC68D0;
 static const DWORD aRoutingFileSet = 0x00829460, kRoutingFileByte = 0x01166054, kRoutingWorldPP = 0x011D9128, aPlannerHas = 0x00628A90;
 static const DWORD kEntSeamAt = 0x00ACF728, kEntSeamWant = 0xFFFF71A4;   // the rel32 of the call at 0xACF727
-static const int kEntCap = 1;      // shortcut: one shell per session (the probe), raise when job J11 has passed in a game
 static const int kEntLots = 1024;  // lot records taken per region file; more are counted in the line and left out
-static int g_ent, g_entShape, g_entMade;
+static int g_ent, g_entShape;   // g_entMade, g_entIds, kEntCap: pagedlots.cpp, before born.inl
 static bool g_entSeam;
 static EnEntry g_entE[kEntLots];   // sim thread only
 
@@ -222,7 +223,7 @@ static void EntRegion(const EnRegion& rg, int W, const int shift[2], int why[kEn
     if (w == kEnMake || g_bornVerbose || (w != kEnLive && w != kEnOutside && said++ < 8))
       Log("atlas:entered lot=0x%016I64X region (%d, %d) record v%u corner (%.2f, %.2f) size %lux%lu rot %.3f, lot routing %d, points %d, listed %d -> window x %.2f..%.2f z %.2f..%.2f: %s",
           e.id, rg.rx, rg.rz, lot.ver, lot.x, lot.z, (unsigned long)lot.sx, (unsigned long)lot.sz, lot.rot, e.routing ? 1 : 0, e.points ? 1 : 0, a.listed ? 1 : 0, box[0], box[1], box[2], box[3], kEnWhy[w]);
-    if (w == kEnMake && g_ent >= 2 && !EntMake(path, e.id, d)) g_entMade++;
+    if (w == kEnMake && g_ent >= 2 && g_entMade < kEntCap && !EntMake(path, e.id, d)) g_entIds[g_entMade++] = e.id;
   }
   CloseHandle(fh);
   char t[280]; int k = 0;
@@ -263,6 +264,11 @@ static void EntSelfCheck() {
   Chk(BornThunk((P)(DWORD_PTR)a, 0, 0, 0, 0, &flag) == 1 && !flag && g_entSeen == 3 && g_setN == set0 && bc.calls == calls0, "entered: the thunk leaves the shell in flight empty and it joins no born set");
   const char* first = NULL; const int ok = EntShapes(&first);
   Chk(ok >= 0 && ok <= kEntFnN + 2 && (ok == kEntFnN + 2) == (first == NULL), "entered: the shape count and the first mismatch agree");
+  const int made0 = g_entMade; const u64 id0 = g_entIds[0];
+  g_entMade = 0; g_entIds[0] = 0x61; Chk(!AtlasLotEnteredShell(0x61), "entered: no shell made, no lot is an entered shell");
+  g_entMade = 1; Chk(AtlasLotEnteredShell(0x61) && !AtlasLotEnteredShell(0x62) && !AtlasLotEnteredShell(0), "entered: the shell made is a shell for the leaving strip, no other lot is");
+  Chk(BornMarkImpl(7, 0x61, 0, 0, 0) == 1 && BornMarkImpl(7, 0x62, 0, 0, 0) == 0, "entered: the script half is told the same (BornMark op 7)");
+  g_entMade = made0; g_entIds[0] = id0;
   g_entLot = lot0; g_entSeen = seen0; g_entD[0] = d0[0]; g_entD[1] = d0[1];
 }
 // the rel32 of a call in EA's code: the page stays executable while it is written (another thread may run in it)

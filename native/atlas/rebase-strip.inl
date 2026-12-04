@@ -91,7 +91,8 @@ static void (*g_r9Release)(DWORD res);
 
 bool AtlasLotPaged(u64 id);       // rings.cpp: P1 dropped the lot and has not paged it in
 bool AtlasLotBornEmpty(u64 id);   // pagedlots.cpp born.inl: born paged in this world, not paged in yet
-static int EaR9Shell(DWORD l) { const u64 id = RD(l + 0x48) | (u64)RD(l + 0x4C) << 32; return AtlasLotPaged(id) || AtlasLotBornEmpty(id); }
+bool AtlasLotEnteredShell(u64 id);   // pagedlots.cpp entered.inl: a lot shell made for a region the window slid into (G-695)
+static int EaR9Shell(DWORD l) { const u64 id = RD(l + 0x48) | (u64)RD(l + 0x4C) << 32; return AtlasLotPaged(id) || AtlasLotBornEmpty(id) || AtlasLotEnteredShell(id); }
 struct R9Key { DWORD lo, hi, type, group; };
 static DWORD R9ResMan() { DWORD m = Readable(kResManP, 4) ? RD(kResManP) : 0; return m && Readable(m, 4) && (RD(m) == kResManVt || RD(m) == kResManVtSys) ? m : 0; }
 static int EaR9Has(DWORD lo, DWORD hi, DWORD type) {
