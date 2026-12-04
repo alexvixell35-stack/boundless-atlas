@@ -78,10 +78,10 @@ static class RebaseWalkTest
         for (int i = 1; i < 10; i++) c.Step(i % 2 == 0 ? h : h2, hs, 1, i * s, hn);
         v = c.Step(h2, hs, 1, 10 * s, hn);
         Chk(v != null && v.StartsWith("no clean scan"), "task locals: tasks taking turns: the whole wait vetoes at 10 s (" + v + ")");
-        string line = Atlas.TaskLocalsCore.WaitLine(0x0ABC1230, 0x00000000DEADBEEFUL, "household", 2, "Run", 0x1C, 100.5f, 5f, 200.25f, 3);
-        Chk(line == "hub: waiting: task locals: task 0x0ABC1230 owner 0x00000000DEADBEEF scope household, frame depth 2, method Run, cell +0x1C, values (100.5, 5, 200.25), hits 3; checked again every tick",
+        string line = Atlas.TaskLocalsCore.WaitLine(0x0ABC1230, 0x00000000DEADBEEFUL, "household", 2, "Run", 0x1C, 100.5f, 5f, 200.25f, 3, "local 7 type 0x15");
+        Chk(line == "hub: waiting: task locals: task 0x0ABC1230 owner 0x00000000DEADBEEF scope household, frame depth 2, method Run, cell +0x1C, values (100.5, 5, 200.25), hits 3, unknown layout: local 7 type 0x15; checked again every tick",
             "task locals: wait line (" + line + ")");
-        Chk(new System.Text.RegularExpressions.Regex(@"hub: waiting: task locals: task 0x[0-9A-F]{8} owner 0x[0-9A-F]{16} scope (household|npc|unknown), frame depth \d+, method \S+, cell \+0x[0-9A-F]+, values \(").IsMatch(line), "task locals: wait line regex");
+        Chk(new System.Text.RegularExpressions.Regex(@"hub: waiting: task locals: task 0x[0-9A-F]{8} owner 0x[0-9A-F]{16} scope (household|npc|unknown), frame depth \d+, method \S+, cell \+0x[0-9A-F]+, values \(.*\), hits \d+, unknown layout: .+; checked").IsMatch(line), "task locals: wait line regex");
     }
 
     // G-689: position-keyed collections are re-keyed in the slide tick, exactly, keeping entry order

@@ -1,8 +1,9 @@
 // G-690 (docs/022 §8.5): the slide hub's wait on yielded script tasks whose interpreter frames hold a position in the
 // window (native scan: native/atlas/rebase-tl.inl, [Rebase] TaskLocals). No game types: the rebasewalk self-test runs it.
 //
-// No hit is provably a position (the locals' offsets inside a runtime method are not read), so every hit waits for its
-// task to step past it; nothing is shifted. A task's ceiling counts from the first scan of its current run of hits:
+// The native scan types every saved frame (rebase-tl.inl): Vector3 locals, args, struct fields and boxes shift with the
+// slide, household and selected Sims' tasks too (exact). Only a pattern hit in an unknown frame layout (generic local, live
+// eval or vt stack, a cell whose arrays do not add up) reaches this wait: a crash-guard ceiling, never the normal path. A task's ceiling counts from the first scan of its current run of hits:
 // household, selected and unknown scope (an owner that is not a Sim counts as unknown) 10 s, any other Sim 2 s (no seen
 // test exists in Rebase.cs, so a non-household Sim gets 2 s seen or not). The whole wait has the household ceiling too
 // (tasks that take turns leave no clean moment). Past a ceiling the slide is vetoed (slideVetoed): there is no existing
@@ -43,11 +44,11 @@ namespace Atlas
             return veto;
         }
 
-        internal static string WaitLine(uint state, ulong owner, string scope, int depth, string method, int off, float x, float y, float z, int hits)
+        internal static string WaitLine(uint state, ulong owner, string scope, int depth, string method, int off, float x, float y, float z, int hits, string layout)
         {
             return "hub: waiting: task locals: task 0x" + state.ToString("X8") + " owner 0x" + owner.ToString("X16") + " scope " + scope
                 + ", frame depth " + depth + ", method " + (method == null || method.Length == 0 ? "?" : method) + ", cell +0x" + off.ToString("X")
-                + ", values (" + x.ToString("R") + ", " + y.ToString("R") + ", " + z.ToString("R") + "), hits " + hits + "; checked again every tick";
+                + ", values (" + x.ToString("R") + ", " + y.ToString("R") + ", " + z.ToString("R") + "), hits " + hits + ", unknown layout: " + (layout == null || layout.Length == 0 ? "?" : layout) + "; checked again every tick";
         }
     }
 }
