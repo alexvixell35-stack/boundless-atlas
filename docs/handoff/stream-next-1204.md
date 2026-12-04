@@ -32,6 +32,32 @@ Known limits (each has a `shortcut:` comment in the source):
 - Inferred, for the game jobs to prove: the P1 poll task also runs while the game is paused (the page-in after a
   refused save depends on it); a new `out` right after `AbandonWritten` is accepted by the native half.
 
+## Round 2 (same day, same branch)
+
+| # | Commit | What | Switch | Offline check |
+|---|---|---|---|---|
+| 8 | `bf01e58` | docs/071 claim 1 checked against docs/070: `docs/data/tile-pageout-layers.json` (one row per holder kind), `tools/tile-layers-check.ts`. Result: 26 kinds go with a layer, 18 hold no tile content, **7 gaps** (sea, ponds, pond nodes, water grid keys; road elements / bridges / stickers / rail; rail bodies; lots across a tile edge) | - | `node tools/tile-layers-check.ts`: PASS (51 rows, 0 errors, 7 gaps); `--self-check` 10 |
+| 9 | `5d6bad0` | Street cloud census (docs/071 claim 2): off-lot objects per tile every 5 min, line `atlas:tile street` | `[Stream] TilePageOut=0` (same switch) | tilepage 81 checks, 46/46 mutants |
+
+### The save gate `p1-dropped` and who can meet it
+
+- **No-op unless `[PagedLots] Probe=1`** [verified in source]: with `Probe` not 1 `pagedlots.cpp` returns before it
+  registers any internal call ("Off: one log line, nothing registered, nothing called"), so `AtlasNative.Has(kP1)` is
+  false, `PollTask.Start` returns before `PagedLots.HookSave`, and the gate is never registered. The SaveBracket swap is
+  not made for it either.
+- **12-10 release flow:** `docs/release/atlas-4096-rc1.md` runs "every other switch 0", so `Probe=0`: not affected. No
+  queue named release, slide or 4096 in the scanned s3 checkout sets `PagedLots.Probe=1`.
+- **s3 queue scan** (s3 checkout at `afda8177`, `tools/harness/repros.json`, 1238 repros, 15 with P1 commands; a save,
+  travel step between `drop` and the next `in` / `loadA` / `run` counts): **one repro meets the gate,
+  `atlas-rings-fog-sv`**, used by queues `atlas-rings-fog-1126` and `atlas-rings-fog-1126-m1126c`:
+  - step 23 `save_game Repro-atlas-rings-paged-1126` expects "save with a paged lot and no block: allowed
+    (`atlas:saveguard allow ... paged=1`)". It is now refused by `p1-dropped` (order 8, before rings' order 10), and its
+    `until save_in_progress=false` waits on EA's dialog. That saved file held the lot empty.
+  - step 25 `save_game Repro-atlas-rings-refused-1126` expects the refusal from `harness-test`; `p1-dropped` refuses
+    first, so the refusing gate in the log differs.
+  - Fix on the s3 side (not done here): page the lot in before step 23 and test the paged-lot save guard on a born
+    lot, or expect `p1: save-refused kind=save` at step 23. Worktree queues newer than that checkout were not scanned.
+
 ## Open items
 
 Size: S under 2 h, M 2-8 h, L more. "job" = needs a game run.
