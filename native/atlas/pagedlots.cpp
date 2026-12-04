@@ -53,6 +53,7 @@ static void Log(const char* fmt, ...) { va_list a; va_start(a, fmt); AtlasLogV(f
 // ---- page format: pagecore.h (shared with the 64-bit store plugin, native/atlas-oop; docs/025 §3.3) ----
 #include "pagecore.h"
 #include "worldlots.h" // the lots of EA's world tree (one walk for every file)
+#include "tilelocal.h"  // docs/022 §8.8.29: the page sidecar as tile id + tile origin (TileLocal=1)
 // region store client (oop.cpp, docs/025): all answer "no change" while [PagedLots] Oop=0
 void AtlasOopVerifySubmit(u64 lot, DWORD gen, const wchar_t* page, const PageHeader* h);
 int AtlasOopPageGate(u64 lot, DWORD gen);
@@ -182,6 +183,7 @@ static const DWORD aScriptSaveBegin = 0x0094ED90, aLotNames = 0x00C71740, aLotTo
 #define T5(f, s, a, b, c, d, e)  ((DWORD(__fastcall*)(P, P, DWORD, DWORD, DWORD, DWORD, DWORD))(DWORD_PTR)(f))((P)(s), 0, (DWORD)(a), (DWORD)(b), (DWORD)(c), (DWORD)(d), (DWORD)(e))
 #define RD(addr)                 (*(DWORD*)(DWORD_PTR)(addr))
 #define RB(addr)                 (*(BYTE*)(DWORD_PTR)(addr))
+#define RF(addr)                 (*(float*)(DWORD_PTR)(addr))
 #define VT(obj, off)             RD(RD(obj) + (off))
 
 static bool Readable(DWORD addr, SIZE_T n) { return AtlasReadable((DWORD_PTR)addr, n); }  // atlas_mem.h: every region the range spans
@@ -375,19 +377,35 @@ static void LogEntry(DWORD type, DWORD group, u64 inst, DWORD size) {
 }
 
 // D-set (docs/022 §8.8.27): the window shift a page was written in, in "<page>.shift" ("x z", metres); absent = (0, 0)
-// (born sources and pages of builds before it are in the world frame)
-static bool ShiftWrite(const wchar_t* page) {
+// (born sources and pages of builds before it are in the world frame). [PagedLots] TileLocal=1 (docs/022 §8.8.29) writes
+// "tile tx tz ox oz lx lz" instead: the lot's 2048 m tile, its origin in the window frame and the lot origin local to it
+// (tilelocal.h). Both formats are read whatever the switch says; the step at page-in is the same whole-metre value.
+static int g_tileLocal;   // [PagedLots] TileLocal, default 0
+static bool ShiftWrite(const wchar_t* page, DWORD lot) {
   wchar_t f[MAX_PATH]; int s[2]; AtlasRebaseShiftNow(s);
   if (_snwprintf(f, MAX_PATH, L"%s.shift", page) < 0) return false;
-  char t[32]; const int n = _snprintf(t, sizeof t, "%d %d", s[0], s[1]);
+  TlRec r; memset(&r, 0, sizeof r); r.kind = kTlOld; r.ox = s[0]; r.oz = s[1];
+  if (g_tileLocal && Readable(lot + 0x190, 0xC)) {   // lot origin +0x190 / +0x198 [verified RB-0, rebase.cpp lot group L]
+    r = TlMake(RF(lot + 0x190), RF(lot + 0x198), s[0], s[1]);
+    Log("p1 out: tile-local sidecar: tile (%d, %d), origin (%d, %d), lot local (%.3f, %.3f), window (%d, %d)", r.tx, r.tz, r.ox, r.oz, r.lx, r.lz, s[0], s[1]);
+  } else if (g_tileLocal) Log("p1 out: tile-local sidecar: lot origin not readable, shift format written (%d, %d)", s[0], s[1]);
+  char t[96]; const int n = TlFormat(r, t, sizeof t);
   return n > 0 && WriteAll(f, t, (DWORD)n);
 }
-static void ShiftRead(const wchar_t* page, int out[2]) {
+// the window shift of the page's write frame (what AtlasRebasePageInBegin takes as recorded)
+static void ShiftRead(const wchar_t* page, DWORD lot, int out[2]) {
   out[0] = out[1] = 0;
   wchar_t f[MAX_PATH]; if (_snwprintf(f, MAX_PATH, L"%s.shift", page) < 0) return;
   DWORD n = 0; BYTE* p = ReadAll(f, &n); if (!p) return;
-  char t[32]; const DWORD k = n < sizeof t - 1 ? n : sizeof t - 1; memcpy(t, p, k); t[k] = 0; free(p);
-  if (sscanf(t, "%d %d", &out[0], &out[1]) != 2) out[0] = out[1] = 0;
+  char t[96]; const DWORD k = n < sizeof t - 1 ? n : sizeof t - 1; memcpy(t, p, k); t[k] = 0; free(p);
+  const TlRec r = TlParse(t); TlFrame(r, out);
+  if (r.kind != kTlTile) return;
+  int now[2]; AtlasRebaseShiftNow(now);
+  const float ex = TlAt(r.tx, r.lx, now[0]), ez = TlAt(r.tz, r.lz, now[1]);
+  const bool rd = Readable(lot + 0x190, 0xC); const float lx = rd ? RF(lot + 0x190) : 0.0f, lz = rd ? RF(lot + 0x198) : 0.0f;
+  const bool ok = rd && fabs(lx - ex) <= 0.01f && fabs(lz - ez) <= 0.01f;
+  Log("p1 in: tile-local sidecar: tile (%d, %d), origin at write (%d, %d), now (%d, %d); lot origin %s (expected %.3f, %.3f; live %.3f, %.3f)",
+      r.tx, r.tz, r.ox, r.oz, TlOrigin(r.tx, now[0]), TlOrigin(r.tz, now[1]), ok ? "ok" : rd ? "MOVED" : "unreadable", ex, ez, lx, lz);
 }
 static int OutBegin(u64 lotId, const char* saveId, const char* world, u64 guid, u64 ticks) {
   if (g.stage) return -1;
@@ -481,7 +499,7 @@ static int OutWrite(DWORD count, DWORD census) {
   wchar_t hdr[MAX_PATH], last[MAX_PATH];
   if (_snwprintf(hdr, MAX_PATH, L"%s.hdr", g.page) < 0 || _snwprintf(last, MAX_PATH, L"%sp1-last.txt", g_root) < 0) return -23;
   if (!WriteAll(hdr, &h, sizeof h) || !WriteAll(last, hdr, (DWORD)((wcslen(hdr) + 1) * sizeof(wchar_t)))) { Log("p1 out: FAIL header not written (%lu)", GetLastError()); return -23; }
-  if (!ShiftWrite(g.page)) { Log("p1 out: FAIL shift sidecar not written (%lu)", GetLastError()); return -23; }
+  if (!ShiftWrite(g.page, g.lot)) { Log("p1 out: FAIL shift sidecar not written (%lu)", GetLastError()); return -23; }
   Log("p1 out: page %S, %lu bytes, crc 0x%08X, generation %lu, object list %lu bytes, script stream %lu bytes, %d resources", Rel(g.page), len, crc, g.gen, objs, script, entries);
   AtlasOopVerifySubmit(g.lotId, g.gen, g.page, &h); // the host re-reads it before drop may destroy anything
   return 0;
@@ -604,7 +622,7 @@ static int In(u64 guid, const char* world, int mode) {
       DWORD slot = VT(lot, 0x24);
       if (slot != aLotLoad && slot != (DWORD)(DWORD_PTR)BornThunk) Log("p1 in: lot vtable +0x24 is 0x%08X, not 0x%08X (another module's hook; called as it is)", slot, aLotLoad);
       if (mode) LoaderABefore();
-      int rec[2]; ShiftRead(page, rec);
+      int rec[2]; ShiftRead(page, lot, rec);
       const int ps = AtlasRebasePageInBegin(rec[0], rec[1]);
       if (ps < 0) Log("p1 in: shift: object list not readable (%d), lot objects stay in the page frame (%d, %d)", ps, rec[0], rec[1]);
       tLoad = Now();
@@ -874,6 +892,7 @@ static DWORD WINAPI Boot(LPVOID) {
   g_farM = (int)GetPrivateProfileIntW(L"PagedLots", L"FarM", 250, ini);
   if (g_farM < 150) g_farM = 150;                            // measured to the lot corner (or rectangle, LotRect=1): stays well past a lot's diagonal
   g_lotRect = (int)GetPrivateProfileIntW(L"PagedLots", L"LotRect", 0, ini) == 1;
+  g_tileLocal = (int)GetPrivateProfileIntW(L"PagedLots", L"TileLocal", 0, ini) == 1;
   if (probe != 1) { Log("paged lots: off (Probe=%d)", probe); return 0; }
   const BYTE* img = (const BYTE*)GetModuleHandleA(NULL);
   const BYTE* nt = img + *(const LONG*)(img + 0x3C);
@@ -919,6 +938,7 @@ static DWORD WINAPI Boot(LPVOID) {
   AtlasIcallsAdd(kIcGroupStream, "stream", kStreamIcs, (int)(sizeof kStreamIcs / sizeof kStreamIcs[0]));  // false: its line says why; P1 stays on
   Log("paged lots: probe on (Probe=1, FarM=%d), %d internal calls registered, command file atlas-cmd.txt next to the asi", g_farM, (int)(sizeof kIcs / sizeof kIcs[0]));
   Log("paged lots: LotRect=%d (docs/058 G-666: distance to the lot rectangle)", g_lotRect);
+  Log("paged lots: TileLocal=%d (docs/022 8.8.29: page sidecar as tile id + tile origin)", g_tileLocal);
   wcscpy(g_laIni, ini);
   AtlasPatchRegister("loader-a", LoaderAInstall);
   AtlasPatchRegister("born", BornInstall);

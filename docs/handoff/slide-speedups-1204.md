@@ -24,9 +24,13 @@ A Sonnet agent was writing `atlas-lazyslide-pond-1204` on s3 branch `bugfix/atla
 or replace it with the all-ON queue below once the steps land.
 
 ## Open, in order (Rodney 12-04: build all; every switch default OFF, ON in tests)
-1. **Tile-local storage at rest:** tile id + local position; origin applied at load / page-in; P1 `<page>.shift` ->
+1. **Done (branch `feature/tile-local-storage-1204`, build `game-copy\tilelocal-1204`): Tile-local storage at rest:** tile id + local position; origin applied at load / page-in; P1 `<page>.shift` ->
    tile id + local (read old files too); entities get tile id at store-write time. Self-check: tile-local + origin round
    trip bit-exact.
+   Built: `[PagedLots] TileLocal` (default 0; startup line `paged lots: TileLocal=%d`), page-out line `p1 out: tile-local
+   sidecar: tile (tx, tz), origin (ox, oz), lot local (lx, lz), window (sx, sz)`, page-in line `p1 in: tile-local sidecar:
+   ... lot origin ok|MOVED|unreadable`. Inventory in docs/022 §8.8.29: only P1 pages needed it. Self-check
+   native/atlas/test-tilelocal 12/12 PASS (180 write/read shift pairs, 900 objects bit-exact, old files).
 2. Registry: done. Left: make RdRegistry=1 the test setting; full walk only as self-check (=2).
 3. **No black layer on the normal path:** black only for the HoldMain fallback (`Rebase.Execute`, `useBlack`); report any
    frame where in-view content cannot move with the S commit. Black-layer ms on `cost:` (expect 0).
