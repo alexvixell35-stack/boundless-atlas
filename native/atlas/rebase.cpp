@@ -1430,6 +1430,7 @@ static int VerifyPar(int holderMask, int* slots) {
 
 #include "rebase-strip-step.inl"
 static int StripBgDetach(); static int StripBgReattach(); static void StripBgQuit();   // rebase-strip-bg.inl ([Rebase] StripBackground)
+static void VsQuit();   // rebase-wr.inl ([Rebase] VacatedScan, G-691)
 
 // ---- rollback: every snapshot value written back, then EA's follow-ups (a FAIL, a fault, a lock timeout, the ceiling) ----
 
@@ -3028,6 +3029,7 @@ static int DrainImpl(int op) {
     TtCounters("world quit");
     R9Counters("world quit");
     StripBgQuit();
+    VsQuit();
     R9DbDrop("world quit");
     TtReset("world quit");
     UhFrameClear("world quit"); UhCounters("world quit");
@@ -3104,6 +3106,7 @@ static Cost g_cost;
 static int Session(int dx, int dz, int oneWay) {
   if (AtlasRebaseStripWait("next slide") < 0) { Log("RESULT REFUSED strip-pending: the last run's background strip did not finish in %.0f ms (main thread not running frames)", kCeilingMs); return -6; }
   if (SplitWaitIdle() < 0) { Log("RESULT REFUSED split-r-pending: the last run's R-set did not finish in %.0f ms (main thread not running frames)", kCeilingMs); return -6; }
+  if (VsDrain() < 0) { Log("RESULT REFUSED vacated-scan-pending: the last slide's vacated-range scan slice did not end in %.0f ms (main thread stopped in it)", kCeilingMs); return -6; }
   GkFree();   // §8.8.32: erase records live for one run
   RunState& r = g_r; memset(&r, 0, sizeof r); r.lastAtomic = -1; g_mis = 0; g_nSnap = 0; r.oneWay = oneWay;
   memset(&g_sc, 0, sizeof g_sc); g_holdMs = 0;
@@ -3381,6 +3384,7 @@ static int Session(int dx, int dz, int oneWay) {
       RouteMarkChanged(rw);   // R is rotated: EA's next save must carry it
       Log("window: shift (%d, %d), epoch %ld, seam stash %d records (taken %ld, restored %ld, dropped %ld)", g_shift[0], g_shift[1], g_epoch, g_nSeam, g_seamTaken, g_seamRestored, g_seamDropped);
       if (armBg) StripBgArm(dx, dz);
+      if (g_vsOn) VsArm(dx, dz, cellOwner, wm, rn, win);   // G-691: after the strip and the R-set, on the frame-begin hook
     }
     {   // G-688: EA's teleport notice per steering agent whose object moved (one-way only: a round trip puts every position
         // back bit-exact, so the history is still valid and stays). Sim thread, at the gate, before the next field update.
@@ -3792,6 +3796,7 @@ static DWORD WINAPI Boot(LPVOID) {
   g_stripBuild = (int)GetPrivateProfileIntW(L"Rebase", L"StripBuild", 0, ini) == 1;
   g_stripBg = (int)GetPrivateProfileIntW(L"Rebase", L"StripBackground", 0, ini) == 1;
   g_stripPre = (int)GetPrivateProfileIntW(L"Rebase", L"StripPrebuild", 0, ini) == 1;
+  g_vsOn = (int)GetPrivateProfileIntW(L"Rebase", L"VacatedScan", 0, ini) == 1;
   g_spMax = (int)GetPrivateProfileIntW(L"Rebase", L"StripPrebuildMax", 2, ini); if (g_spMax < 1 || g_spMax > kSpCap) g_spMax = 2;
   g_spFrameMs = (int)GetPrivateProfileIntW(L"Rebase", L"StripFrameMs", 2, ini); if (g_spFrameMs < 1 || g_spFrameMs > 50) g_spFrameMs = 2;
   g_lotCells = (int)GetPrivateProfileIntW(L"Rebase", L"LotCells", 0, ini) == 1;
@@ -3897,7 +3902,9 @@ static DWORD WINAPI Boot(LPVOID) {
   // split: the frame-begin hook; without it the S-set alone would leave the render copy behind, so SplitRender stays off
   // (a safety net for an unknown build: the exact bytes are checked)
   // StripBackground uses the same hook (its slices); without it the strip is built in the gate as before
-  const int frameHook = g_split || g_stripBg ? SplitHookInstall() : 0;
+  const int frameHook = g_split || g_stripBg || g_vsOn ? SplitHookInstall() : 0;
+  if (g_vsOn && !frameHook) { g_vsOn = 0; Log("ERROR VacatedScan: frame-begin site 0x%08lX not as expected: VacatedScan off", kFrameSite); }
+  Log("VacatedScan=%d (G-691, docs/022 §8.3: the vacated-range scan after each one-way slide, SliceMs=%d slices on the frame-begin hook, at most %d)", g_vsOn, g_sliceMs, g_vsMaxSlices);
   if (g_stripBg && !frameHook) { g_stripBg = 0; Log("ERROR StripBackground: frame-begin site 0x%08lX not as expected: StripBackground off (strip built in the gate)", kFrameSite); }
   // §8.8.38: EA height queries at pending strip cells answer from scratch records (call-site hooks; one compare when idle)
   if (g_stripBg && !ShInstall()) { g_stripBg = 0; Log("ERROR StripBackground: height-query call sites not hooked: StripBackground off (strip built in the gate)"); }
@@ -4001,6 +4008,8 @@ static void RbScopeKeep(SelfCheckScope& sc) {
   SC_DRIVEN(sc, g_uhRoutePts); SC_DRIVEN(sc, g_uhRoutes); SC_DRIVEN(sc, g_uhRuns); SC_DRIVEN(sc, g_uhTrees); SC_DRIVEN(sc, g_uhWhy);
   SC_DRIVEN(sc, g_walks); SC_DRIVEN(sc, g_wrIdPlace); SC_DRIVEN(sc, g_wrIdTicks); SC_DRIVEN(sc, g_wrIdWitness); SC_DRIVEN(sc, g_wrRePonds);
   SC_DRIVEN(sc, g_wrReRoads); SC_DRIVEN(sc, g_wrReUndone);
+  SC_KEEP(sc, g_vsOn); SC_KEEP(sc, g_vsMaxSlices); SC_KEEP(sc, g_vsPending);
+  SC_DRIVEN(sc, g_vs); SC_DRIVEN(sc, g_vsD); SC_DRIVEN(sc, g_vsMs); SC_DRIVEN(sc, g_vsWorst); SC_DRIVEN(sc, g_vsRuns); SC_DRIVEN(sc, g_vsBad); SC_DRIVEN(sc, g_vsDropped);
   SC_DRIVEN(sc, g_pSt); SC_DRIVEN(sc, g_pCalls); SC_DRIVEN(sc, g_pInline); SC_DRIVEN(sc, g_dLastF); SC_DRIVEN(sc, g_dLastK); SC_DRIVEN(sc, g_dArm); SC_DRIVEN(sc, g_dBusy); SC_DRIVEN(sc, g_dFault);
   SC_DRIVEN(sc, g_slowT); SC_DRIVEN(sc, g_shCols); SC_DRIVEN(sc, g_shDesc); SC_DRIVEN(sc, g_shPend); SC_DRIVEN(sc, g_shTab); SC_DRIVEN(sc, g_sbPrepped); SC_DRIVEN(sc, g_det); SC_DRIVEN(sc, g_detN); SC_DRIVEN(sc, g_detCap);
   SC_DRIVEN(sc, g_detOut); SC_DRIVEN(sc, g_detBack); SC_DRIVEN(sc, g_detOom); SC_DRIVEN(sc, g_finishOnSim); SC_DRIVEN(sc, g_uhRtIn); SC_DRIVEN(sc, g_uhRtOut); SC_DRIVEN(sc, g_r9d10); SC_DRIVEN(sc, g_r9d14);

@@ -572,6 +572,12 @@ shift in place, one write pass; **R** = rebuild from source; **I** = intercept a
   floats in that range: each hit is a missed holder or a look-alike (pointers in `0x45C00000-0x45FFFFFF` are
   the main look-alike). The hit list is triaged until every entry is explained. This replaces the list that
   docs/019 said does not exist. Second proof: slide east then west must leave memory bit-identical.
+- **Built (G-691, 2026-12-04, offline):** the typed half of this scan runs in window restore H2 and, with `[Rebase]
+  VacatedScan=1` (default 0), after each committed one-way slide: cell slots on the 256 m grid with R-7 source = place -
+  shift (a cell left in the vacated column fails), ponds and roads in the window box, held roads not listed. Sliced on
+  the frame-begin hook (`SliceMs`, at most 32 slices, alone in its frame, after the background strip and the R-set); a
+  hit marks the session damaged; one line per scan, `vacated-range scan after one-way slide (dx, dz): ok|FAIL ...`. The
+  raw memory scan for floats in the vacated half is not built.
 
 ### 8.4 Stall and threads
 

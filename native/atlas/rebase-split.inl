@@ -15,6 +15,7 @@
 
 static int g_splitBudgetMs = 2;          // [Rebase] SplitBudgetMs: R-set work per frame after the first (camera + nearest)
 static volatile LONG g_rq;               // 0 idle, 1 handed to the main thread, 2 R-set running on the main thread
+static volatile LONG g_vsPending;        // G-691 vacated-range scan (rebase-wr.inl): 0 idle, 1 armed or between slices, 2 a slice running
 static LONG g_rFromSim;                  // R-set code entered on a thread other than the main thread (must stay 0)
 static LONG g_rDone, g_rRetried, g_rDamaged;
 static bool RealIsMain() { return GetCurrentThreadId() == RD(kMainIdP); }
@@ -500,8 +501,10 @@ static void SplitStep() {
 static void StripTick();   // rebase-strip-bg.inl: [Rebase] StripBackground slices on the same hook
 static void (*g_stripTick)() = StripTick;   // the self-check's fake strip slice (it makes a model before the R-set start)
 static void StripPreTick();   // rebase-strip-pre.inl: [Rebase] StripPrebuild, the strip of the next likely slide built ahead
+static int VsTick();   // rebase-wr.inl: [Rebase] VacatedScan, one scan slice alone in its frame (G-691)
 static void SplitTick() {
-  if (g_sbPending == 1) g_stripTick();
+  if (g_vsPending == 1 && VsTick()) {}
+  else if (g_sbPending == 1) g_stripTick();
   else if (g_stripPre) StripPreTick();
   if (g_dArm && g_isMain()) SplitViewFlush();   // the frame the pre-draw hook armed is drawn
   if (!g_rq) {

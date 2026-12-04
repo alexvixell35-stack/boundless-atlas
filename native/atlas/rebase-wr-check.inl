@@ -146,6 +146,36 @@ static void SelfCheckWr() {
     g_wr.heldSig = WrHeldSig("r:100:40 p:7:7:1", 16, &g_wr.heldCnt);
     Chk(WrScan(why, sizeof why) == 1 && !strncmp(why, "held list", 9), "wr H2: a held list that differs from the map's fails the scan (damaged, F15)");
     g_wr.heldSet = 0; }
+  // G-691: the same scan after a live one-way slide, sliced on the frame-begin hook (this restore is the slide (-256, 0)
+  // of the fake world: content at x 256.. moved to 0.., column 3 [768, 1024) vacated until the strip fills it)
+  { static double s_t; const int sMax = g_vsMaxSlices, sSm = g_sliceMs; double (*sNow)() = g_now; bool (*sMain)() = g_isMain; const LONG sd = g_damaged, runs0 = g_vsRuns, bad0 = g_vsBad;
+    g_now = []() { return s_t += 1.0; }; g_isMain = []() { return true; }; g_damaged = 0;   // fake clock: 1 ms per read
+    VsScan ref; VsInit(ref, A32(a.owner), A32(wm), A32(rn), g_shift, in.box, 0); VsStep(ref, -1.0);
+    auto drive = [&]() { int t = 0; while (g_vsPending == 1 && t < 200) { VsTick(); t++; } return t; };
+    g_sliceMs = 3; VsArm(-256, 0, A32(a.owner), A32(wm), A32(rn), in.box);
+    Chk(g_vsPending == 1 && g_vs.S[0] == -256 && g_vs.cols == kFc && g_vs.rows == kFr, "vacated scan: armed with the committed shift and the cell grid");
+    InterlockedExchange(&g_sbPending, 1); VsTick(); Chk(g_vsPending == 1 && g_vs.slices == 0, "vacated scan: waits while the background strip is pending"); InterlockedExchange(&g_sbPending, 0);
+    InterlockedExchange(&g_rq, 1); VsTick(); Chk(g_vsPending == 1 && g_vs.slices == 0, "vacated scan: waits while the R-set is pending"); InterlockedExchange(&g_rq, 0);
+    drive();
+    Chk(!g_vsPending && g_vs.fam == VS_DONE && !g_vs.bad && g_vsRuns == runs0 + 1 && !g_damaged && ref.bad == 0, "vacated scan: a clean slide passes");
+    Chk(g_vs.holders == ref.holders && g_vs.holders >= kFc * kFr + 1, "vacated scan: the sliced scan checks the same holders as the unsliced one (cells + road)");
+    Chk(g_vs.slices > 1 && g_vs.maxDid >= 1 && g_vs.maxDid <= 3, "vacated scan: slicing finishes, each slice within the SliceMs budget (3 units at 1 ms each)");
+    g_sliceMs = 0; g_vsMaxSlices = 2; VsArm(-256, 0, A32(a.owner), A32(wm), A32(rn), in.box);
+    Chk(drive() == 2 && !g_vsPending && g_vs.slices == 2 && !g_vs.bad, "vacated scan: ends in a bounded number of frames (the last slice runs the rest)");
+    g_vsMaxSlices = sMax;
+    { const DWORD c = RD(A32(a.vec) + 4 * 2); RD(c + 4) = 768;   // slot 2's cell left at its old place, inside the vacated column
+      g_sliceMs = 1; VsArm(-256, 0, A32(a.owner), A32(wm), A32(rn), in.box); drive();
+      Chk(g_vs.bad == 1 && !strcmp(g_vs.why, "cell slot 2") && g_damaged && g_vsBad == bad0 + 1, "vacated scan: a cell left in the vacated range fails with first cell slot 2 (damaged)");
+      RD(c + 4) = 512; g_damaged = 0; }
+    { Win small = in.box; small.x1 = 300.0f;   // e2 sits at x 344: outside this box
+      VsArm(-256, 0, 0, A32(wm), A32(rn), small); drive();
+      char first[32]; _snprintf(first, sizeof first, "road 0x%08lX", A32(e2)); first[31] = 0;
+      Chk(g_vs.bad == 1 && !strcmp(g_vs.why, first) && g_damaged, "vacated scan: a road outside the window box fails with its element as first"); g_damaged = 0; }
+    VsArm(-256, 0, A32(a.owner), A32(wm), A32(rn), in.box); VsDrain();
+    Chk(!g_vsPending && g_vs.fam == VS_DONE && !g_vs.bad, "vacated scan: the next gate finishes a pending scan inline");
+    VsArm(-256, 0, A32(a.owner), A32(wm), A32(rn), in.box); const LONG dr0 = g_vsDropped; VsQuit();
+    Chk(!g_vsPending && g_vsDropped == dr0 + 1, "vacated scan: world quit drops a pending scan");
+    g_now = sNow; g_isMain = sMain; g_sliceMs = sSm; g_damaged = sd; }
   // F1: the map must name the loaded save (place key, clock, witness); a plant is written once
   { const LONG sd = g_damaged; strcpy(g_wr.key, "0123456789abcdef"); strcpy(g_wr.place, "0123456789abcdef-01234567"); strcpy(g_wr.witness, "1f:120,-64"); g_wr.ticks = 77;
     strcpy(g_wrIdPlace, g_wr.place); strcpy(g_wrIdWitness, g_wr.witness); g_wrIdTicks = 77; g_wrIdSet = 1; g_damaged = 0;

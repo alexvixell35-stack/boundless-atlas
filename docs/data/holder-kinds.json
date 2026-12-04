@@ -495,10 +495,13 @@
       "onlyIfSave": true
     },
     { "id": "vacated-scan",
-      "kind": "Unknown holders: vacated-range scan after a one-way slide (completeness proof)",
+      "kind": "Unknown holders: vacated-range scan after a one-way slide (completeness proof; [Rebase] VacatedScan=1)",
       "half": "native",
-      "selfCheck": null,
-      "status": "gap",
+      "literal": "vacated-range scan after one-way slide (%d, %d): %s (%d bad%s%s), %d holders in %d slices",
+      "sample": "atlas:rebase vacated-range scan after one-way slide (-256, 0): ok (0 bad), 1297 holders in 3 slices, 0.41 ms (worst slice 0.18 ms, SliceMs 8)",
+      "regex": "^atlas:rebase vacated-range scan after one-way slide \\(-?\\d+, -?\\d+\\): ok \\(0 bad\\), [1-9]\\d* holders in \\d+ slices",
+      "selfCheck": "wr (AtlasRebaseSelfCheck, rebase-wr-check.inl): vacated scan",
+      "status": "covered",
       "gap": "G-691",
       "runs": [
         "slide"

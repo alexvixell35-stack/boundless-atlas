@@ -623,39 +623,126 @@ static __declspec(naked) void WrPondThunk() {
   }
 }
 
+// The vacated-range scan (docs/022 §8.3), one stepper for two callers: window restore H2 (WrScan, one call, no budget)
+// and the scan after each live one-way slide (G-691, [Rebase] VacatedScan, slices on the frame-begin hook below).
+// Families in order: cell slots (the 256 m grid, R-7 source = place - shift: a cell left in the vacated range fails
+// here), ponds in the box, roads in the box and not held, the held list against the map (H2 only, F15).
+enum { VS_CELLS, VS_PONDS, VS_ROADS, VS_HELD, VS_DONE };
+struct VsScan {
+  DWORD owner, wm, rn; int cols, rows, S[2], heldList; Win box;   // what the scan checks against (owner 0: no cells)
+  int fam, k, bad, holders, slices, did, maxDid; char why[96];
+};
+static void VsInit(VsScan& s, DWORD owner, DWORD wm, DWORD rn, const int S[2], const Win& box, int heldList) {
+  memset(&s, 0, sizeof s); s.owner = owner; s.wm = wm; s.rn = rn; s.S[0] = S[0]; s.S[1] = S[1]; s.box = box; s.heldList = heldList;
+  if (owner) { s.cols = (int)RD(owner + 0xC0); s.rows = (int)RD(owner + 0xC4); }
+}
+// one slice: 1 done, 0 more to do. budgetMs < 0: to the end. At least one unit (a holder, a list walk) per slice.
+// shortcut: a family's list is walked again in each slice it spans (no item pointer kept across frames); an item added
+// or removed between two slices can shift the cursor by one. Upgrade if a scan ever spans many slices in one family.
+static int VsStep(VsScan& s, double budgetMs) {
+  const double t0 = g_now(); s.slices++; s.did = 0;
+  auto yield = [&]() { if (s.did++ && budgetMs >= 0 && g_now() - t0 >= budgetMs) { s.did--; return true; } return false; };
+  auto out = [&]() { if (s.did > s.maxDid) s.maxDid = s.did; return 0; };
+  while (s.fam != VS_DONE) {
+    if (s.fam == VS_CELLS) {
+      const int nc = s.owner ? s.cols * s.rows : 0;
+      for (; s.k < nc; s.k++) {
+        if (yield()) return out();
+        const DWORD c = RD(RD(s.owner + 0xB0) + 4 * s.k);
+        int sx = 0, sz = 0; if (c) R7Src(c, &sx, &sz);
+        const int x = 256 * (s.k % s.cols), z = 256 * (s.k / s.cols);
+        s.holders++;
+        if (!c || (int)RD(c + 4) != x || (int)RD(c + 8) != z || sx != x - s.S[0] || sz != z - s.S[1]) { if (!s.bad++) _snprintf(s.why, sizeof s.why, "cell slot %d", s.k); }
+      }
+    } else if (s.fam == VS_PONDS || s.fam == VS_ROADS) {
+      if (yield()) return out();   // the walk is one unit
+      const bool pd = s.fam == VS_PONDS; const DWORD root = pd ? s.wm : s.rn;
+      const int np = !root ? 0 : pd ? EnumPonds(root, NULL, 0) : EnumRoads(root, NULL, 0);
+      Item* it = np > 0 ? (Item*)calloc(np, sizeof(Item)) : NULL;
+      const int n0 = !it ? np : pd ? EnumPonds(root, it, np) : EnumRoads(root, it, np);
+      if (pd && s.k == 0 && (n0 < 0 || (np > 0 && !it)) && !s.bad++) _snprintf(s.why, sizeof s.why, "pond list");
+      const int n = !it ? 0 : pd ? (n0 > 0 ? n0 : 0) : (n0 == np ? np : 0), k0 = s.k;
+      for (; s.k < n; s.k++) {
+        if (s.k > k0 && yield()) { free(it); return out(); }   // the first item rides with the walk (progress at budget 0)
+        const Item& e = it[s.k];
+        if (e.holder != (pd ? H_POND : H_ROAD)) continue;
+        s.holders++;
+        SlotRef sl[kMaxSlots]; Slots(e, sl);
+        if (!In(s.box, KeyF(sl[0]), KeyF(sl[1])) && !s.bad++) { if (pd) _snprintf(s.why, sizeof s.why, "pond %d", s.k); else _snprintf(s.why, sizeof s.why, "road 0x%08lX", e.p); }
+        if (!pd) for (int h = 0; h < g_wr.nHeld; h++) if (g_wr.held[h].p && g_wr.held[h].p == e.p && !s.bad++) _snprintf(s.why, sizeof s.why, "held road listed");
+      }
+      free(it);
+    } else if (s.heldList && g_wr.heldSet) {   // F15: the held list the restore and H1b built equals the one the map was saved with
+      if (yield()) return out();
+      char* t = (char*)malloc((size_t)kWrHeldCap * 32 + 16); int c = 0;
+      const int tn = t ? WrHeldText(t, (size_t)kWrHeldCap * 32 + 16) : -1;
+      if ((tn < 0 || WrHeldSig(t, tn, &c) != g_wr.heldSig || c != g_wr.heldCnt) && !s.bad++) _snprintf(s.why, sizeof s.why, "held list (%d now, %d in the map)", c, g_wr.heldCnt);
+      free(t);
+    }
+    s.fam++; s.k = 0;
+  }
+  s.why[sizeof s.why - 1] = 0;
+  out(); return 1;
+}
 // H2: before world event 0x0A (the load thread): every world-file holder where the restore put it. bad count
 static int WrScan(char* why, size_t cap) {
-  int bad = 0; why[0] = 0;
-  const int cols = g_wr.cols, rows = g_wr.rows;
-  for (int k = 0; k < cols * rows; k++) {
-    const DWORD c = RD(RD(g_wr.owner + 0xB0) + 4 * k);
-    int sx = 0, sz = 0; if (c) R7Src(c, &sx, &sz);
-    const int x = 256 * (k % cols), z = 256 * (k / cols);
-    if (!c || (int)RD(c + 4) != x || (int)RD(c + 8) != z || sx != x - g_wr.S[0] || sz != z - g_wr.S[1]) { if (!bad++) _snprintf(why, cap, "cell slot %d", k); }
+  VsScan s; VsInit(s, g_wr.owner, g_wr.wm, g_wr.rn, g_wr.S, g_wr.box, 1);
+  VsStep(s, -1.0);
+  strncpy(why, s.why, cap - 1); why[cap - 1] = 0;
+  return s.bad;
+}
+
+// ---- G-691: the vacated-range scan after each live one-way slide ([Rebase] VacatedScan, default 0) ----
+// Armed by the gate at the commit (sim thread) with the shift the slide committed; run by the frame-begin hook (main
+// thread) in SliceMs slices, alone in its frame (no strip slice, no R-set chunk), once the background strip and the
+// R-set are done. Slice g_vsMaxSlices runs the rest unsliced, so a scan ends in a bounded number of frames. The next
+// gate and world quit finish or drop a pending scan first. A hit is a mismatch: SetDamaged, as H2 does.
+static int g_vsOn;                       // [Rebase] VacatedScan
+static int g_vsMaxSlices = 32;           // the bound (a constant; the self-check lowers it)
+// g_vsPending (0 idle, 1 armed or between slices, 2 a slice running) is defined in rebase-split.inl beside g_rq
+static VsScan g_vs; static int g_vsD[2]; static double g_vsMs, g_vsWorst;
+static LONG g_vsRuns, g_vsBad, g_vsDropped;
+static void VsArm(int dx, int dz, DWORD owner, DWORD wm, DWORD rn, const Win& box) {
+  VsInit(g_vs, owner, wm, rn, g_shift, box, 0);
+  g_vsD[0] = dx; g_vsD[1] = dz; g_vsMs = g_vsWorst = 0;
+  InterlockedExchange(&g_vsPending, 1);
+}
+// one slice; 1 = the scan ended (its line logged)
+static int VsSlice(double budgetMs) {
+  if (g_vs.slices + 1 >= g_vsMaxSlices) budgetMs = -1.0;
+  const double t0 = g_now(); int done = 0;
+  __try { done = VsStep(g_vs, budgetMs); }
+  __except (EXCEPTION_EXECUTE_HANDLER) { done = 1; g_vs.bad++; strcpy(g_vs.why, "fault"); }
+  const double ms = g_now() - t0; g_vsMs += ms; if (ms > g_vsWorst) g_vsWorst = ms;
+  if (!done) return 0;
+  g_vsRuns++;
+  if (g_vs.bad) { g_vsBad++; SetDamaged("vacated-scan: a holder is not where the one-way slide put it (G-691)"); }
+  Log("vacated-range scan after one-way slide (%d, %d): %s (%d bad%s%s), %d holders in %d slices, %.2f ms (worst slice %.2f ms, SliceMs %d)",
+      g_vsD[0], g_vsD[1], g_vs.bad ? "FAIL" : "ok", g_vs.bad, g_vs.bad ? ", first " : "", g_vs.bad ? g_vs.why : "", g_vs.holders, g_vs.slices, g_vsMs, g_vsWorst, g_sliceMs);
+  return 1;
+}
+// the frame-begin hook (main thread, from SplitTick): 1 = a slice ran in this frame
+static int VsTick() {
+  if (g_sbPending || g_rq || !g_isMain()) return 0;
+  if (InterlockedCompareExchange(&g_vsPending, 2, 1) != 1) return 0;
+  const int done = VsSlice((double)g_sliceMs);
+  InterlockedExchange(&g_vsPending, done ? 0 : 1);
+  return 1;
+}
+// the next gate (sim thread, after the strip and R-set waits): the rest of a pending scan inline, before anything moves
+static int VsDrain() {
+  const double t0 = g_now();
+  while (g_vsPending) {
+    if (InterlockedCompareExchange(&g_vsPending, 2, 1) == 1) { VsSlice(-1.0); InterlockedExchange(&g_vsPending, 0); Log("vacated-range scan: finished inline by the next gate"); break; }
+    if (g_now() - t0 >= kCeilingMs) return -1;
+    Sleep(1);
   }
-  const int np = g_wr.wm ? EnumPonds(g_wr.wm, NULL, 0) : 0;
-  Item* it = np > 0 ? (Item*)calloc(np, sizeof(Item)) : NULL;
-  const int n = it ? EnumPonds(g_wr.wm, it, np) : np;
-  for (int i = 0; it && i < n; i++) if (it[i].holder == H_POND) { SlotRef s[kMaxSlots]; Slots(it[i], s); if (!In(g_wr.box, KeyF(s[0]), KeyF(s[1])) && !bad++) _snprintf(why, cap, "pond %d", i); }
-  if ((n < 0 || (np > 0 && !it)) && !bad++) _snprintf(why, cap, "pond list");
-  free(it);
-  const int nr = g_wr.rn ? EnumRoads(g_wr.rn, NULL, 0) : 0;
-  Item* rd = nr > 0 ? (Item*)calloc(nr, sizeof(Item)) : NULL;
-  if (rd && EnumRoads(g_wr.rn, rd, nr) == nr) for (int i = 0; i < nr; i++) {
-    if (rd[i].holder != H_ROAD) continue;
-    SlotRef s[kMaxSlots]; Slots(rd[i], s);
-    if (!In(g_wr.box, KeyF(s[0]), KeyF(s[1])) && !bad++) _snprintf(why, cap, "road 0x%08lX", rd[i].p);
-    for (int h = 0; h < g_wr.nHeld; h++) if (g_wr.held[h].p && g_wr.held[h].p == rd[i].p && !bad++) _snprintf(why, cap, "held road listed");
-  }
-  free(rd);
-  if (g_wr.heldSet) {   // F15: the held list the restore and H1b built equals the one the map was saved with
-    char* t = (char*)malloc((size_t)kWrHeldCap * 32 + 16); int c = 0;
-    const int tn = t ? WrHeldText(t, (size_t)kWrHeldCap * 32 + 16) : -1;
-    if ((tn < 0 || WrHeldSig(t, tn, &c) != g_wr.heldSig || c != g_wr.heldCnt) && !bad++) _snprintf(why, cap, "held list (%d now, %d in the map)", c, g_wr.heldCnt);
-    free(t);
-  }
-  why[cap - 1] = 0;
-  return bad;
+  return 0;
+}
+static void VsQuit() {   // world quit: EA unloads every holder; a pending scan is dropped
+  while (g_vsPending == 2) Sleep(1);
+  if (InterlockedCompareExchange(&g_vsPending, 0, 1) == 1) { g_vsDropped++; Log("vacated-range scan: world quit before the scan ended (dropped with the world)"); }
+  if (g_vsOn) Log("vacated-range scan counters at world quit: runs %ld, failed %ld, dropped %ld", g_vsRuns, g_vsBad, g_vsDropped);
 }
 static void WrH2() {
   if (!g_wr.done) return;
