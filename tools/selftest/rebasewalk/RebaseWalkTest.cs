@@ -53,6 +53,47 @@ static class RebaseWalkTest
         return 0;
     }
 
+    // §8.8.29 RdRegistry: a census of a heap with many position-free roots; the registry walk (hit root types plus unseen
+    // types, census depth) sees the same rows, counts and records as the full walk, on far fewer objects
+    static Atlas.RebaseWalk Reg(int mode, Atlas.RebaseWalk census, List<object> roots, List<Type> statics, bool record)
+    {
+        Atlas.RebaseWalk w = New(mode, 32); w.Record = record; w.AddRow("shift Fake.Holder.mPos"); w.AddRow("shift Fake.Effect.mPos unless mParentId");
+        if (census != null) { w.MaxDepth = census.HitDepth; w.Run(Atlas.RebaseWalk.RegistryRoots(roots, census), null, Atlas.RebaseWalk.RegistryStatics(statics, census)); }
+        else w.Run(roots, null, statics);
+        return w;
+    }
+    static void Registry()
+    {
+        List<object> roots = new List<object>();
+        for (int i = 0; i < 2000; i++) { Fake.Closure c = new Fake.Closure(); roots.Add(c); }   // roots with nothing in them
+        Fake.Holder deep = new Fake.Holder(); deep.mNext = new Fake.Holder(); deep.mNext.mNext = new Fake.Holder(); deep.mNext.mNext.mPos = new Sims3.SimIFace.Vector3(300, 0, 300);
+        roots.Add(deep);
+        Fake.Effect fx = new Fake.Effect(); fx.mPos = new Sims3.SimIFace.Vector3(400, 0, 400); roots.Add(fx);
+        Fake.NoInit.sHolder = new Fake.Holder(); Fake.NoInit.sHolder.mPos = new Sims3.SimIFace.Vector3(500, 0, 500);
+        List<Type> statics = new List<Type>(); statics.Add(typeof(Fake.NoInit)); statics.Add(typeof(Fake.Closure));
+        Atlas.RebaseWalk census = Reg(0, null, roots, statics, false);
+        Chk(census.HitRoots.Count == 3 && census.HitDepth == 2 && census.RootTypes.Count == 3, "registry: census finds 3 hit root types at depth 2 (" + census.HitRoots.Count + ", " + census.HitDepth + ")");
+        Atlas.RebaseWalk full = Reg(0, null, roots, statics, true), reg = Reg(0, census, roots, statics, true);
+        Chk(Atlas.RebaseWalk.Diff(full, reg) == null, "registry: equals the full walk (" + Atlas.RebaseWalk.Diff(full, reg) + ")");
+        Chk(reg.Objects * 10 < full.Objects && reg.Recorded == 3, "registry: " + reg.Objects + " objects against " + full.Objects + ", 3 recorded");
+        // a root of a type the census never saw is walked
+        Fake.Keyed nk = new Fake.Keyed(); roots.Add(nk);
+        Fake.LotLike nl = new Fake.LotLike(); nl.mInv.pos.x = 600; nl.mInv.pos.z = 600; roots.Add(nl);
+        full = Reg(0, null, roots, statics, true); reg = Reg(0, census, roots, statics, true);
+        Chk(Atlas.RebaseWalk.Diff(full, reg) == null && reg.Rows.ContainsKey("Fake.LotLike.mInv"), "registry: a new root type is walked, still equal");
+        // a holder created later under a root type with no hits is a known gap: Diff names it (RdRegistry=2 falls back)
+        Fake.Closure late = (Fake.Closure)roots[0]; Fake.Holder hid = new Fake.Holder(); hid.mPos = new Sims3.SimIFace.Vector3(700, 0, 700);
+        Fake.Holder carrier = new Fake.Holder(); carrier.mNext = hid; roots.Add(carrier);   // Holder type has hits: found
+        full = Reg(0, null, roots, statics, true); reg = Reg(0, census, roots, statics, true);
+        Chk(Atlas.RebaseWalk.Diff(full, reg) == null && reg.Recorded == 4, "registry: a new holder under a hit root type is found");
+        // one-way on the registry record: +d moves every recorded holder, -d brings each back bit for bit
+        Chk(reg.Validate() && reg.Apply() == 4 && deep.mNext.mNext.mPos.x == 332 && fx.mPos.x == 432 && Fake.NoInit.sHolder.mPos.x == 532, "registry: one-way +d moves every holder");
+        Atlas.RebaseWalk back = New(0, -32); back.Record = true; back.AddRow("shift Fake.Holder.mPos"); back.AddRow("shift Fake.Effect.mPos unless mParentId");
+        back.MaxDepth = census.HitDepth; back.Run(Atlas.RebaseWalk.RegistryRoots(roots, census), null, Atlas.RebaseWalk.RegistryStatics(statics, census));
+        Chk(back.Apply() == 4 && deep.mNext.mNext.mPos.x == 300 && fx.mPos.x == 400 && Fake.NoInit.sHolder.mPos.x == 500 && hid.mPos.x == 700, "registry: -d brings every holder back bit for bit");
+        Fake.NoInit.sHolder = null;
+    }
+
     static int Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "bench") return Bench();
@@ -198,6 +239,7 @@ static class RebaseWalkTest
         u1.Run(new object[] { e1, e2, lot }, null, null);
         Chk(u1.Block() == null && u1.Validate() && u1.Apply() == 1 && e1.mPos.x == 132 && e2.mPos.x == 110 && lot.mInv.pos.x == 120, "one-way: only the unparented effect moves; derived and parented do not block");
 
+        Registry();
         Console.WriteLine("rebasewalk selftest: " + (sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)");
         return sFails == 0 ? 0 : 1;
     }
