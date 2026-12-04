@@ -65,6 +65,19 @@ static class LotSeamTest
         { List<int> c = LotFootprint.Cells(new int[] { -10, 0, 10, 10 }, 256);
           Check(c.Count == 2 && c.Contains(-1) && c.Contains(0), "cells: negative coordinates floor (cell -1)"); }
 
+        { // §8.8.44 a household lot over the dropped column's line stays whole: the hub's step keeps all of it
+          float[] ww = { 0, 2048, 0, 2048 }; int[] b = { 200, 100, 300, 160 };   // x 200..299: over x 256 (-256 step drops x < 256)
+          List<float[]> h = LotFootprint.HeldPoints(ww, b);
+          int[] t = SlideParkCore.Choose(ww, h, -256, 0);
+          Check(h.Count == 4 && t != null && t[0] == -192 && t[1] == 0, "lot whole: a household lot over x 256 gives the largest step that keeps it (-192)");
+          Check(t != null && !LotFootprint.Leaving(ww, b, t[0], t[1]) && LotFootprint.Leaving(ww, b, -256, 0), "lot whole: the chosen step leaves no corner of it in the column, the full step would");
+          int[] b2 = { 10, 100, 60, 160 };   // wholly in the first chunk: no step keeps it, the hub waits
+          Check(SlideParkCore.Choose(ww, LotFootprint.HeldPoints(ww, b2), -256, 0) == null, "lot whole: a household lot in the first chunk makes the hub wait");
+          int[] b3 = { 2000, 100, 2100, 160 };   // over the window's far edge: clipped to the window, held part kept
+          List<float[]> h3 = LotFootprint.HeldPoints(ww, b3);
+          Check(h3.Count == 4 && h3[1][0] == 2047 && SlideParkCore.Choose(ww, h3, -256, 0)[0] == -256, "lot whole: a lot over the window's far edge is clipped and does not hold the step");
+          Check(LotFootprint.HeldPoints(ww, new int[] { 2100, 0, 2200, 50 }).Count == 0, "lot whole: a lot outside the window holds nothing");
+        }
         // G-666: distance to the lot rectangle (PagedLots.Dist with [PagedLots] LotRect=1)
         { float[] xs = { 0, 64, 64, 0 }, zs = { 0, 0, 64, 64 };
           Check(LotFootprint.RectDist(xs, zs, 10, 10) == 0f, "rect: a point inside is at 0");

@@ -141,6 +141,12 @@ needs the Rd walk time in its `cost:` line. Switches:
 
 ## Next tasks
 
+0u. Straddling objects and lots built 2026-12-04 (docs/022 §8.8.44, branch `bugfix/straddle-objects-1204`, `RB_VERSION` 18, no
+switch: inside `rebase slide` only; closes I-022-153): every holder (shapes, scene models, UH-7 route points, UH-8 footprint
+points) follows its object's anchor, counted on `precheck slide owners:`; household lots over the dropped column's line
+hold the hub's step (smaller step or wait), never cut. Offline only. Next: the owners line in s3 `atlas-oneway-binade-1204`
+(pond re-entry, Sunset Valley edge) and I-022-154 / I-022-155 there.
+
 0t. One-way binade built 2026-12-04 (docs/022 §8.8.43, branch `bugfix/oneway-binade-1204`, `RB_VERSION` 17, no switch:
 inside `rebase slide` only): one-way slides round instead of refusing (native, UH, page-in), parked shapes outside the
 physics root leave the tree by EA's remove and come back, items outside the window stay. Self-check 910/910, not run.

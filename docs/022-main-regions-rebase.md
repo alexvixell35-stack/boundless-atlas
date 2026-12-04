@@ -3990,6 +3990,51 @@ refuses `uh-binade` on a round trip. Rebase self-check 910/910; a mutation (shap
 off) fails 6. `tools/asi-selfcheck.ts` now fails a run whose rundll32 crashed (a crash left only the first log line and
 passed before).
 
+### 8.8.44 Objects and lots straddling the window edge: one decision per owner (2026-12-04, branch `bugfix/straddle-objects-1204`; built, self-checked offline, no game run)
+
+**Case (I-022-153).** §8.8.43 decided per holder: an object whose parts lie on both sides of the window edge or of the
+dropped column's line would split (object key kept, a shape or footprint point dropped or left, or the reverse). UH-7 and
+UH-8 refused such routes and footprints (`uh7-route-straddles`, `uh8-fp-straddles`).
+
+**Rule (one-way only).** Every holder of an object follows the object's anchor (object +0x20 / +0x28): KEEP (in the
+window, stays in it: every holder shifts, also parts outside the window or in the dropped column), DROP (in the dropped
+column: every holder is counted dropped, or leaves with the step when the object is parked, §8.8.37), OUT (outside the
+window: every holder stays, moves with the window). `OwnerMarks` marks the holders before the snapshot (`RT_OWN`,
+`RT_OWN_IN`, `RT_OWN_DROP` in `Item::rt`); `Precheck`, the snapshot's wanted value, `Apply`, `RootOut`, the model writer and
+the SplitRender model passes read the mark (`HeldIn`). Round trips clear the marks (every holder comes back to its gate bits).
+A holder whose owner is not in the object list keeps its own key.
+
+**Owner mapping.**
+- Physics shape: owner id +0x40 / +0x44 [verified, §8.8.37: hit record copy `0x6870FA`, compare `0xCCF4D2`].
+- Scene model: SOM key +0x10 / +0x14 [inferred I-022-127].
+- Routing footprint (UH-8): owner id fp +0x14 / +0x18 [verified, Steam 1.67: object footprint ctor `0x80C780` copies
+  object +8 / +0xC there at `0x80C7E2..0x80C7EF`, every footprint vtable's slot +0x7C `0x806FE0` returns it; base ctor
+  `0x807A20` zeroes it]. Lot footprints (vtable `0xFEBD10`) carry a made-up id and no object: no owner, own points.
+  That nothing clears the id after construction is [inferred I-022-154].
+- Route (UH-7): route +0x40 / +0x44 [verified: `Route_ctor 0x75D4B0` stores its id arguments at `0x75D530` / `0x75D533`,
+  passed by `0x75DA40`]; that it is the routing Sim's `ObjectGuid` is [inferred I-022-155]. Route +0x70 is the last route
+  event's position (only `0x7521B0` writes it), not a plan-time start [verified].
+- Terrain cells and their shapes stay with R-7 / R-9 (cell owner `[[0x11ECBC4]+0x58]`, §8.8.35): a cell is its own anchor.
+UH-7 / UH-8: a route or footprint whose owner is listed shifts all its points when the anchor is in the window and none
+when it is outside; the straddle refusal stays only for an owner not in the object list (safety net).
+
+**Lots.** A lot is one item (origin, corners, bounds, matrix move together) and G-661 drops it whole when any footprint
+corner leaves. A lot that must stay loaded (a household-scope Sim on it or living there; unknown scope counts as
+household) is never cut by the step: `LotFootprint.HeldPoints` (the four corners of its box clipped to the window) join
+the hub's household points, so the hub takes the largest whole-chunk step that keeps the lot whole, or waits (§8.8.31).
+Other lots page out whole (R-9 `LeavingLots`, P1) as before; a lot over the window's far edge is clipped and holds
+nothing beyond the window.
+
+**Log.** `precheck slide owners: straddling objects N (holders on the other side H): kept with the window K, dropped with
+the column D, outside the window O; routes and footprints over the window edge U; every holder follows its object's anchor`.
+Regex: `precheck slide owners: straddling objects (\d+) \(holders on the other side (\d+)\): kept with the window (\d+), dropped with the column (\d+), outside the window (\d+); routes and footprints over the window edge (\d+);`.
+
+**Checks.** `RB_VERSION` 18. Rebase self-check: keep (shape in the dropped column of a kept object not dropped, snapshot
+wants it shifted, both shift exactly), drop (kept-side shape dropped with its object), out (shape stays with an object
+outside), unknown owner (own key), round trip (no marks, +d / -d gives the gate bits); UH-7 route and UH-8 footprint follow
+their owner both ways, unlisted owner still refuses. lotseam: household lot over x 256 gets step -192, the first-chunk lot
+waits, a lot over the far edge is clipped, a lot outside holds nothing.
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,
@@ -4851,7 +4896,9 @@ Claims:
   while referenced); unproven live.
 - I-022-151 Main-thread `R9GridLoad` and `GetResource` between frames are EA's own context (the stream step loads
 - I-022-152 A one-way write that leaves a parked shape out of the physics tree (link 0, listed) is harmless until restore: no ray test or physics step needs a hidden object's shape (§8.8.43).
-- I-022-153 No owner has holders on both sides of the window edge at a one-way gate (§8.8.43 rule 3); not counted yet.
+- I-022-153 Closed by §8.8.44: holders follow their owner's anchor, straddling objects counted on the `precheck slide owners:` line.
+- I-022-154 An object footprint's owner id fp +0x14 / +0x18 is not cleared after its ctor (§8.8.44); live check: the owners line on a slide with a straddling world-lot object.
+- I-022-155 Route +0x40 / +0x44 is the routing Sim's ObjectGuid (§8.8.44); live check: a straddling route counted, no `uh7-route-straddles`.
   resources from the main thread every frame); unproven live. Unproven live overall: hit rate, the real unit costs
   against StripFrameMs=2 (a region load is one indivisible EA call and may exceed it), the file-cache gain of the worker,
   and the pick thresholds (512 m, 20 s are constants).

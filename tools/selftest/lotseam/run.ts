@@ -12,5 +12,5 @@ const out = join(ROOT, 'mods', 'atlas', 'out', 'selftest');
 mkdirSync(out, { recursive: true });
 const exe = join(out, 'lotseam-test.exe');
 execFileSync(CSC, ['/nologo', '/optimize+', '/platform:x86', '/langversion:5', '/warnaserror+', `/out:${exe}`,
-  join(import.meta.dirname, 'LotSeamTest.cs'), join(ROOT, 'mods', 'atlas', 'src', 'LotFootprint.cs')], { stdio: 'inherit' });
+  join(import.meta.dirname, 'LotSeamTest.cs'), join(ROOT, 'mods', 'atlas', 'src', 'LotFootprint.cs'), join(ROOT, 'mods', 'atlas', 'src', 'SlideParkCore.cs')], { stdio: 'inherit' });
 execFileSync(exe, [], { stdio: 'inherit' });
