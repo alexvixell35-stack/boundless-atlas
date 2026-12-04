@@ -2745,7 +2745,7 @@ older builds are in the world frame). At page-in, around EA's lot load (vtable +
 `rebase-pageshift.inl` lists the root transforms that exist before the load (object service, transform bit) and, after
 it, adds `now - recorded` to x / z (+0x20 / +0x28) of every root transform the load created, before EA's scene add
 (`0xAC1130`) and the names pass. Exact check per value (§8.1 `Exact`); a value the step cannot move exactly stays and is
-counted on the line `p1 in: shift: page frame (x, z), window (x, z): N objects moved, M inexact left in place` (safety net).
+counted on the line `p1 in: shift: page frame (x, z), window (x, z): N objects moved (M rounded to the nearest float)` (§8.8.43: rounded, not left in place).
 Not a new switch: the delta is non-zero only after a slide, which needs `[Rebase] Enable=1`. The script half
 (PagedLots) is unchanged. Self-check 6 checks (page out, slide, page in: new objects at the slid positions, live objects
 untouched, inexact left and counted, no slide = nothing, end frees, end without begin). Claim I-022-107: EA's scene add
@@ -3883,6 +3883,55 @@ the family rule).
 - I-022-149 A camera target saved by CameraController.GetTarget() is never exactly (0, 0, 0), so an all-zero
   mPrevPosition (CareerSelectionModel, MapTagPickerDialog, OpportunityDialog) is the never-written default.
 
+### 8.8.43 One-way slides at the world edge: written, not refused (2026-12-04, branch `bugfix/oneway-binade-1204`; built, self-checked offline, no game run)
+
+**Cases.** One-way slides kept the binade rule after §8.8.40. Live: pond re-entry (s3 `atlas-kc-pond-reentry`, AtlasPondSet,
+`rebase slide 0 -256`): `UH-7 gate: routes 1, points in the window 2, values 2 (refused)` then `RESULT REFUSED uh-binade`
+(two route points that do not shift exactly). The native precheck refuses the same way for any slot (`RESULT REFUSED
+binade`), the page-in shift left such objects in place, and UH-3 lot entries and UH-5 fog records refused too.
+
+**1. Rounding.** A one-way slide never comes back, so no bit-exact return is needed. The value written is the float nearest
+to v + d (IEEE add, round to nearest even: error <= 0.5 ulp of the result; 0.0054 + 256 lands about 1.5e-5 m off). Every
+holder computes that same float [verified in code]: Apply, UH and pond use `Sh` (single-precision add, SSE build); park
+follow writes `(float)((double)v + d)`, and Mono's float math is that same double path. v + d of a float and a whole-metre
+step <= 2048 is exact in double, so the one rounding gives the same bits. `OneUlp` checks both paths and the 0.5 ulp
+bound; it fails only when the FPU state breaks round to nearest (rounding mode, flush to zero): then `RESULT REFUSED
+one-way-rounding` (safety net, not a binade case). Where it applies: native precheck (`pr.rounded`, no `inexact` for
+one-way), UH (`UhShiftOk`: route points, footprints, polygon points, lot entry origins, fog records; reason `uh-rounding`
+for the safety net, `uh-binade` stays for round trips only), page-in shift (rounds, counted on the `p1 in: shift` line).
+Log: `one-way edge: N slots rounded to the nearest float (...), N shapes outside the physics root [0, root] leave the
+tree by EA's remove until back in range; items outside the window stay (move with the window)`; `UH-7 gate:` now names
+the refusal reason and the rounded count.
+
+**2. Shapes leaving the physics root.** Dropped-column shapes are paged out first (P1 drop, R-9 teardown for cells) or
+refused `dropped-column-occupied`; inside the window a one-way step keeps every shape in [0, W) within the root when
+W <= root. What does leave the root: shapes of **parked** objects (§8.8.37), which leave with the step (x below 0 on a
+-256 step) and stay in the realm and the tree (RemoveFromWorld does not touch shapes). Before this fix EA's re-insert
+`0x6819B0` (remove `0x6813F0` + insert `0x6818F0`) dropped them and the gate failed on the drop count +0x14. Now
+[verified, disassembly of the Steam 1.67 copy]:
+- `0x6813F0` (this = tree, arg shape, ret 4) returns at once when `[shape+0x48]` is 0, else unlinks and clears it;
+- `0x6818F0` counts a drop (+0x14) and returns when any of x, y, z, w at +0x10 is outside [0, root], or when the link is set.
+A one-way write that puts a shape outside the root calls `0x6813F0` alone (site row added to the shape check) and lists
+the shape (pointer + owner id +0x40 / +0x44). A later write that puts it back in range (park follow at restore, the
+gate's rollback, a later slide) calls EA's re-insert, whose remove is a no-op at link 0, and drops it from the list. A
+shape EA keeps out of the tree (link 0, not listed) is left alone. Shapes inside the root are re-inserted at their new
+place as before. No drop count moves.
+
+**3. Items outside the window (caught).** Rule: a one-way slide leaves an item outside the window at the gate unshifted;
+it moves with the window. Its world place is not its raw position but its tile-local record (parked objects, §8.8.29
+`ParkTileLocal`; paged lots, docs/020), which restore applies with the shift of that moment (`MoveToRecord`, park
+follow). All holders of such an object (object, scene model, shapes) sit outside the window together and stay unshifted
+together, so they stay consistent. No `RT_CAUGHT` mark, no refusal. Open: an owner whose holders straddle the window edge
+(object key outside, a shape key inside) would split; not seen, not counted yet.
+
+**Checks.** Self-check (`RB_VERSION` 17): edge values x step for 8 x 64 values and 6 steps within 0.5 ulp and both write
+paths equal; one-way +256 precheck rounds (no inexact); object and shape at the same x hold the same bits after the step;
+a shape put below 0 leaves by remove with no re-insert, stays listed once, comes back by re-insert, above-root x too,
+rollback re-adds it, an EA-unlinked shape stays out; a caught item stays; UH route point rounds one-way and still
+refuses `uh-binade` on a round trip. Rebase self-check 910/910; a mutation (shape path, precheck rounding and UH one-way
+off) fails 6. `tools/asi-selfcheck.ts` now fails a run whose rundll32 crashed (a crash left only the first log line and
+passed before).
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,
@@ -4724,6 +4773,8 @@ Claims:
 - I-022-150 A held cell resource answers the gate's later use as a fresh GetResource would (the same object EA keeps
   while referenced); unproven live.
 - I-022-151 Main-thread `R9GridLoad` and `GetResource` between frames are EA's own context (the stream step loads
+- I-022-152 A one-way write that leaves a parked shape out of the physics tree (link 0, listed) is harmless until restore: no ray test or physics step needs a hidden object's shape (§8.8.43).
+- I-022-153 No owner has holders on both sides of the window edge at a one-way gate (§8.8.43 rule 3); not counted yet.
   resources from the main thread every frame); unproven live. Unproven live overall: hit rate, the real unit costs
   against StripFrameMs=2 (a region load is one indivisible EA call and may exceed it), the file-cache gain of the worker,
   and the pick thresholds (512 m, 20 s are constants).

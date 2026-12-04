@@ -139,6 +139,11 @@ needs the Rd walk time in its `cost:` line. Switches:
 
 ## Next tasks
 
+0t. One-way binade built 2026-12-04 (docs/022 §8.8.43, branch `bugfix/oneway-binade-1204`, `RB_VERSION` 17, no switch:
+inside `rebase slide` only): one-way slides round instead of refusing (native, UH, page-in), parked shapes outside the
+physics root leave the tree by EA's remove and come back, items outside the window stay. Self-check 910/910, not run.
+Next: s3 queue `atlas-oneway-binade-1204` (pond and Sunset Valley edge, +-256, pond re-entry).
+
 0s. P1 route-aware page-out built 2026-12-04 (docs/020 §13, branch `bugfix/p1-route-aware-1204`, `[PagedLots] RouteAware=0`,
 needs `[Rings] CrossGate=1`): no more "a Sim is routing within FarM m" refusal; offline self-test 40/40, not run. Next: s3
 queue `atlas-p1-routeaware-1204` on Sunset Valley (claims 13.3-13.6 and 13.8 are proven or refuted there).
