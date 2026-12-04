@@ -26,3 +26,9 @@ Branch `feature/rekey-locals-vacated-1204`, worktree `boundless-atlas-rekey-1204
 3. G-691: run the vacated-range scan after every live one-way slide, on budget in slack; log line; a hit = mismatch.
 4. Docs 030 (G-689..691 rows), 070 rows, `docs/data/holder-kinds.json` + proof regexes, PLAN.md; build, stage
    (`node tools/stage-build.ts <name>`), `node tools/asi-selfcheck.ts <folder> --timeout 580`, PR, merge.
+
+## Done (continuation, 2026-12-04)
+- Timing assert: no G-689 cost found; interleaved A/B of origin/main vs branch exes: min 3.27 vs 3.47 ms, spread 3.3-8.2 ms
+  under other agents' load. The timed path (Delta + Apply) only gains loops over an empty collection map. Assert kept at 5 ms.
+- G-690 `[Rebase] TaskLocals` and G-691 `[Rebase] VacatedScan` built (both default 0), rebased onto origin/main (native
+  rebase 22 after main's 21), docs 030 / 070 / holder-kinds covered. Game runs pending: correctness slide jobs set both to 1.

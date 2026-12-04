@@ -14,7 +14,7 @@ keys, Rd), docs/049 §3.5; the Atlas sources on main (`native/atlas/rebase*.inl`
 a script census of the local decompile (field types that can hold a world position, spawners, broadcasters). The native
 writer census was not redone here: the gap sweeps of §8.8.19-§8.8.21 are the latest one (open question Q-070-1).
 
-Counts: 46 kinds: **38 covered, 4 gaps, 4 not in scope** (G-687 and G-688 closed 2026-12-04, RB_VERSION 21).
+Counts: 46 kinds: **41 covered, 1 gap, 4 not in scope** (G-687, G-688, G-689, G-690, G-691 closed 2026-12-04).
 
 ## Table
 
@@ -54,8 +54,8 @@ Method: S = shift in place, R = rebuild, P = park, I = ignore. Self-checks are `
 | camera | camera slots, copies, speed ring | `[0x11E9400]` | S pass L, velocities zeroed | `slide: camera velocities zeroed` | `camera velocities zeroed %d` (rebase.cpp:3224) | covered |
 | script-fields | script fields, arrays, structs (Vector3, Matrix44) | any managed writer | S, Rd registry walk | `statics: its positions move with the slide` | `Rd cost: in-window ` (Rebase.cs:409) | covered |
 | script-statics | statics behind type initializers | `.cctor` | read via the native init bit (§8.8.45) | `statics: nothing unread blocks the slide` | `Rd statics: native init reader ` (Rebase.cs:1068) | covered |
-| script-keyed | collections keyed by a position | `Route.AddDestinationLocationCallbacks` and 2 more (§8.2) [verified] | refused (RebaseWalk `refuse`), re-key not built | none | none | **gap G-689** |
-| task-locals | locals of yielded script tasks | task stack cells `state+0x3C` [verified s3 130] | §8.5 stack scan not built [verified: no code] | none | none | **gap G-690** |
+| script-keyed | collections keyed by a position | `Route.AddDestinationLocationCallbacks` and 2 more (§8.2) [verified] | RebaseWalk `rekey` + `RekeyCells` in the slide tick (G-689) | `rekey:` checks (tools/selftest/rebasewalk) | `route cells re-keyed ` (Rebase.cs RESULT tail) | covered |
+| task-locals | locals of yielded script tasks | task stack cells `state+0x3C` [verified s3 130]; states from the frame save `0xE53620` / state free `0xE52DD0` hooks [verified bytes] | W: every hit waits (offsets of locals not read, nothing provable), veto at the ceiling (`[Rebase] TaskLocals`) | `task locals: hit found (frame 1, cell +8, method name)` | `hub: task locals: scanned ` (Rebase.cs TaskLocalsWait) | covered |
 | sim-positions | Sims in the dropped column | script hub | wait for household, NPC park | `slide precheck: nothing in the dropped column` | `hub: slide check: window x [` (Rebase.cs:728) | covered |
 | sim-destinations | saved targets, route goals | `InteractionInstance.mSavedTargetPosition` etc. | S by Rd + UH-7 | `UH-7 gate: route, goal, two nodes` | `Rd cost: in-window ` (Rebase.cs:409) | covered |
 | broadcasters | broadcasters, reaction volumes | no stored position: live `mBroadcastingObject.Position` [verified ReactionBroadcaster.cs:426, 574] | I (follows pass O) | `objects: listed` | verify line | covered |
@@ -64,7 +64,7 @@ Method: S = shift in place, R = rebuild, P = park, I = ignore. Self-checks are `
 | straddle | objects straddling the window edge | §8.8.44 | one decision per owner | `§8.8.44 keep` | `precheck slide owners: straddling objects %d` (rebase.cpp:3124) | covered |
 | sidecar | sidecar window records | SaveBracket `rebase` | written after a save | `§8.8.37: sidecar parked line` | `window: saved key %s ticks` (rebase-p3.inl:507) | covered (save jobs) |
 | save-records | `.sims3` positions at load | load `0xC6CF80` | window restore, design A | `wr` checks | none until the live compare passes | gap G-606 (open) |
-| vacated-scan | unknown holders | all | §8.3 vacated-range scan not run after live slides | none | none | **gap G-691** |
+| vacated-scan | unknown holders | all | §8.3 vacated-range scan after each one-way slide (`[Rebase] VacatedScan=1`, frame-begin slices; cells, ponds, roads, held roads) | `vacated scan: a clean slide passes` | `vacated-range scan after one-way slide (%d, %d): %s (%d bad%s%s), %d holders in %d slices` (rebase-wr.inl) | covered (G-691) |
 | rings-records | Atlas ring, fog, imposter records | rings.cpp | I: keyed by lot id [inferred] | - | - | not in scope |
 | cross-slot | world-wide decision lists (049 §3.5) | services, autonomy | multi-window only | - | - | not in scope |
 | world-bounds | world and camera bounds | `0xC65E00`, camera `+0x840` | unchanged extent [verified 006] | - | - | not in scope |
@@ -76,12 +76,10 @@ Method: S = shift in place, R = rebuild, P = park, I = ignore. Self-checks are `
   re-reads the transform before it publishes. The root is shifted with the transform anyway, so the block never holds an
   old-frame value. Proof line and self-check in the table.
 - G-688 steering history, **closed 2026-12-04** (§G-688 below): EA's notice per moved agent after a one-way slide.
-- G-689 position-keyed collections: refused, not re-keyed; a live save with an entry refuses a one-way slide. Fix: re-key
-  (take out, shift, insert) the three known dictionaries, clear the routable cache.
-- G-690 task-stack locals: the §8.5 household stack scan is not built, so a household task's local position is not checked.
-  Fix: build the scan (two in-range floats 8 bytes apart) as a veto in the hub.
-- G-691 completeness: the vacated-range scan of §8.3 runs only in window restore H2. Fix: run it after each one-way slide in
-  correctness jobs and require a `vacated-range scan ... 0 bad` line.
+- G-690 task-stack locals (covered 2026-12-04): `[Rebase] TaskLocals=1` scans every yielded task frame; every hit waits (10 s household scope, 2 s other Sims), then vetoes; nothing is shifted until local offsets are read.
+- G-691 completeness (covered 2026-12-04): the vacated-range scan of §8.3 ran only in window restore H2. Now `[Rebase]
+  VacatedScan=1` runs it after each one-way slide; correctness jobs set it and require the `vacated-range scan ... 0 bad`
+  line (holder-kinds.json `vacated-scan`). It tests the typed holders (cells, ponds, roads, held roads), not raw memory.
 
 ## Open questions
 
