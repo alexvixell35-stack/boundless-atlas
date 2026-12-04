@@ -4803,8 +4803,8 @@ Internal calls (`Atlas.RebaseNative`, group `kIcGroupRebase`, cdecl):
 - `int DirtyRead(int[] pages)`: region pass with non-reset reads OR-ed in, the union's page numbers (address >> 12)
   ascending into `pages` up to its length; returns the total (caller grows and calls again); -1 not armed. `null`
   counts only.
-- `long ObjSpan(object o)`: `((long)firstPage << 32) | lastPage` of the object's bytes; 0 on failure.
-- `long StaticSpan(Type t)`: the same for the class's static data in the current domain; 0 = none / unknown.
+- `long ObjSpan(object o)`: `((long)firstPage << 32) | lastPage` of the object's bytes; 0 on failure or when its first or last page is not in write-watch memory.
+- `long StaticSpan(Type t)`: the same for the class's static data in the current domain; 0 = none / unknown / not in write-watch memory (the script half re-reads a 0 span every tick: `mStaticUnknown` / `mUnknown`). Watch check: the ranges of the last region pass (binary search), else a one-page probe (VirtualQuery + non-reset GetWriteWatch) that joins the table on a hit; rebuilt at every arm / read.
 - `long SimFrame(int i)`: field i (0..4) of s3's data export `ts3native_simframe` {u32 version, frames, lastIterUs,
   lastIdleUs, ewmaIterUs}, by GetProcAddress on `ts3native.asi` (then `.dll`); -1 when missing (logged once; looked up
   again on the next call until found).
@@ -4821,9 +4821,10 @@ the class never ran here = no statics), no class init.
 **Gap [verified, 0xEA1F55]:** static data is GC memory (`0xE697D0`, write-watched [inferred: Boehm uncollectable
 blocks live in heap sections]) only when the class has reference statics (klass `+0x17` bit 0); otherwise it is the
 domain mempool (`0xE9A3F0`), **not write-watched**. A class whose statics are all values (e.g. only a `Vector3`) is
-never reported dirty: the script half must re-read those statics every tick (StaticSpan alone cannot tell them apart).
+never reported dirty, so StaticSpan answers 0 for them (fixed 2026-12-04: spans outside write-watch memory are 0) and the script half re-reads them every tick.
 
-Self-check (`AtlasRebaseSelfCheck`, three runs; 944 checks each, 0 failed, of which 32 new): IAT slot by name;
+Self-check (`AtlasRebaseSelfCheck`, three runs; 947 checks each, 0 failed, of which 35 new): IAT slot by name;
+span in a plain VirtualAlloc block -> 0, in a MEM_WRITE_WATCH block -> the span (probe, then table), 0 stays 0;
 MEM_WRITE_WATCH block; written-and-reset-before-arm page not reported, written-before-arm page reported (superset);
 page A written after arm, fake GC reset read through the hook sees it and A is clean in the OS after (pass-through);
 page B written; DirtyRead returns A and B ascending, count-only read equal; B still OS-dirty (no reset of ours);
@@ -4833,7 +4834,10 @@ vtable, domain past max, class_size 0, array class).
 Mutation proofs (built to a scratch folder, self-check run, reverted): (1) the hook's OR removed: 2 fail (`DirtyRead =
 union`, `written before arm ... reported`: the fake GC's reset took both); (2) the hook strips the caller's reset flag: 3 fail
 (`the caller's reset goes through`, `written and reset before arm is not reported`, `a reset while disarmed ...`).
-Build: `native/atlas/out/atlas.asi` sha256 b2262d302c2afa4981919f5d26164b9224812dd784900586b0655b070a214677 (not staged).
+(3) the watch check always true: `a span in memory without write watch -> 0` fails (1 check). Reverted. The table is
+rebuilt at every pass and cleared at disarm: a freed watch block reused unwatched at the same address (the self-check
+hit this) is caught at the next pass, not before [inferred harmless in game: Boehm does not release heap sections].
+Build: `native/atlas/out/atlas.asi` sha256 3936ab712aec226a95cca2064c6f5aab5fa33aa69aed4451ac0744192c164896 (not staged).
 
 Unproven: game run (hook live, region pass cost on a 1-2 GB heap, regions found), Boehm uncollectable static blocks in
 write-watched sections [inferred], ts3native_simframe (export being added on s3 `bugfix/simframe-export-1204`).

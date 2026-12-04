@@ -17,7 +17,7 @@
 static int g_rdDirty, g_rdLazy, g_rdIdle;   // [Rebase] RdDirty (needs RdDelta=1), RdLazy, RdIdle: Window(25..27)
 typedef UINT (WINAPI* GwwFn)(DWORD, PVOID, SIZE_T, PVOID*, ULONG_PTR*, ULONG*);
 static GwwFn g_gwwExe, g_gwwS3;        // the values the two IAT slots held (what we chain to)
-static GwwFn g_gwwOwn;                 // our own reads (kernel32's export)
+static GwwFn g_gwwOwn = &GetWriteWatch;   // our own reads (kernel32's export, our import)
 static int g_rddHook = -1;             // 1 installed, -1 not installed (RdDirty=0), -2 unmapped (no TS3W IAT slot)
 static bool g_rddLive;                 // RddInstall ran (the self-check never touches ts3native)
 static volatile LONG g_rddArmed;
@@ -104,10 +104,31 @@ static bool RddReadRange(DWORD b, DWORD n) {
 // One pass over the address space: every private committed range answers a non-reset read or is not watched. With
 // `read` false it only counts (arm), true it ORs. Caller bases the walk did not cover are read too (they cannot be
 // missing: a write-watch region is private memory; kept as a check). Returns the regions that answered.
+// Watch ranges [start, end) of the last pass, ascending (a pass walks addresses upwards); a span outside them gets a
+// one-page probe and joins on a hit. Rebuilt at every arm / read, so a section freed and reused unwatched between two
+// passes could be taken as watched until the next pass [inferred: Boehm keeps its heap sections].
+static const int kRdWrCap = 4096; static DWORD g_rdWr[kRdWrCap][2]; static int g_rdWrN;
+static void RddWrAdd(DWORD b, DWORD n) {
+  if (g_rdWrN && g_rdWr[g_rdWrN - 1][1] == b) { g_rdWr[g_rdWrN - 1][1] = b + n; return; }
+  int i = g_rdWrN; while (i > 0 && g_rdWr[i - 1][0] > b) i--;
+  if (g_rdWrN >= kRdWrCap) return;   // full: later spans probe each time (still exact)
+  memmove(g_rdWr[i + 1], g_rdWr[i], (g_rdWrN - i) * sizeof g_rdWr[0]); g_rdWr[i][0] = b; g_rdWr[i][1] = b + n; g_rdWrN++;
+}
+static bool RddWatched(DWORD a) {
+  int lo = 0, hi = g_rdWrN - 1;
+  while (lo <= hi) { const int m = (lo + hi) / 2; if (a < g_rdWr[m][0]) hi = m - 1; else if (a >= g_rdWr[m][1]) lo = m + 1; else return true; }
+  MEMORY_BASIC_INFORMATION mi; PVOID p[1]; ULONG_PTR c = 1; ULONG g;
+  if (!VirtualQuery((PVOID)(DWORD_PTR)a, &mi, sizeof mi) || mi.State != MEM_COMMIT || mi.Type != MEM_PRIVATE) return false;
+  if (g_gwwOwn(0, (PVOID)(DWORD_PTR)(a & ~0xFFFu), 4096, p, &c, &g)) return false;
+  RddWrAdd((DWORD)(DWORD_PTR)mi.BaseAddress, (DWORD)mi.RegionSize); return true;
+}
+// a span the dirty set can report, else 0 (= the script half re-reads it every tick): first and last byte in watch memory
+static u64 RddSpanWatched(u64 s) { return s && RddWatched((DWORD)(s >> 32) << 12) && RddWatched((DWORD)s << 12) ? s : 0; }
 static int RddPass(bool read) {
   LARGE_INTEGER t0, t1, f; QueryPerformanceCounter(&t0); QueryPerformanceFrequency(&f);
   SYSTEM_INFO si; GetSystemInfo(&si);
   int n = 0; DWORD lastAb = 0; PVOID probe[1];
+  g_rdWrN = 0;   // the watch-range table is rebuilt by every pass
   for (DWORD_PTR a = (DWORD_PTR)si.lpMinimumApplicationAddress; a < (DWORD_PTR)si.lpMaximumApplicationAddress; ) {
     MEMORY_BASIC_INFORMATION mi;
     if (!VirtualQuery((PVOID)a, &mi, sizeof mi) || !mi.RegionSize) break;
@@ -116,6 +137,7 @@ static int RddPass(bool read) {
       if (read) w = RddReadRange((DWORD)(DWORD_PTR)mi.BaseAddress, (DWORD)mi.RegionSize);
       else { ULONG_PTR c = 1; ULONG g; w = !g_gwwOwn(0, mi.BaseAddress, 4096, probe, &c, &g); }
       if (w && (DWORD)(DWORD_PTR)mi.AllocationBase != lastAb) { n++; lastAb = (DWORD)(DWORD_PTR)mi.AllocationBase; }
+      if (w) RddWrAdd((DWORD)(DWORD_PTR)mi.BaseAddress, (DWORD)mi.RegionSize);
     }
     const DWORD_PTR next = (DWORD_PTR)mi.BaseAddress + mi.RegionSize;
     if (next <= a) break;
@@ -129,7 +151,7 @@ static int RddArm(int op) {
   if (g_rddHook != 1) return g_rddHook;
   InterlockedExchange(&g_rddArmed, 0);
   memset((void*)g_rdBits, 0, sizeof g_rdBits);
-  if (op != 1) return 0;
+  if (op != 1) { g_rdWrN = 0; return 0; }
   if (g_rddLive) RddHookS3(false);
   const int n = RddPass(false);
   InterlockedExchange(&g_rddArmed, 1);   // the arm point: a reset after it is seen by the hook, a write after it is OS-dirty
@@ -193,14 +215,14 @@ static long long SimFrameCore(int i) {
 static int __cdecl IcDirtyArm(int op) { int r = -99; __try { r = RddArm(op); } __except (EXCEPTION_EXECUTE_HANDLER) { r = -99; }
   if (op == 1) Log("RdDirty arm: %d write-watch regions (%.2f ms), caller bases %ld", r, g_rddScanMs, g_rddBaseN); return r; }
 static int __cdecl IcDirtyRead(void* pages) { int r = -99; __try { r = RddRead((BYTE*)pages); } __except (EXCEPTION_EXECUTE_HANDLER) { r = -99; } return r; }
-static long long __cdecl IcObjSpan(const void* o) { u64 r = 0; __try { r = ObjSpanCore((DWORD)(DWORD_PTR)o); } __except (EXCEPTION_EXECUTE_HANDLER) { r = 0; } return (long long)r; }
+static long long __cdecl IcObjSpan(const void* o) { u64 r = 0; __try { r = RddSpanWatched(ObjSpanCore((DWORD)(DWORD_PTR)o)); } __except (EXCEPTION_EXECUTE_HANDLER) { r = 0; } return (long long)r; }
 static long long __cdecl IcStaticSpan(const void* t) {
   u64 r = 0;
   __try {
     const DWORD dom = (DWORD)(DWORD_PTR)TlsGetValue(RD(0x011959DC));   // mono_domain_get 0xE75260
     const DWORD mt = t ? RD((DWORD)(DWORD_PTR)t + 4) : 0;
     const DWORD k = mt ? ((DWORD(__cdecl*)(DWORD))(DWORD_PTR)0x00E70D50)(mt) : 0;   // mono_class_from_mono_type
-    r = dom && k ? StaticSpanCore(k, (int)RD(dom + 0x58)) : 0;
+    r = dom && k ? RddSpanWatched(StaticSpanCore(k, (int)RD(dom + 0x58))) : 0;   // mempool statics (no reference statics) -> 0
   } __except (EXCEPTION_EXECUTE_HANDLER) { r = 0; }
   return (long long)r;
 }
@@ -259,6 +281,7 @@ static void SelfCheckRdDirty() {
   g_rddHook = -2; Chk(RddArm(1) == -2, "RdDirty: unmapped -> -2");
   g_rddHook = hook0; g_gwwExe = NULL;
   VirtualFree(blk, 0, MEM_RELEASE);
+  g_rdWrN = 0;   // as the next region pass: the freed block's range leaves the watch table (its address may be reused unwatched)
   // a page span is (first << 32) | last
   Chk(RddSpan(0x10000FF0, 0x20) == (((u64)0x10000 << 32) | 0x10001), "RdDirty: span across a page edge");
   Chk(RddSpan(0x20000000, 0x1000) == (((u64)0x20000 << 32) | 0x20000) && RddSpan(0x20000000, 0) == 0, "RdDirty: span of one page; size 0 -> 0");
@@ -290,5 +313,17 @@ static void SelfCheckRdDirty() {
   RD(kObj + 0x5C) = 0; Chk(StaticSpanCore(kObj, 1) == 0, "StaticSpan: class_size 0 -> 0");
   Chk(StaticSpanCore(kArr, 1) == 0, "StaticSpan: an array class has none");
   _aligned_free(mem);
+  // spans the dirty set cannot see answer 0 (mempool statics): a plain block -> 0, a MEM_WRITE_WATCH block -> the span
+  { BYTE* pl = (BYTE*)VirtualAlloc(NULL, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    BYTE* ww = (BYTE*)VirtualAlloc(NULL, 0x2000, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+    if (pl && ww) {
+      const u64 sp = RddSpan((DWORD)(DWORD_PTR)pl + 0xFF0, 0x20), sw = RddSpan((DWORD)(DWORD_PTR)ww + 0xFF0, 0x20);
+      Chk(RddSpanWatched(sp) == 0, "RdDirty: a span in memory without write watch -> 0 (re-read every tick)");
+      Chk(RddSpanWatched(sw) == sw && RddSpanWatched(sw) == sw, "RdDirty: a span in a write-watch block -> the span (probe, then the table)");
+      Chk(RddSpanWatched(0) == 0, "RdDirty: span 0 stays 0");
+    } else Chk(false, "RdDirty: span blocks");
+    if (pl) VirtualFree(pl, 0, MEM_RELEASE);
+    if (ww) VirtualFree(ww, 0, MEM_RELEASE);
+    g_rdWrN = 0; }
   g_gwwOwn = own0;
 }
