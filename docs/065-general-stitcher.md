@@ -378,3 +378,56 @@ Unequal sizes are refused today (Q-065-5), so a mix of sizes does not help yet.
 - seam-roads distances on slots under 2048 m are [inferred].
 - The region self-checks in `world-stitch.ts --self-check` fail on this machine: the sibling `sims-3-modernization`
   checkout is missing (`tools/world-gen.ts`). This predates this build; the stitch self-check passes.
+
+## 7. Review fixes (Rodney's review of PRs #4 and #6, 2026-12-04)
+
+Offline, branch `fix/seam-review-1204`. No CAW run, no game run.
+
+### 7.1 Bridge chains are kept
+
+- Before: R1 left out every road chain with a bridge reference and a knot over water, so a source world's bridges
+  were missing after the re-lay [verified, code].
+- Now: a bridge chain is laid like any other chain. The report line `bridge chains over water laid: N` counts them.
+  Whether CAW makes a bridge where the laid road spans water is [community-reported]. A CAW run checks it (§7.3).
+- Still left out: chains past their own world's edge, and with `--gates` chains across a seam line. Rule T1 (§7.2) now
+  fails the plan when leaving one out splits a network.
+
+### 7.2 Rule T1: travel check, fails closed
+
+`seam-roads.ts plan` checks travel after the re-lay. A failure exits 1 and writes only `seam-roads-report.txt` (no
+heightmap, no CAW job). `--allow-split` writes both anyway, and the report keeps the failures.
+
+- **Places:** the ends of road chains, which are junctions or the chain's own dead ends. Road (list 0) and sidewalk
+  (list 1) networks are checked separately.
+- **Per source world:** before = every source chain. After = the laid chains plus the seam connectors. Two places
+  that one source world's network joined before must still be joined after. Otherwise the report names the world,
+  the network, the number of parts and up to three chains left out (with the reason).
+- **Assumption:** a laid chain joins its junctions again, because the CAW host snaps each road end to a free port in
+  snap range [inferred; a CAW run checks it].
+- **Per seam pair** (two worlds; a seam with a sea slot is no pair):
+  - **road:** one component of the joined road network reaches both worlds;
+  - **walk:** no road, but dry land links the seam (S4 "already walkable", or a walk corridor whose dry link is yes);
+  - **boat-only:** neither.
+- **Cross-world:** every placed world must reach every other by road or on foot. A world reached by boat only fails
+  T1 (Rodney: cross-world travel must not be boat-only). Rules L1 and S1 now say so: L1 no longer recommends
+  `layout --prefer-water`.
+- **Effect on the release set [inferred]:** `world-build.ts slide-set` runs `plan` without `--allow-split`. docs/067
+  §1.1 has one land crossing, two water seams and a closed seam, so its plan step now stops with T1 boat-only until
+  a land link is made or `--allow-split` is chosen (open question).
+
+Self-check (`node tools/seam-roads.ts --self-check`, synthetic):
+
+- a bridge chain over a water channel is laid;
+- on a 2 x 2 grid whose slot (1,1) is sea, the pairs are road, boat-only, walk and boat-only, and (1,1) fails as
+  boat-only;
+- through the CLI on a temporary carry folder, a junction pair joined by a chain past its world's edge exits 1 with
+  only the report, and `--allow-split` writes the heightmap.
+
+### 7.3 Runs that verify these items
+
+- **Bridges:** a CAW `road` step along a source bridge chain over water. Then `seam-roads.ts check <world>` and a
+  look at the saved road network: does CAW make a bridge piece, or a road on the sea floor?
+- **T1 snap assumption:** the roads job of a set whose source worlds have junctions. Then count the components of
+  the saved road network per source world and compare them with the plan's T1 line (no tool counts them yet).
+- **Pair kinds in game:** one walk and one drive sample per road or walk pair (§3.6), and one boat trip per boat-only
+  pair.
