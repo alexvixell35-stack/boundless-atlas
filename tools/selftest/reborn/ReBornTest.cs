@@ -74,6 +74,24 @@ static class ReBornTest
         e.WorldQuit();
         Chk(!e.IsFromWorld(A) && !e.IsFromWorld(B) && e.Mask(A) == 0, "world quit: no history is known any more");
 
+        // ---- the save gate: which dropped lot is handed back to born ----
+        Chk(ReBornCore.Take(ReBornCore.kMay, false), "a clean dropped lot is taken: the save writes it as world-file state");
+        Chk(!ReBornCore.Take(ReBornCore.kMay, true), "a lot loader A is paging in is never taken");
+        for (int why = ReBornCore.kOff; why <= ReBornCore.kHistoryUnknown; why++)
+            Chk(!ReBornCore.Take(why, false) && !ReBornCore.Take(why, true), "a lot that may not re-born stays out, the gate refuses (" + ReBornCore.kWhy[why] + ")");
+        {
+            // two lots dropped, one visited by the household: only the other is taken, so one lot is still out
+            ReBornCore.Session g = new ReBornCore.Session();
+            g.FromWorld(A); g.FromWorld(B);
+            g.Sim(B, ReBornCore.kSimOnLot, true, true, false);
+            int left = 0;
+            foreach (ulong lot in new ulong[] { A, B }) if (!ReBornCore.Take(ReBornCore.May(true, true, g.Mask(lot), g.IsFromWorld(lot), false), false)) left++;
+            Chk(left == 1 && ReBornCore.May(true, true, g.Mask(B), g.IsFromWorld(B), false) == ReBornCore.kDirty, "a clean and a dirty lot dropped: the dirty one stays out");
+            left = 0;
+            foreach (ulong lot in new ulong[] { A, B }) if (!ReBornCore.Take(ReBornCore.May(false, true, g.Mask(lot), g.IsFromWorld(lot), false), false)) left++;
+            Chk(left == 2, "switch off: every dropped lot stays out, the gate is the old gate");
+        }
+
         // ---- names ----
         Chk(ReBornCore.Names(0) == "clean" && ReBornCore.Names(ReBornCore.kSimOnLot | ReBornCore.kInteraction) == "sim-on-lot+interaction", "mask names");
         Chk(ReBornCore.kTouch.Length == 6 && (1 << (ReBornCore.kTouch.Length - 1)) == ReBornCore.kLotUnknown, "a name per touch bit");

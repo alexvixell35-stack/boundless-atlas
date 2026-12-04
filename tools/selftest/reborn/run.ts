@@ -31,4 +31,8 @@ runWithMutants('reborn', join(import.meta.dirname, 'ReBornTest.cs'), 'ReBornCore
   ['if (!fromWorld && !sinceLoadOnly) return kHistoryUnknown;', '', 'a lot of unknown history re-borns'],
   ['if (!fromWorld && !sinceLoadOnly) return kHistoryUnknown;', 'if (!fromWorld) return kHistoryUnknown;', 'ReBorn=2 not honoured'],
   ['if (!fromWorld && !sinceLoadOnly) return kHistoryUnknown;', 'if (!sinceLoadOnly) return kHistoryUnknown;', 'a lot built from the world file refused'],
+  ['return may == kMay && !loaderHasIt; }', 'return may == kMay; }', 'the save gate takes a lot loader A is building'],
+  ['return may == kMay && !loaderHasIt; }', 'return !loaderHasIt; }', 'the save gate takes a dirty lot'],
+  ['return may == kMay && !loaderHasIt; }', 'return may != kOff && !loaderHasIt; }', 'the save gate takes every lot once the switch is on'],
+  ['return may == kMay && !loaderHasIt; }', 'return may <= kNotBornMarked && !loaderHasIt; }', 'the save gate takes a lot without world-file numbers'],
 ]);

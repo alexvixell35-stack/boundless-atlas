@@ -85,5 +85,10 @@ namespace Atlas
             if (!fromWorld && !sinceLoadOnly) return kHistoryUnknown;
             return kMay;
         }
+
+        // The save gate "p1-dropped" with re-born (PagedLots.DropGate): before it judges, each dropped lot that may is
+        // handed back to born, so the save writes it as world-file state (born's manifest lists it). Every other dropped
+        // lot stays out and the gate refuses as before. A lot loader A is paging in is never taken: it is being built.
+        public static bool Take(int may, bool loaderHasIt) { return may == kMay && !loaderHasIt; }
     }
 }

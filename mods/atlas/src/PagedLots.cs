@@ -1564,14 +1564,18 @@ namespace Atlas
         // Save gate "p1-dropped" (docs/071 order of work 1, the save data-loss fix): the page of a dropped lot is session
         // data and the only copy of the lot's objects; EA would write the lot empty. Refused until the lot is paged in.
         // Loader A in flight passes: its drain finishes the lot before EA writes. An unreadable loader state refuses.
+        // With [Stream] ReBorn (docs/071) a clean born-marked lot is first handed back to born, whose manifest writes it
+        // as world-file state; a dirty lot stays out and refuses as before.
         static uint DropGate(string kind, LoadSaveFileInfo info, bool travelling)
         {
             if (sStage != kDropped && sParked.Count == 0) return 0;
             bool inFlight = false;
             if (sStage == kDropped && AtlasNative.Has(AtlasNative.kP1)) try { inFlight = Native.LoadAStatus() != 0; } catch (Exception) { }
+            if (ReBorn.On())
+                foreach (ulong lot in DroppedLots()) if (ReBornCore.Take(ReBorn.May(lot), inFlight && lot == sLot)) ReBorn.Do(lot, kind);
             if (!PageSetCore.SaveRefused(sStage, inFlight, sParked.Count)) return 0;
             sDropRefused++;
-            Say("p1: save-refused kind=" + kind + " lot=0x" + sLot.ToString("X16") + " is dropped: its page is the only copy of its objects (run 'in' or 'loadA', then save)" + (sParked.Count == 0 ? "" : "; " + sParked.Count + " more lots parked"));
+            Say("p1: save-refused kind=" + kind + " lot=0x" + (sStage == kDropped ? sLot : DroppedLots()[0]).ToString("X16") + " is dropped: its page is the only copy of its objects (run 'in' or 'loadA', then save)" + (sParked.Count == 0 ? "" : "; " + sParked.Count + " more lots parked"));
             if (kind == "save") AtlasNative.Notice("Boundless Atlas stopped this save: a lot is paged out and would be saved empty. Save again in a moment.");
             return SaveBracket.kRefuseCode;
         }
