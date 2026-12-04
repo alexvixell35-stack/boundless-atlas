@@ -559,10 +559,13 @@ export function mergeLayers(keys: string[][]): { merged: string[]; maps: number[
 //   list 5: u32 id of a piece, u64 object id, u8 (bridges [inferred])
 //   road type: string name and seven textures, each two resource keys (32 bytes), f32, f32 and two strings
 //   kind: low 16 bits = 1-based road type, 0 = none [inferred: never above the type count]; the top byte is a flag;
-//     100 = no road texture set, CAW's built-in road look [inferred: a CAW save with no texture set added gives every
-//     record kind 100 and 0 road types, docs/004 §3.7]; it is never renumbered
+//     100 and up = no road texture set, CAW's built-in road look [inferred: CAW saves with no texture set added give every
+//     record one kind of 100 or more (100 in one run, 110 in the next of the same job) and 0 road types, docs/004 §3.7];
+//     such a kind is kept as it is, never renumbered
 // The game loader 0xB80E40 loops all of these counts as 16-bit values (docs/006 row 6).
 export const ROAD_KIND_DEFAULT = 100;
+// a kind that names one of the file's road types (low 16 bits 1..99); 0 and CAW's built-in kinds (>= 100) name none
+export const roadTypeOf = (kind: number) => { const t = kind & 0xffff; return t < ROAD_KIND_DEFAULT ? t : 0; };
 export type Link = { slot: number; id: number; flag: number };
 export type RoadNode = { x: number; z: number; a: number; kind: number; links: Link[] };
 export type RoadPiece = { pts: number[]; kind: number; b: number; links: Link[] };
@@ -581,7 +584,7 @@ export function parseRoads(b: Buffer): Roads {
   r.end();
   const total = c[0] + c[1] + c[2] + c[3];
   for (const rec of [...nodes.flat(), ...pieces.flat()]) {
-    if ((rec.kind & 0xffff) > types.length && (rec.kind & 0xffff) !== ROAD_KIND_DEFAULT) throw new Error(`road kind ${rec.kind} with ${types.length} road types`);
+    if (roadTypeOf(rec.kind) > types.length) throw new Error(`road kind ${rec.kind} with ${types.length} road types`);
     for (const l of rec.links) if (l.id < 1 || l.id > total) throw new Error(`road link to ${l.id} of ${total}`);
   }
   return { nodes, pieces, refs, types };
@@ -609,8 +612,8 @@ export function mergeRoads(parts: { roads: Roads; dx: number; dz: number }[]): R
     const base = [0, 1, 2, 3].map(k => listBase[k] + before[k]);
     const id = (old: number) => { let k = 0, j = old - 1; while (k < 3 && j >= own[k]) j -= own[k++]; return base[k] + j + 1; };
     const kind = (v: number) => {
-      if (!(v & 0xffff) || (v & 0xffff) === ROAD_KIND_DEFAULT) return v >>> 0;
-      if ((v & 0xffff) + tb >= ROAD_KIND_DEFAULT) throw new Error(`road types: type ${(v & 0xffff) + tb} after the merge reaches kind ${ROAD_KIND_DEFAULT} (CAW's no-texture-set kind)`);
+      if (!roadTypeOf(v)) return v >>> 0;
+      if ((v & 0xffff) + tb >= ROAD_KIND_DEFAULT) throw new Error(`road types: type ${(v & 0xffff) + tb} after the merge reaches kind ${ROAD_KIND_DEFAULT} (CAW's no-texture-set kinds)`);
       return (v + tb) >>> 0;
     };
     const links = (l: Link[]) => l.map(x => ({ ...x, id: id(x.id) }));
@@ -991,7 +994,15 @@ function selfCheck() {
   assert.deepEqual(parseRoads(cb), caw); assert.ok(writeRoads(parseRoads(cb)).equals(cb));
   const cn = mergeRoads([{ roads: net, dx: 0, dz: 0 }, { roads: caw, dx: 0, dz: 0 }]);
   assert.deepEqual([cn.nodes[0][1].kind, cn.pieces[1][1].kind, cn.types.length], [100, 100, 1], 'kind 100 is not renumbered');
-  const k101 = Buffer.from(cb); k101.writeUInt32LE(101, 26); assert.throws(() => parseRoads(k101), /road kind 101 with 0 road types/);
+  // every CAW built-in kind (>= 100: 110 in the 13:13 run of the same job) parses, writes back and is never renumbered;
+  // 1..99 above the type count is still refused
+  for (const k of [101, 110, 0xffff, 0x0100006e]) {
+    const kb = Buffer.from(cb); kb.writeUInt32LE(k, 26); const kr = parseRoads(kb);
+    assert.ok(writeRoads(kr).equals(kb), `kind ${k} writes back`);
+    assert.equal(mergeRoads([{ roads: net, dx: 0, dz: 0 }, { roads: kr, dx: 0, dz: 0 }]).nodes[0][1].kind, k, `kind ${k} is not renumbered`);
+  }
+  const k99 = Buffer.from(cb); k99.writeUInt32LE(99, 26); assert.throws(() => parseRoads(k99), /road kind 99 with 0 road types/);
+  assert.deepEqual([0, 1, 99, 100, 110, 0x01000002, 0x0100006e].map(roadTypeOf), [0, 1, 99, 0, 0, 2, 0]);
   const badLink = Buffer.from(rb); badLink.writeUInt16LE(9, 32); assert.throws(() => parseRoads(badLink), /road link to 9 of 4/);
   const many: Roads = { nodes: [Array.from({ length: 16384 }, () => ({ x: 0, z: 0, a: 0, kind: 0, links: [] })), []], pieces: [[], []], refs: [], types: [] };
   assert.throws(() => writeRoads(mergeRoads(id4.map(() => ({ roads: many, dx: 0, dz: 0 })))), /65536 road junctions.*16 bits/);
