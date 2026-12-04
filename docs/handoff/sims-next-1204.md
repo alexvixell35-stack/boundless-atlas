@@ -52,7 +52,7 @@ Size: S under 1 h, M 1-4 h, L over 4 h, J a game or CAW job only. Status as of t
 |---|---|---|---|
 | G-720 | script array bound at `+12` (NPC set) | S | **fixed here**, game proof left |
 | G-721 | LR-6 open points: window origin sign, `kReachedM` 4 m, store folder | J | **LR-6a and LR-6b built here**; game proof left |
-| LR-6 rest | the funnel hook on EA's own route requests (docs/046 §3.2 option A: Mono swaps on 47 funnels), an alternative entrance after a failed leg, the H-2 hold | L (4-6 h) | open; explicit trips work without it (`Drive=1`) |
+| LR-6 rest | the leg loop inside `DoRoute` (docs/046 §3.2 step 3), an alternative entrance after a failed leg, the H-2 hold | L (4-6 h) | **auto-start built (§6.2)**: a far request opens a trip by itself; the loop that resumes the caller's interaction is open |
 | LR-3 | tile enter / leave in the slide | L | open; waits for rebase P3 in the game (slide lane) |
 | LR-7, LR-8 | car legs, far-Sim arrival times | L each | open |
 | G-493 | band width of the closest-waypoint gather `0x654790` per try | S (static, needs the exe copy) | open |
@@ -82,9 +82,9 @@ Size: S under 1 h, M 1-4 h, L over 4 h, J a game or CAW job only. Status as of t
 | G-547 | N1 box fixed -1..8193 m | S | **built here**, game check left |
 | G-542 | looks pool hash not recorded | S | **built here**, game check left |
 | G-548 | save matrix: autosave, save-as, no-mod load of a promoted household | S + 3 J | open (queue rows, §3) |
-| G-543 | career level not set at create | M | open (needs EA's promotion path read for draws) |
-| G-546 | `SeedSims.Virtual` has no caller | M | open: `FarDesc.FindHook` is a place for it, but `Virtual` sweeps every slot per call, so it needs an id index first (register note) |
-| G-247 | where EA and NRaas story progression pick empty lots | M (static) | **part read here**: EA's `CreateHousehold` uses only habitable shell lots as virtual homes, never an empty lot [verified]; other `Lot.MoveIn` callers and NRaas left; finding in §5 q6 |
+| G-543 | career level not set at create | M | **built (§6.3)**, game check left |
+| G-546 | `SeedSims.Virtual` has no caller | M | open, unchanged: no EA read is missing here; it needs an id index (one pass per sim hour), then the call from `FarDesc.FindMiss` (§6.3) |
+| G-247 | where EA and NRaas story progression pick empty lots | M (static) | **part read here**: EA's `CreateHousehold` uses only habitable shell lots as virtual homes, never an empty lot [verified]; other `Lot.MoveIn` callers and NRaas left. **Shell rule read and built behind `SeedShell=0` (§6.4)** |
 | G-252 | ids in shipped worlds have bit 0 clear | S (static) | **hardened here** (the strip no longer depends on it); the census line answers it in the next seed job |
 | G-544, G-545, G-059, G-248, G-249, G-250 | aging vs `G`, inbound references, costs, evict timing | J | open (P3 / P4 queues) |
 | G-246, G-253 | s3 merges (`OnSimThread`, `MakeUniqueId` detour) | - | s3 side |
@@ -97,7 +97,7 @@ Size: S under 1 h, M 1-4 h, L over 4 h, J a game or CAW job only. Status as of t
 | G-650, G-652 | quit reset; lookups in travel and load | J | open; the queue could not have passed before G-720 |
 | G-653 | `Enable=1` still stands down until a soak with `mhEvictLeft` 0 | J (soak) | open |
 | G-520, G-522, G-526 | bytes per description, size of R, materialise cost | J (D0) | open |
-| G-523, G-524 | full a / b / c walker table; class (b) predicates | M | G-523 was stale: MH-1 is built (`docs/data/mh1-enumerators.csv`, 519 sites, 195 read, 324 by rule); left: the manual read of the 324, which needs the local decompile (not in this checkout) |
+| G-523, G-524 | full a / b / c walker table; class (b) predicates | M | G-523 was stale: MH-1 is built (`docs/data/mh1-enumerators.csv`, 519 sites, 195 read, 324 by rule); **the manual read is done (§6.5)**: every row decided by a read; `kPickSites` 64 against 70 class b methods is the open point |
 | G-525 | NRaas StoryProgression | M | stand-down rule is in (`FarDesc.NraasSp`); census hook open |
 | G-521, G-651 | Boehm growth rule; stuck host | S | open (nice to know) |
 | OOP G-055..G-058, G-235..G-245 | Apex PRs #157 / #158, restart host, install step, refuse-save hook | J / upstream | open, not offline work |
@@ -174,3 +174,82 @@ tool self-checks outside this area.
 6. **Seed slots on shell lots (G-247):** should a lot whose residents are all virtual (`VirtualSlotsFilled` above 0, no
    `LotHome` household) stop being a seed slot? It changes the slot list and so the population hash of worlds with
    high-rises.
+
+## 6. Second pass (2026-12-04, later, with the decompile at hand)
+
+Same branch. The four game assemblies were decompiled into a scratch folder (ilspycmd 11.2, the version the MH-1 line
+numbers come from: `mh-census --check` passes on it). Nothing of the decompile is in the repo. No game run.
+
+### 6.1 Commits
+
+| Commit | Item | Switch | Self-check |
+|---|---|---|---|
+| f7710fe | **G-523** MH-1: the 324 rule-decided rows read (260 methods), all 519 rows `decidedBy=read` | none | `mh-census --check` PASS |
+| 15ad1a9 | **LR-6 auto-start**: a household-scope Sim's far route request opens a trip (docs/046 §4.12) | `[LongRoute] Drive=0` (existing) | `tools/selftest/longroute` 71 checks, 34 / 34 mutants |
+| c3a5348 | **G-247** shell lots as EA uses them (docs/048 §4a) | `[Regions] SeedShell=0` (new) | `tools/selftest/seedsims` +6 checks, 3 mutants |
+| 5f88d74 | **G-543** career level at create and in the durable line (docs/048 §3a) | none new (inside `SeedShadow=1`) | `tools/selftest/seedsims` 54,607 checks, 17 / 17 mutants |
+
+Version read-backs: SeedSims `0.2.2-seed4` (was `0.2.1-seed3`); start line unchanged (`fd=3 lr=3`, no native long-route
+change); load line `atlas:longroute auto on: ...` with `Drive=1`; `atlas:seed shell lots are slots ...` with `SeedShell=1`.
+
+### 6.2 LR-6 auto-start
+- EA's route-request entry [verified, decompile]: the four callers of the native planner (`ScriptCore.Route.Plan`,
+  `PlanFromPoint`, `Replan`, `ReplanFromPoint`) call the static delegate `Route.AboutToPlanCallback(route, kind, point)`
+  first; the 39 `PlanTo...` helpers end in the first two. `SimRoutingComponent.DoRoute` only follows a planned route.
+- Built: `LongRouteLegs.AutoArm` joins that delegate (no swap). A point outside the window: no Sim on foot passes, an
+  NPC is refused and counted, a household-scope Sim gets `Go` unless its trip already goes there
+  (`LongRouteAutoCore.Decide`).
+- Limit: the request that opened the trip fails in EA's way and is not resumed at the goal. The leg loop inside
+  `DoRoute` is the open rest (the crossing gate already swaps `DoRoute`: the loop belongs in `FgSimRouteHook`).
+- Game job T-L5b: docs/046 §4.12.
+
+### 6.3 G-543 built, G-546 not
+- EA's promotion path [verified]: `Career.PromoteSim` -> `PromoteIfShould`: a coin flip at a fork for a Sim that is not
+  selectable, `GivePromotionBonus` into the funds, reward objects, then the protected `SetLevel`. EA's import calls
+  `PromoteSim` once per level. No public setter without those.
+- Built: one call of EA's `SetLevel` (reflection) on the level reached along `NextLevels`, fork by the member id
+  (`SeedRules.Branch`); `MemberLine` carries `career:level`. [inferred: `SetLevel` is safe on a description without a
+  Sim object; the P3 queue checks `levelMiss` 0.]
+- G-546: the promotion read has no bearing on it. It still needs the id index named in the register; not built.
+
+### 6.4 Owner question 6: shell lots (answered from EA's code, built behind `SeedShell=0`)
+Vanilla [verified, docs/048 §4a]: story progression places a new household only in a habitable shell
+(`HasVirtualResidentialSlots`), through `Household.FindSuitableVirtualHome`: a weighted draw, then `VirtualMoveIn` and
+`PlaceInNPCDoor`. A shell has no capacity: the move-in only appends, a missing free door is ignored, and each filled
+slot lowers the shell's weight by one step but never to zero. So EA never stops using a shell because of its virtual
+residents. Births and adoptions (`AddSim`, `AddPet`) add to the household where it lives; no new home is looked for.
+
+Rule built: with `SeedShell=1` a shell is a slot also beside an EA household, and the generated household moves in
+virtually (never as the unit's own household). Default 0: the slot list and the population hash change in worlds with
+occupied shells. With 0 the old rule stays (a shell is a slot while `Lot.Household` is null, ordinary move-in).
+
+### 6.5 G-523 MH-1 read
+- 32 methods changed class; most went from c, u or s to a (a name rule had fired on a per-Sim or by-id walk).
+- Six methods are new in class b: `AcademicCourse.SocializeTone.Update`, `MagicMirror.Gossip.Run`,
+  `NpcParty.ChooseHostAndGuests`, and `GetCandidateHosts` of the masquerade, tailgating and victory parties.
+- **Open point:** `FarDesc.kPickSites` (the "no gaps" list of `Enable=1`) still has 64 entries, the CSV now 70 class b
+  methods. None of the six opens a gap as read: four work on the pool of the hooked `NpcParty.GetCandidateHosts`, the
+  academic one finds its Sims by id (the by-id hook loads a stored description back), the mirror reads live Sims only
+  [inferred from the read, not run]. Decide: add the six to `kPickSites` (then `Enable=1` stands down until they have
+  hooks) or note them as covered.
+- Two older entries looked wrong to the reader and were left: `Household.DestroyMermaidHousehold` (c, its three twins
+  are x) and `MiniSimDescription.RemoveMSD` (c, removes one Sim by id).
+
+### 6.6 Gates at 5f88d74
+`S3M_ROOT` = a sims3-modernization checkout beside this one with `tools/dbpf.ts` and `game-copy/assemblies`.
+
+| Gate | Result |
+|---|---|
+| native `build.cmd` (`/W4 /WX`) | `built ...atlas.asi (page core 0x8185382E, commit 5f88d74)` |
+| managed `node tools/build-mod.ts` | built |
+| `tools/selftest/*` | all rc 0; longroute 71 + 34 / 34, seedsims 54,607 + 17 / 17, the rest as §4; readable 9; terrainopt driver builds |
+| `native/atlas/test-*` | all rc 0 (heights 96, longroute 121, paint 24, pixels 60, predict 26, tilelocal 12, tiles 24) |
+| `native/atlas-oop/test/fd.ps1` | `all far description store checks passed` |
+| `icall-guard-check`, `selfcheck-standdown-check` | PASS, PASS (10 sites) |
+| `log-formats diff ref:origin/main root:.` | +21 added, 0 removed, 0 changed; 0 rules break (the checkout at hand holds 2 required rules, not the 2,987 of §4) |
+| `swap-target-check` | FAIL, the two `RebaseWalk.cs:971-972` lines, as on main (fixed on the slide branch) |
+| meta `AtlasSelfCheckScope` | FAIL, the same line as on main (§1.2) |
+
+### 6.7 Game jobs added by this pass
+T-L5b (docs/046 §4.12); the P3 queue with `levelMiss` 0 and one level compared (docs/048 §3a); a Bridgeport job with
+`SeedShell=1` (docs/048 §4a). None written, none run.
