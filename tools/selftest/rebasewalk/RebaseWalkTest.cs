@@ -527,9 +527,94 @@ static class RebaseWalkTest
     }
     static int Bits(float f) { return BitConverter.ToInt32(BitConverter.GetBytes(f), 0); }
 
+    // §8.8.46 RdLazy: split NOW / LATER, gate entries, slack order, dirty proof, equality with the atomic Apply
+    sealed class LazyHeap
+    {
+        public Fake.Holder H, S, N, L1, L2, L3, L4;
+        public List<object> Roots;
+        public Dictionary<object, Atlas.RebaseWalk.Place> Places = new Dictionary<object, Atlas.RebaseWalk.Place>();
+        public LazyHeap()
+        {
+            H = P(100); S = P(110); N = P(120); L1 = P(130); L2 = P(140); L3 = P(150); L4 = P(160);
+            H.mNext = S; L3.mNext = S;   // S is reachable from the household Sim and from L3: household first -> NOW
+            L1.mNext = L2;               // L1 reaches the root L2: shifting L1 shifts L2 (edge)
+            Roots = new List<object>(new object[] { L3, L1, L2, L4, N, H });   // household root last in the list on purpose
+            Pl(N, true, false, 10, 0, 1); Pl(L1, false, true, 900, 0, 2); Pl(L2, false, false, 50, 0, 3); Pl(L3, false, false, 500, 0, 4); Pl(L4, false, false, 700, 7, 5);
+            Pl(H, false, false, 999, 0, 6);   // Where says far for the household root: it must stay NOW anyway
+        }
+        static Fake.Holder P(float x) { Fake.Holder h = new Fake.Holder(); h.mPos = V(x); return h; }
+        void Pl(object o, bool now, bool vis, float dist, ulong lot, long cell) { Atlas.RebaseWalk.Place p = new Atlas.RebaseWalk.Place(); p.Now = now; p.Visible = vis; p.Dist = dist; p.Lot = lot; p.Cell = cell; Places[o] = p; }
+        public Atlas.RebaseWalk.Place Where(object r) { Atlas.RebaseWalk.Place p; return Places.TryGetValue(r, out p) ? p : null; }
+        public float[] Xs() { return new float[] { H.mPos.x, S.mPos.x, N.mPos.x, L1.mPos.x, L2.mPos.x, L3.mPos.x, L4.mPos.x }; }
+    }
+    static Atlas.RebaseWalk LazyWalk(LazyHeap h, bool lazy, FakePages pg, long[] clock)
+    {
+        Atlas.RebaseWalk w = New(0, 32); w.Record = true; w.KeepRoots = true; w.Lazy = lazy;
+        w.AddRow("shift Fake.Holder.mPos");
+        if (pg != null) { w.Span = pg.Span; w.StaticSpanOf = pg.StaticSpan; w.DirtyPages = pg.Read; }
+        if (clock != null) w.NowUs = delegate { return clock[0] += 1000; };   // every clock read is 1 ms later
+        w.Run(h.Roots, delegate(object r) { return ReferenceEquals(r, h.H); }, null);
+        return w;
+    }
+    static bool Shifted(Fake.Holder o, float x) { return o.mPos.x == x + 32; }
+    static void LazyShift()
+    {
+        // equality: NOW in the tick + LATER lazily = the atomic Apply, bit for bit
+        LazyHeap a = new LazyHeap(), b = new LazyHeap();
+        Atlas.RebaseWalk wa = LazyWalk(a, false, null, null), wb = LazyWalk(b, true, new FakePages(), null);
+        List<string> ka = wa.RecordedKeys(), kb = wb.RecordedKeys();
+        for (int i = 0; i < ka.Count; i++) ka[i] = ka[i].Substring(ka[i].IndexOf('/'));   // heap identities differ: compare field, index and value
+        for (int i = 0; i < kb.Count; i++) kb[i] = kb[i].Substring(kb[i].IndexOf('/'));
+        ka.Sort(StringComparer.Ordinal); kb.Sort(StringComparer.Ordinal);
+        bool same = ka.Count == kb.Count; for (int i = 0; same && i < ka.Count; i++) same = ka[i] == kb[i];
+        wb.Delta(b.Roots, delegate(object r) { return ReferenceEquals(r, b.H); }, -1);
+        int later = wb.Split(b.Where);
+        Chk(same && ka.Count == 7, "lazy: the lazy census records what the atomic one does (" + kb.Count + " vs " + ka.Count + ")");
+        Chk(wb.NowCount == 3 && later == 4 && wb.Pending == 4, "lazy: now = household root, what it reaches first (S), near N; later 4 (now " + wb.NowCount + ", later " + later + ")");
+        Chk(!wb.IsPending(b.H) && !wb.IsPending(b.S), "lazy: household roots are always NOW, even when Where calls them far");
+        wa.Apply(); wb.Apply();
+        Chk(Shifted(b.H, 100) && Shifted(b.S, 110) && Shifted(b.N, 120) && b.L1.mPos.x == 130 && b.L3.mPos.x == 150, "lazy: Apply shifts NOW only in the tick");
+        wb.ShiftAll();
+        float[] xa = a.Xs(), xb = b.Xs(); bool bits = true; for (int i = 0; i < xa.Length; i++) bits &= BitConverter.ToInt32(BitConverter.GetBytes(xa[i]), 0) == BitConverter.ToInt32(BitConverter.GetBytes(xb[i]), 0);
+        Chk(bits && wb.Pending == 0 && wb.Moved == wa.Moved, "lazy: now + lazy later equals the atomic Apply bit for bit (moved " + wb.Moved + " vs " + wa.Moved + ")");
+
+        // slack order: visible first, then nearest to a household Sim; no slack = no shifting
+        LazyHeap o = new LazyHeap(); o.L1.mNext = null;   // no edge here: the order alone
+        long[] clock = { 0 };
+        Atlas.RebaseWalk wo = LazyWalk(o, true, new FakePages(), clock); wo.Split(o.Where); wo.Apply();
+        int left = wo.Pending;
+        wo.LazyTick(0, 500); wo.LazyTick(400, 500);
+        Chk(wo.Pending == left && wo.LazyNoSlackTicks == 2 && o.L1.mPos.x == 130, "lazy: no slack (0, 400 us < 500 us floor): nothing shifted in the tick");
+        string seq = "";
+        for (int t = 0; t < 4 && wo.Pending > 0; t++)
+        {
+            wo.LazyTick(1000, 500);
+            seq += (Shifted(o.L1, 130) ? "1" : "-") + (Shifted(o.L2, 140) ? "2" : "-") + (Shifted(o.L3, 150) ? "3" : "-") + (Shifted(o.L4, 160) ? "4" : "-") + " ";
+        }
+        Chk(seq == "1--- 12-- 123- 1234 ", "lazy: slack order visible first, then nearest (" + seq.Trim() + ")");
+
+        // gate entries: every swap entry with a pending root shifts it first; a reader through the swap sees the new value
+        LazyHeap g = new LazyHeap();
+        Atlas.RebaseWalk wg = LazyWalk(g, true, new FakePages(), null); wg.Split(g.Where); wg.Apply();
+        float r1 = FakeSwap(delegate { wg.TouchRoot(g.L1); }, delegate { return g.L1.mNext.mPos.x; });   // interaction / route on L1, reading through it into L2
+        float r4 = FakeSwap(delegate { wg.TouchLot(7); }, delegate { return g.L4.mPos.x; });              // page-out check / route end on lot 7
+        float r3 = FakeSwap(delegate { wg.TouchCell(4); }, delegate { return g.L3.mPos.x; });             // a route through cell 4
+        Chk(r1 == 172 && r4 == 192 && r3 == 182 && wg.Pending == 0 && wg.LazyDemand == 4, "lazy: reads through every fake gate entry see the shifted value (" + r1 + ", " + r4 + ", " + r3 + "; demand " + wg.LazyDemand + ")");
+
+        // dirty proof: a written page shifts its pending root at once (no slack); a value already new or rewritten is left
+        LazyHeap d = new LazyHeap(); FakePages pd = new FakePages();
+        Atlas.RebaseWalk wd = LazyWalk(d, true, pd, null); wd.Split(d.Where); wd.Apply();
+        pd.Write(d.L3); wd.LazyTick(0, 500);
+        Chk(Shifted(d.L3, 150) && !wd.IsPending(d.L3) && wd.LazyDirty == 1 && wd.IsPending(d.L4), "lazy: a written page of a pending holder shifts it at once, without slack");
+        d.L4.mPos = new Sims3.SimIFace.Vector3(192, 0, 160); d.L2.mPos = V(777); wd.ShiftAll();   // L4: recorded + step (x only)
+        Chk(d.L4.mPos.x == 192 && d.L2.mPos.x == 777 && wd.LazyAlready == 1 && wd.LazyRewritten == 1, "lazy: a value already at recorded + step or rewritten after the slide is left as it is (" + wd.LazyLine() + ")");
+    }
+    static float FakeSwap(Action shiftFirst, Func<float> reader) { shiftFirst(); return reader(); }
+
     static int Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "bench") return Bench();
+        if (args.Length > 0 && args[0] == "lazy") { LazyShift(); Console.WriteLine("rebasewalk lazy: " + (sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)"); return sFails == 0 ? 0 : 1; }   // §8.8.46 mutation runs
         if (args.Length > 0 && args[0] == "late") { LateHolders(); Idle(); Console.WriteLine("rebasewalk late/idle: " + (sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)"); return sFails == 0 ? 0 : 1; }   // §8.8.45 mutation runs
         DeltaTick();
         Fake.Holder a = new Fake.Holder(), b = new Fake.Holder();
@@ -681,6 +766,7 @@ static class RebaseWalkTest
         Sentinels();
         Registry();
         LateHolders();
+        LazyShift();
         Idle();
         Console.WriteLine("rebasewalk selftest: " + (sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)");
         return sFails == 0 ? 0 : 1;

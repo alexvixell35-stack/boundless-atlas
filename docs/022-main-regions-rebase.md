@@ -4831,6 +4831,76 @@ reverted): no re-visit (4 FAIL), no record drop (duplicates, 5 FAIL), no idle fl
 §8.8.39 (5 ms shift, 12 ms slice) are machine-load sensitive. Package built with a build-only stub of the five icall
 registrations (tools/icall-guard-check.ts refuses externs no native table registers until the native branch merges).
 
+### 8.8.46 Rd lazy shift (managed) (branch `feature/rd-gaps-1204`, 2026-12-04; offline only, no game run)
+
+Gap 2 of docs/handoff/rd-late-holders-lazy-shift-1204.md. Switch `[Rebase] RdLazy` (read-back `RebaseNative.Window(26)`,
+native `feature/rd-dirty-native-1204`, default 0). Used only when native rebase >= 18 (`kDirtyVersion`), RdDelta=1, the
+RdDirty watch is armed (§8.8.45) and all four CrossGate route hooks are in (`Fog.AllHooked`, needs `[Rings] CrossGate=1`);
+otherwise one line `Rd lazy: off (<why>): every holder shifts in the tick` and today's atomic Apply. Round trips and
+identity runs never go lazy. RdLazy=0: the census, the tick and Apply are exactly §8.8.45; only the cost line text changes.
+
+**Census.** With RdLazy the census (`RebaseWalk.Lazy`) walks the household-scope roots (RootScope) first and drains them
+before the other roots, so every object a household, selected or unknown-scope Sim reaches is attributed to it (first sight
+wins; `Work.Root`, `Rec.Root`, `Rec.Hh`). When a walk from one root meets an object first reached from another root it
+records an edge (root -> root); a shared empty array (every empty `List<T>` shares one) records none [verified offline: without that rule the fake heap's empty lists made every root NOW]. The recorded set is the same as the atomic census [verified offline: RecordedKeys equal];
+the order can change which parent's `keyed` flag an object inherits [inferred: a refuse row may appear or vanish; the
+refusal rule is unchanged].
+
+**Split** (slide tick, after `Delta(-1)`, before the native slide, timed into `Rd tick`). NOW = a root with any
+household-flag holder (household roots are NOW whatever the classifier says), a static's Type, a root owning an object of
+unknown page span (no dirty proof possible), a root the classifier calls in use: a non-household Sim with a current
+interaction or a route (not idle), any game object within `kLazyNearM` 64 m of a household Sim or of the camera target
+[inferred: interaction reach plus margin; tune by measurement]; and every root a non-static NOW root reaches through the
+edges. Edges from statics are not followed (they reach most of the heap). LATER = the rest, kept by root with its lot
+(lot id, world lot 0) and its 64 m gate cell in the new frame. Order: visible first (camera target within `kLazyViewM`
+256 m), then nearest to a household Sim. The SplitRender cull list is native only (no managed reader), so "in view" is the
+camera-target distance [inferred proxy]. Apply then shifts NOW only.
+
+**Pending.** After the commit the write watch is disarmed and re-armed (the union now starts at the commit; superset: a page
+written earlier and not reset by the GC is reported too and only shifts its root early). Re-arm failure: everything shifts
+in the tick (logged). A root shifts with every pending root its edges reach. Shift paths:
+- Gate entries (shift first, then the call goes through; never refused, never held): `Fog.cs` FgSimRouteHook,
+  FgCarRouteHook, FgBoatRouteHook, FgHouseboatRouteHook (`Rebase.LazyRoute`: the mover, its driver, the 3 x 3 cells around
+  every 4 m path sample, the end lot, the lot the Sim stands on; before the CrossGate check, so it runs whether or not a
+  cloud holds the route); `PagedLots.Committed` (`Rebase.LazyLot`: page-out and drop of a lot); the `rebase` save gate
+  (`LazyFlush`: save and travel-start shift everything first); the start of the next rebase command (flush). World start /
+  quit drops the records (`ForgetTypes`). A gate entry that throws shifts everything.
+- Dirty proof: every rebase task tick (with or without slack) reads the watch; a pending root with an object on a written
+  page shifts at once.
+- Slack: the rebase task sleeps one tick instead of ten while holders are pending; with RdIdle the slack is one reading of
+  `IdleGate.Once` per tick (own work added back, `EndWork`), else the fixed 33 ms rule; under the 0.5 ms floor no pending
+  holder shifts in that tick; otherwise roots in order until the budget is spent.
+
+**Each holder** shifts by the value it holds when its root is shifted (`ShiftOne`): the recorded bits -> recorded + step
+(what Apply writes, so NOW + lazy LATER equals the atomic Apply bit for bit [verified offline]); recorded + step -> already
+in the new frame, left (`already`); any other value -> written by sim code after the slide, left (`rewritten`); gone ->
+counted. Today's Refresh rules (left window, inexact, dropped column) decide whether a shift can be applied before the
+commit; after the commit a rewritten value needs no shift, so none of them applies and nothing is refused or marked
+damaged. The rule is right when the writer read new-frame data, which every gated path guarantees; a writer that read a
+pending holder through an ungated path wrote an old-frame value that stays [inferred gap, below].
+
+**Logs.** Cost line: `now N, later L, pending at commit P` (lazy off: `now N, later 0, pending at commit 0`; refused or
+round trip: zeros). `Rd lazy: now N, later L holders pending behind the gate (...)` at the commit; `Rd lazy: shifted K
+pending in slack, D on demand, D2 by dirty page, left P (already .., rewritten .., gone ..; slack ticks .., no-slack ticks
+..), wait W ms` every ~5 s and when pending hits 0 (`done in T ms`; the watch is then disarmed).
+
+**Not covered [inferred, unproven]:** reads that reach a LATER holder without a route, a page-out, a save or a write: a
+far NPC's or object's own task or alarm running code on its own holders (an idle NPC is LATER; a busy one is NOW), global
+code iterating through statics (story progression, situations, autonomy scoring of a far target before its route), an
+interaction that runs without routing (phone, social at range). These read the old frame until the root's slack, dirty or
+gate shift. No interaction swap exists in Atlas to hook. How much stays LATER on a real heap (edges through shared lots and
+households may make most roots NOW) and the split's tick cost (one Position read per distinct root) are not measured.
+
+Self-check `tools/selftest/rebasewalk` (argument `lazy` runs only these): 10 checks PASS (fake heap with a household root
+listed last, a shared object, an edge, lots, cells, fake pages, fake clock): lazy census = atomic census; household root
+NOW although the classifier calls it far; Apply shifts NOW only; NOW + ShiftAll = atomic bit for bit; no slack (0, 400 us
+under the 500 us floor) shifts nothing; slack order visible first then nearest; root, lot and cell gate entries each make
+a reader through them see the shifted value (an edge pulls the reached root along); a written page shifts its root with no
+slack; already-new and rewritten values are left. Mutation proofs (each reverted): skip the gate-entry shift (1 FAIL), reverse the order (1 FAIL), household root in LATER
+(5 FAIL), ignore the idle floor (3 FAIL). Full run 99 checks PASS; the §8.8.39 5 ms atomic-shift timing check is load
+sensitive (one run during the mutation work read 5.7 ms and failed; the rerun passed). Package built with the same
+build-only stub of the five rebase 18 icall registrations as §8.8.45 (not committed).
+
 ### 8.8.41 R-9 strip built ahead, bounded per frame (branch `feature/strip-prebuild-1204`, 2026-12-04; built, offline only, no game run)
 
 Risk 2 of the slide speedups (handoff `docs/handoff/slide-speedups-1204.md` step 8): with StripBackground=1 the entered
