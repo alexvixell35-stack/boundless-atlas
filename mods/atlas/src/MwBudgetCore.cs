@@ -10,7 +10,8 @@
 //   Order (§5): required tiers always (never a household cut; Pressure says they do not fit); grow the render distance
 //     back, then the camera window, then the secondaries smallest first, one tier step each; shrink in reverse.
 //   Limits: grow only when B stays above +100 MB after it; shrink after B < 0 for 10 s; one tier step per window per
-//     20 s; one strip or tile cut per slot per 5 s (TryCut); nothing optional while Busy (slide, save, travel, CAS, build).
+//     20 s; one strip or tile cut per slot per 5 s (TryCut); nothing optional while Busy (slide, save, travel, CAS, build);
+//     a slide limited to one slot (BusySlot, MW-2) holds that window's optional steps and cuts only.
 //   Fog follows the camera window's render radius R: start R - 128 m, end R + 256 m; the stand-in ring starts at R.
 // Household rule: a window never goes below its required tier (the tier its household Sims' extent needs), whatever B.
 // Logging only today (MultiWindow.cs, [MultiWindow] Budget=1): the tiers it picks are logged, not applied.
@@ -53,7 +54,8 @@ namespace Atlas
         {
             public int FreeBlockMB, GrowthMB;   // largest free block; commit growth since load; -1 = unknown
             public int QueueLots;               // lots queued for page-in and not live yet
-            public bool Busy;                   // a slide of a slot, a save, a travel, CAS or build mode
+            public bool Busy;                   // a slide of the whole window, a save, a travel, CAS or build mode
+            public int BusySlot;                // MW-2: the one slot (location id) a running slide is limited to; 0 = none. Only that window's optional steps and cuts wait
             public long NowMs;
         }
 
@@ -91,6 +93,8 @@ namespace Atlas
             public int BudgetMB, RenderCutM, Pockets;
             public bool Known, Pressure;
             public int Grows, Shrinks, Limited;
+            public int BusySlot;   // as of the last Update (Inputs.BusySlot)
+            bool SlideOf(Win w) { return BusySlot != 0 && w != null && w.Id == BusySlot; }
             long mNegSince = -1;
 
             public Win Find(int id) { foreach (Win w in Wins) if (w.Id == id) return w; return null; }
@@ -117,6 +121,7 @@ namespace Atlas
             bool TryGrow(Win w, int to, long now, bool fresh, Fits fits, ref float spent)
             {
                 Win clock = w ?? Camera();
+                if (SlideOf(clock)) return false;   // its slot is sliding: the step waits, the other windows go on
                 int oldTier = w != null ? w.Tier : 0, oldCut = RenderCutM;
                 if (w != null && to <= w.Tier) return false;
                 if (!fresh && now - clock.LastStepMs < kStepGapMs) { Limited++; return false; }
@@ -135,6 +140,7 @@ namespace Atlas
             public void Update(Inputs inp, List<Loc> locs, int pockets, int loneMaxTier, Fits fits)
             {
                 int raw;
+                BusySlot = inp.BusySlot;
                 Known = Budget(inp, out raw);
                 PendingMB = Math.Max(0, inp.QueueLots) * Lerp(kLotLo, kLotHi, Rate);
                 BudgetMB = Known ? raw - (int)Math.Ceiling(PendingMB) : 0;
@@ -200,8 +206,9 @@ namespace Atlas
             {
                 Win pick = null;
                 foreach (Win w in Wins)
-                    if (!w.Camera && w.Tier > w.Required && (pick == null || w.Tier > pick.Tier || (w.Tier == pick.Tier && w.Id > pick.Id))) pick = w;
+                    if (!w.Camera && !SlideOf(w) && w.Tier > w.Required && (pick == null || w.Tier > pick.Tier || (w.Tier == pick.Tier && w.Id > pick.Id))) pick = w;
                 Win cam = Camera();
+                if (SlideOf(cam)) cam = null;   // the camera slot is sliding: neither its tier nor its render radius steps
                 if (pick == null && cam != null && cam.Tier > cam.Normal) pick = cam;
                 if (pick != null)
                 {
@@ -220,7 +227,7 @@ namespace Atlas
             public bool TryCut(int id, long now)
             {
                 Win w = Find(id);
-                if (w == null || now - w.LastCutMs < kCutGapMs) return false;
+                if (w == null || SlideOf(w) || now - w.LastCutMs < kCutGapMs) return false;
                 w.LastCutMs = now;
                 return true;
             }

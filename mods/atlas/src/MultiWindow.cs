@@ -217,7 +217,8 @@ namespace Atlas
         {
             try
             {
-                return GameStates.IsLiveState && !GameStates.IsCasState && !GameStates.IsBuildBuyLikeState && !Rebase.Busy
+                // MW-2: a slide limited to one slot stops that slot only (Budget: Inputs.BusySlot); any other command stops the sample
+                return GameStates.IsLiveState && !GameStates.IsCasState && !GameStates.IsBuildBuyLikeState && (!Rebase.Busy || Rebase.SlideSlot > 0)
                     && Sims3.Gameplay.Gameflow.CurrentGameSpeed != Sims3.SimIFace.Gameflow.GameSpeed.Pause;
             }
             catch (Exception) { return false; }
@@ -446,7 +447,8 @@ namespace Atlas
             int queue = 0;
             if (mPager && mMap != null)
                 foreach (MwPageCore.Pick p in mPage.Queue) { MwPageCore.Square s = mMap.At(p.Key); if (s != null) queue += s.Lots.Count; }
-            MwBudgetCore.Inputs inp = new MwBudgetCore.Inputs { FreeBlockMB = free, GrowthMB = commit >= 0 && mCommit0 >= 0 ? Math.Max(0, commit - mCommit0) : -1, QueueLots = queue, NowMs = mBudgetNow };
+            MwBudgetCore.Inputs inp = new MwBudgetCore.Inputs { FreeBlockMB = free, GrowthMB = commit >= 0 && mCommit0 >= 0 ? Math.Max(0, commit - mCommit0) : -1, QueueLots = queue, NowMs = mBudgetNow,
+                BusySlot = Rebase.Busy ? Rebase.SlideSlot : 0 };
             int q = Math.Max(512, Math.Min(plan.QX, plan.QZ) * (int)MwSlotsCore.kCellM);   // the whole Q
             List<MwBudgetCore.Loc> locs = new List<MwBudgetCore.Loc>();
             foreach (MwTrackCore.Location l in mTrack.Locations)

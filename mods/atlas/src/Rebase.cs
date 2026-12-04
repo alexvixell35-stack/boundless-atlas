@@ -164,6 +164,9 @@ namespace Atlas
         static string sQueued, sResult, sCommand;
         static bool sBusy;
         internal static bool Busy { get { return sBusy || sQueued != null; } }   // Born.Tick starts no page-in meanwhile (F4, G-632)
+        // MW-2: the one slot the slides are limited to (the armed mask's, when it is part of the grid); 0 = the whole
+        // window, so a running command holds every slot, as before. Callers ask it only while Busy.
+        internal static int SlideSlot { get { return AtlasNative.Has(AtlasNative.kMultiWindow) && MultiWindowNative.Switch("Version") >= 7 ? MultiWindowNative.Mask(-1, 0, 0, 0, 0) : 0; } }
 
         public static void Say(string line) { if (AtlasNative.Has(AtlasNative.kRebase)) { try { RebaseNative.Log(line); } catch (Exception) { } } }
 

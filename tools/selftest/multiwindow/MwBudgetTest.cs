@@ -135,6 +135,37 @@ static partial class MwTest
         Chk(!c.Known && c.Find(1).Tier == 2048 && c.Find(2).Tier == 1024 && c.Shrinks == 0, "budget: unknown B: normal tiers, no optional step");
         Chk(c.TryCut(2, 1000) && !c.TryCut(2, 5999) && c.TryCut(2, 6000) && c.TryCut(1, 6000) && !c.TryCut(9, 0), "budget: one strip or tile cut per slot per 5 s");
 
+        // ---- MW-2: a slide limited to one slot holds that window only ----
+        c.Clear(); c.Rate = 0;
+        List<MwBudgetCore.Loc> bPair = BLs(BL(1, true, 2048), BL(2, false, 512), BL(3, false, 512));
+        MwBudgetCore.Inputs bBs = In(0, 3000, 0); bBs.BusySlot = 3;
+        c.Update(bBs, bPair, 0, 4096, null);
+        Chk(c.Find(3).Tier == 512 && c.Find(2).Tier > 512 && c.BusySlot == 3, "budget: the sliding slot keeps its tier, the other windows grow: " + c.Describe());
+        Chk(!c.TryCut(3, 100000) && c.TryCut(2, 100000) && c.TryCut(1, 100000), "budget: no strip or tile cut in the sliding slot, the others cut");
+        c.Update(In(30000, 3000, 0), bPair, 0, 4096, null);
+        Chk(c.Find(3).Tier > 512 && c.BusySlot == 0 && c.TryCut(3, 200000), "budget: the slide over: the slot steps and cuts again");
+        // shrink: the largest optional secondary is the sliding one, so the next one steps down
+        c.Clear(); c.Rate = 1;
+        List<MwBudgetCore.Loc> bSh = BLs(BL(1, true, 2048), BL(2, false, 512), BL(3, false, 512));
+        c.Update(In(0, 5000, 0), bSh, 0, 4096, null);
+        c.Update(In(30000, 5000, 0), bSh, 0, 4096, null);
+        int bt2 = c.Find(2).Tier, bt3 = c.Find(3).Tier;
+        MwBudgetCore.Inputs bLow = In(60000, 100, 0); bLow.BusySlot = 3;
+        c.Update(bLow, bSh, 0, 4096, null);
+        bLow.NowMs = 71000; c.Update(bLow, bSh, 0, 4096, null);
+        Chk(bt2 > 512 && bt3 >= bt2 && c.Find(3).Tier == bt3 && c.Find(2).Tier < bt2 && c.Shrinks == 1, "budget: a shrink skips the sliding slot and takes the next window: " + c.Describe());
+        // the camera slot slides: neither its tier nor its render radius steps, B short or not
+        c.Clear(); c.Rate = 1;
+        List<MwBudgetCore.Loc> bLone = BLs(BL(1, true, 512));
+        MwBudgetCore.Inputs bCb = In(0, 5000, 0); bCb.BusySlot = 1;
+        c.Update(bCb, bLone, 0, 4096, null);
+        Chk(c.Find(1).Tier == 512 && c.Grows == 0, "budget: the camera slot slides: no grow, not even a new window's first sizing");
+        for (int k = 0; k < 4; k++) c.Update(In(1000 + 20000 * k, 5000, 0), bLone, 0, 4096, null);   // 512 -> 4096, a step per 20 s
+        int bCam = c.Find(1).Tier;
+        MwBudgetCore.Inputs bCl = In(100000, 100, 0); bCl.BusySlot = 1;
+        c.Update(bCl, bLone, 0, 4096, null); bCl.NowMs = 111000; c.Update(bCl, bLone, 0, 4096, null);
+        Chk(bCam == 4096 && c.Find(1).Tier == bCam && c.RenderCutM == 0 && c.Shrinks == 0, "budget: the camera slot slides: no shrink of its tier or render radius");
+
         // ---- fuzz: tiers never below required, the mark never falls, live never above it ----
         Random rnd = new Random(572);
         int bad = 0;
