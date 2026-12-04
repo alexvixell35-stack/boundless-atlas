@@ -196,3 +196,29 @@ fault marks the session damaged. No new address. Rebase self-check 1045 (3 new).
 Native build 0 warnings; managed build; rebase self-check PASS 1045 x 4; meta scope PASS (15 self-checks, 0 leaks);
 `tools/selftest/*` all PASS, with recloud, tilepage and pageset from the merge; icall-guard, standdown-check,
 swap-target-check PASS; log-formats diff against main: added only, 0 removed, 0 changed.
+
+## 7. Third pass (2026-12-04, with the game image and the decompile at hand)
+
+### 7.1 G-695 lots: the static read is done, the build is not
+Read on a scratch copy of Steam 1.67 `TS3W.exe` (stamp and size checked), written up in docs/036 §13. Nothing wired.
+- `LoadLots 0xC678D0` makes no lot [verified]. Top nodes come from the list reader `0xC66310`, a layer's lots from the
+  layer header reader `0xAAA190`; both make a node with the factory `0xC64420(WM, kind, name, id)` (lot: `0x4C0` bytes,
+  constructor `0xAC19F0`). §6.2's "allocation, constructor, list insert" is answered there.
+- The load context that vtable `+0x18` takes is six fields (`0xC6DF00`): package, two caller arguments, the package's
+  `+0x28` answer, the per-lot-file byte, the I/O set. P1's page-in already builds the package, set and reader.
+- `Lot_Load 0xACF520(lot, ctx, id, 0)` reads record type `0xD063545B` with the lot id as instance. A layer loads its
+  children through `0xC71BB0`.
+- EA makes lots at run time only empty (`0xACEB20`: houseboat `0x792CA0`, a tool at `0xD419AD`). No code calls `+0x18`
+  after a world load.
+
+**Not built. Exact blockers (docs/036 §13 B1-B5):** B1 the record is in the region's own frame and `Lot_Load` builds
+the shell there at once (`0xAABCA0`, renderer `0xAB4A20`, events at `0xACF78B`); B2 `BornThunk` skips only while a
+world load runs (`WM+0x41` 0), so a late `+0x18` would load every object at once (`0x0106528C` -> `0xC70320`); B3 object
+ids of two region files are not known to be disjoint (`0xC64230` registers world-wide); B4 the steps after the load
+(`0xC63180`, `0xC5FB80`, `0xC6AEB0`; run-time create: `0x835110`, `0xAB22B0`, `0xC645F0`) are unread; B5 the factory and
+`+0x18` have never run after a world load. A wrong guess in B1 or B2 puts a lot on top of loaded land or loads a
+second region's objects under live ids, so no call was wired, not even behind a switch.
+
+**Next:** B1 (a shifted record in a temporary package, or a one-lot form of the rebase lot pass), B2 (shell-create
+flag in the thunk, born entry with the region file and its shift as page source), then a probe behind a default-off
+switch on a one-lot region file (J11). Item 2 of §1 stays "unbuilt"; §6.2 is superseded by this.

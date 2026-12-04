@@ -338,3 +338,55 @@ first: whether the post-load of any record depends on its position in the stream
 I-036-4 of the first pass (net gain about zero per round trip) is void under the relaxed rule.
 
 Review of 2026-11-27 (`bugfix/atlas-review-main-1127`, offline only): F3 manifest for 0-lot saves (G-631), F4 the lot of a page-in in flight is no empty shell for the rebase and the rebase gate refuses while one runs (G-632), F13 imposter dirty byte put back (G-636), F17 a world quit stops the page-in loop before it writes lot fields (G-638).
+
+## 13. Where a lot shell comes from, and what a late shell needs (2026-12-04, static, G-695)
+
+Read for the slide: an entered column needs lot shells for lots of another region file. Capstone on a scratch copy of
+Steam 1.67 `TS3W.exe` (link stamp `0x52DEC247`, image size `0xE5A000` checked), xref scan of direct calls. No game run,
+nothing wired, no address added to the code.
+
+**`LoadLots 0xC678D0` makes no lot.** It loads nodes that already hang in the world tree `WM+0x9C` [verified]:
+
+| Step | Address | What | Tag |
+|---|---|---|---|
+| Node list | `0xC66310(WM, package, a2)` (only call `0xC67917`) | reads the list resource (key at `0x011843C0`, version up to 2): count, then per entry an id (u64, `0x4DD660`) and a kind (u32); makes each node with the factory and pushes it into `WM+0x9C` (`0xD53DB0`); `WM+0xAC` = first node; then the world layer `WM+0xB0` | [verified] |
+| Layer children | `0xAAA190` (only call `0xAAA448`, inside the layer pre-pass `0xAAA360`) | the layer header's entries (`tools/world-lots-inject.ts` has the format): factory per entry, `child+0x10` = the layer, push into the layer's child vector (`0x8B70E0` grows it) | [verified] |
+| Factory | `0xC64420(WM, kind, name, idLo, idHi)` (`ret 0x10`; six callers: `0xAAA2D4`, `0xAFF0A6`, `0xC65FD2`, `0xC6647D`, `0xD43392`, `0xD44A76`) | kind 1: `0x4C0` bytes, 16-byte aligned (`0x4E3FB0`, tag "Lot/ObjMgr - Lot"), constructor `0xAC19F0(mem, WM)`; kind 2: `0xB8` bytes, constructor `0xAA9370`. Then the id through vtable `+0x60`, `0xC6F1B0(node, name)` when a name is given, `0xC64230(node)` | [verified] |
+| Load context | on `LoadLots`' stack; `0xC6DF00(ctx, ioSet, reader)` | `ctx+0x00` package, `+0x04` and `+0x0C` the caller's two arguments, `+0x08` the package's vtable `+0x28` answer, `+0x10` byte "each lot has its own file" (set when `WM+0x44` is 0), `+0x14` the I/O set (`0x936EB0`, filled by `0x9375A0(set, reader, 0)`, reader `0x7D3C30`). The same set and reader P1's page-in builds | [verified] |
+| Pass 1 | `0xAAA360(layer, ctx, slot)` | layers only (vtable `+0x40` answers 2): header and children | [verified] |
+| Pass 2 | layers `0xAA9050(layer, ctx, slot)`: first `0xC71BB0(layer, ctx)`, which calls vtable `+0x18` of every child (a nested layer: `0xAAA460`; a lot: `0xACF9D0`), then the layer's own objects; top-level lots vtable `+0x18` at `0xC67D0F`. `0xACF9D0(lot, ctx)` -> `Lot_Load 0xACF520(lot, ctx, lot+0x48, lot+0x4C, 0)` | the lot reads its record: key (instance = the lot id at `lot+0x48`, type `0xD063545B`, group 0) from `ctx+0x00`, or from its own file (`0xC713C0`) when `ctx+0x10` is set; the package is kept in `lot+0x70` | [verified] |
+| Failed node | `0xC65A20(WM, node, 1)` (four callers) | every node whose load answered 0 is taken out of the tree | [verified] call; effect [inferred] |
+| After the lots | `0xC6D269` on: `0xC63180`, a callback `0xC5FB80` through `0x9395F0`, a job with `0xC6AEB0` | world-wide steps of the world load | [verified] calls; what each does is unread |
+
+**EA's own run-time lot creates** take no stream [verified]: the lot constructor `0xAC19F0` has four callers, the
+factory, the old list reader `0xC66202`, `World_CreateHouseboatLotImpl 0x792CA0` (internal call table `0x01162D60`) and a
+tool function at `0xD419AD`. Both run-time creates go on with `0xACEB20` (width, height, placement, lot type; three
+callers: `0x792D66`, `0xA48DE8`, `0xD419FD`): an empty lot. The houseboat create then adds the lot to a layer through
+the layer's vtable `+0x44` (`0xAAA080`), posts the lot-added events (`0x78F2B0`, `0x792140`), adds the lot to routing
+(`0x835110`) and ends in `0xAB22B0` and `0xC645F0`. No code outside the world load calls lot vtable `+0x18`: a lot with
+walls, floors and levels (the lot record) is only ever made by `Lot_Load` during a world load [verified for direct
+calls; the virtual calls of `+0x18` read here are `0xC67D0F` in `LoadLots` and `0xC71C03` in the layer's child loop].
+
+**The script half follows EA's events** [verified, decompile]: `LotManager` subscribes to `World.OnLotAddedEventHandler`
+and `World.OnAddLotPostLoadCallback`; no script call makes a lot except `World.CreateHouseboatLot`.
+
+**Recipe for one late shell** (not built):
+
+1. Open the region file as P1's page-in opens a page (read-only package, I/O set, reader).
+2. Find or make the parent layer; node = factory (kind 1, no name, the lot's id); add a reference (vtable `+0x00`);
+   `node+0x10` = layer; push into the layer's child vector.
+3. Context = the six fields above with `+0x10` = 0; call the lot's vtable `+0x18`. On 0: `0xC65A20`.
+4. `Lot_FinishLoad` runs inside when `lot+0x74` is set and reaches the object load `+0x24`, where `BornThunk` sits.
+
+**Why it is not built (exact blockers).**
+
+| # | Blocker | Addresses | Tag |
+|---|---|---|---|
+| B1 | **Frame.** A region file's lot record holds that region's own coordinates. `Lot_Load` would build the shell (record read `0xAABCA0`, `0xAC68D0`, renderer `0xAB4A20`, events `0x78F2B0` at `0xACF78B`) on top of the window's own land, before any shift can run. Needed: the record shifted before the load (a rewritten record in a temporary package; the stitcher already moves lot records offline), or a one-lot form of the rebase lot pass run before the events are handled | `0xACF520` | [inferred]: the record frame is not read |
+| B2 | **Born skip at run time.** `BornThunk` skips only while a world load runs (`WM+0x41` is 0) and the script context is per lot (`+0x42` is 0). After the load `WM+0x41` is 1, so EA would load every object of the new lot at once, in the region's frame, with the region file's object ids. Needed: a shell-create flag in the thunk, and a born list entry whose page source is the region file with its own shift record | `0x0106528C`, `0xC70320` | [verified] rule in `born.inl`; the script context's state for a second package is unread |
+| B3 | **Ids.** Lot ids of the set's regions are unique (docs/065); object ids of two region files are not known to be disjoint, and the factory's `0xC64230` and the object load register ids world-wide | `0xC64230` | [inferred] |
+| B4 | **Steps after the load.** Which of the world load's later steps (`0xC63180`, `0xC5FB80`, `0xC6AEB0`) and of EA's run-time create (`0x835110` routing add, `0xAB22B0`, `0xC645F0`) one late lot needs is unread; the entered column has no routing either (handoff slide-next-1204 §6.3) | as named | unread |
+| B5 | **Never run.** The factory and vtable `+0x18` have never been called after a world load, by EA or by us. Everything above is a static read; the first run needs a probe job on a test world, not the release set | - | - |
+
+Order to build: B1 (decide: rewritten record or one-lot shift), B2, a probe behind a default-off switch on a one-lot
+region file (J11 of the slide handoff), then B3 / B4 from what the probe shows.
