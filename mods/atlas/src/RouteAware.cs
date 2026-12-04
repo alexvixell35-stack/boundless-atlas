@@ -20,6 +20,7 @@ using System;
 using System.Collections.Generic;
 using Sims3.Gameplay.Abstracts;
 using Sims3.Gameplay.Actors;
+using Sims3.Gameplay.CAS;
 using Sims3.Gameplay;
 using Sims3.Gameplay.Core;
 using Sims3.SimIFace;
@@ -43,6 +44,7 @@ namespace Atlas
         static readonly Dictionary<ulong, bool> sNeeded = new Dictionary<ulong, bool>();   // lots a route needs: left routable
         static readonly List<ulong> sFresh = new List<ulong>();                          // marked since the last Tick: replan through routes
         internal static readonly RouteAwareCore.Deferral sDefer = new RouteAwareCore.Deferral();
+        static int sAroundNpc, sAroundHh;
         static int sOn = -1, sMarked, sUnmarked, sPushNpc, sPushHh, sStillThrough, sIgnored, sNoWayNpc, sNoWayHh, sPriorityIn, sFaults, sTicks, sLastIn;
         static string sLastWhy;
 
@@ -83,6 +85,7 @@ namespace Atlas
                 Rec c = new Rec(); c.R = r; c.Sim = sim; c.Vehicle = vehicle; c.Household = sim == null || Fog.HouseholdOf(sim);
                 Sample(c);
                 sRoutes[owner] = c;
+                if (c.N > 1 && AroundAtStart(c)) { if (c.Household) sAroundHh++; else sAroundNpc++; Line(c.Household, "p1 routeaware: route of sim 0x" + (sim == null ? 0UL : sim.ObjectId.Value).ToString("X16") + " planned around a marked lot (household=" + (c.Household ? 1 : 0) + ")"); }
                 return owner;
             }
             catch (Exception e) { Fault("begin", e); return null; }
@@ -118,6 +121,75 @@ namespace Atlas
                 Line(hh, "p1 routeaware: lot 0x" + lot.LotId.ToString("X16") + " is the only way for a route (household=" + (hh ? 1 : 0) + "): mark dropped, replan " + (r.PlanResult.Succeeded() ? "ok" : "FAILED"));
                 return;
             }
+        }
+
+        // the straight line start -> end crosses a marked lot and the planned path does not: EA planned around our mark
+        static bool AroundAtStart(Rec c)
+        {
+            float[] lx = { c.Px[0], c.Px[c.N - 1] }, lz = { c.Pz[0], c.Pz[c.N - 1] };
+            float[] sx = new float[64], sz = new float[64];
+            for (int i = 0; i < 64; i++) { float t = i / 63f; sx[i] = lx[0] + (lx[1] - lx[0]) * t; sz[i] = lz[0] + (lz[1] - lz[0]) * t; }
+            foreach (object o in LotManager.AllLots)
+            {
+                Lot lot = o as Lot;
+                float[] xs, zs;
+                if (lot == null || !sMarks.Has(lot.LotId) || !Rect(lot, out xs, out zs)) continue;
+                if (RouteAwareCore.Classify(sx, sz, 64, xs, zs, false) == RouteAwareCore.kThrough && RouteAwareCore.Classify(c.Px, c.Pz, c.N, xs, zs, false) == RouteAwareCore.kNone) return true;
+            }
+            return false;
+        }
+
+        // ---- harness (queue atlas-p1-routeaware-1204): Drive(role, kind) ----
+        // role "npc" (the nearest Sim outside the active household, not on a vehicle) or "household" (the active Sim);
+        // kind "through" (Go Here to the point mirrored across the lot) or "target" (Go Here to the lot's centre), on
+        // P1's current lot, else the lot "auto" picks (pinned so "out same" pages it); "cancel" cancels the last driven
+        // Sim's queue. Returns what it did. A test entry: it orders Sims like a player's click, nothing else.
+        static Sim sDriven;
+        public static Dictionary<string, object> Drive(string role, string kind)
+        {
+            Dictionary<string, object> r = new Dictionary<string, object>();
+            if (kind == "cancel") { if (sDriven != null && !sDriven.HasBeenDestroyed) sDriven.InteractionQueue.CancelAllInteractions(); r["cancelled"] = sDriven != null; return r; }
+            ulong id = PagedLots.OutLot();
+            Lot lot = id != 0 ? PagedLots.Find(id) : PagedLots.AutoLot();
+            if (lot == null) throw new InvalidOperationException("routeaware drive: no lot");
+            if (id == 0) PagedLots.Pin(lot.LotId);
+            Household hh = Household.ActiveHousehold;
+            Vector3 c = lot.GetCenterPosition();
+            Sim sim = null;
+            if (role == "household") sim = Sim.ActiveActor;
+            else
+            {
+                float best = float.MaxValue;
+                foreach (Sim s in Sims3.Gameplay.Queries.GetObjects<Sim>())
+                {
+                    if (s == null || s.HasBeenDestroyed || s.Household == hh || s.LotCurrent == lot || (s.Posture != null && s.Posture.GetType().Name == "SittingInVehicle") || !s.SimDescription.TeenOrAbove) continue;
+                    float d = (s.Position - c).LengthSqr();
+                    if (d < best) { best = d; sim = s; }
+                }
+            }
+            if (sim == null) throw new InvalidOperationException("routeaware drive: no " + role + " Sim");
+            Vector3 to = c;
+            if (kind == "through")
+            {
+                float[] xs, zs; Rect(lot, out xs, out zs);
+                float half = 0f;
+                for (int i = 0; i < 4; i++) half = Math.Max(half, (float)Math.Sqrt((xs[i] - c.x) * (xs[i] - c.x) + (zs[i] - c.z) * (zs[i] - c.z)));
+                Vector3 dir = c - sim.Position; dir.y = 0f;
+                float len = (float)Math.Sqrt(dir.x * dir.x + dir.z * dir.z);
+                if (len < 1f) dir = Vector3.UnitX; else dir = dir / len;
+                to = c + dir * (half + 15f);
+                to.y = World.GetTerrainHeight(to.x, to.z);
+            }
+            Sims3.Gameplay.Interactions.InteractionInstance ii = Terrain.GoHere.GetSingleton(sim, to).CreateInstance(Terrain.Singleton, sim,
+                new Sims3.Gameplay.Interactions.InteractionPriority(Sims3.Gameplay.Interactions.InteractionPriorityLevel.UserDirected), false, true);
+            Terrain.GoHere gh = ii as Terrain.GoHere;
+            if (gh != null) gh.SetDestination(to, false);
+            bool queued = sim.InteractionQueue.Add(ii);
+            sDriven = sim;
+            r["sim"] = sim.FullName; r["household"] = Fog.HouseholdOf(sim); r["lot"] = "0x" + lot.LotId.ToString("X16"); r["queued"] = queued;
+            r["x"] = (double)to.x; r["z"] = (double)to.z; r["distM"] = (double)(sim.Position - c).Length();
+            Say("p1 routeaware drive: " + role + " " + kind + " sim '" + sim.FullName + "' lot 0x" + lot.LotId.ToString("X16") + " queued=" + queued);
+            return r;
         }
 
         static int sNpcLines;
@@ -307,11 +379,11 @@ namespace Atlas
         internal static void WorldQuit()
         {
             ClearAll("world quit");
-            if (sMarked + sDefer.Count > 0)
+            if (sMarked + sDefer.Count + sAroundNpc + sAroundHh > 0)
                 Say("p1 routeaware quit: marked " + sMarked + ", unmarked " + sUnmarked + ", replans npc " + sPushNpc + " household " + sPushHh + ", still through " + sStillThrough
-                    + ", ignored for destination " + sIgnored + ", no way around npc " + sNoWayNpc + " household " + sNoWayHh + ", deferrals " + sDefer.Count + " (" + sDefer.TotalMs + " ms, max " + sDefer.MaxMs
+                    + ", planned around npc " + sAroundNpc + " household " + sAroundHh + ", ignored for destination " + sIgnored + ", no way around npc " + sNoWayNpc + " household " + sNoWayHh + ", deferrals " + sDefer.Count + " (" + sDefer.TotalMs + " ms, max " + sDefer.MaxMs
                     + " ms, gave up " + sDefer.GiveUps + "), priority page-ins " + sPriorityIn);
-            sRoutes.Clear(); sNeeded.Clear(); sFresh.Clear(); sDefer.Reset(); sNpcLines = 0;
+            sRoutes.Clear(); sNeeded.Clear(); sFresh.Clear(); sDefer.Reset(); sNpcLines = 0; sDriven = null;
         }
 
         // harness: counters (queue read-back)
@@ -321,7 +393,7 @@ namespace Atlas
             r["build"] = kBuild; r["on"] = On; r["marks"] = sMarks.Count; r["marked"] = sMarked; r["unmarked"] = sUnmarked; r["routes"] = sRoutes.Count;
             r["replansNpc"] = sPushNpc; r["replansHousehold"] = sPushHh; r["stillThrough"] = sStillThrough; r["ignored"] = sIgnored;
             r["noWayNpc"] = sNoWayNpc; r["noWayHousehold"] = sNoWayHh; r["deferrals"] = sDefer.Count; r["deferMs"] = sDefer.TotalMs; r["deferMaxMs"] = sDefer.MaxMs;
-            r["deferGiveUps"] = sDefer.GiveUps; r["priorityIn"] = sPriorityIn; r["needed"] = sNeeded.Count; r["faults"] = sFaults;
+            r["deferGiveUps"] = sDefer.GiveUps; r["priorityIn"] = sPriorityIn; r["aroundNpc"] = sAroundNpc; r["aroundHousehold"] = sAroundHh; r["needed"] = sNeeded.Count; r["faults"] = sFaults;
             return r;
         }
     }

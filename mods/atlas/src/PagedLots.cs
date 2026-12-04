@@ -925,6 +925,10 @@ namespace Atlas
             return ok[at].Value;
         }
 
+        // route-aware harness (RouteAware.Drive): the lot "auto" would pick now, and "same" made to name it
+        internal static Lot AutoLot() { if (!AtlasNative.Has(AtlasNative.kP1)) return null; return Auto(BuildScope()); } // never call a missing internal call (icall-guard-check)
+        internal static bool Pin(ulong lotId) { if (sStage == kWritten || sStage == kDropped) return false; sLot = lotId; return true; }
+
         static Lot Auto(Scope s)
         {
             if (sPick > 0) return ByCount(s, sPick);
