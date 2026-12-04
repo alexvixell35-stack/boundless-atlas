@@ -75,8 +75,8 @@
 //   M   locomotion bodies of the agent list [0x11D9140]+0x40: rail target +0x100 / +0x108 / +0x10C, stairs motion
 //       rows +0xD0 and +0xF0 (x, z and the x copy in lane 3). Other body kinds are counted (unmapped).
 //   Rd  nothing native: the script half shifts script-held positions after the gate (lag shim, Rebase.cs).
-// P3 (rebase-p3.inl): seam-link compaction and the bounds scan in Rt of a one-way slide (R-3), EA's whole-world rebuild
-// detected and WM+0x46 refused (R-6), the window shift in the sidecar and the load hook at 0xC6CF80 (R-1, T1), the G map
+// P3 (rebase-p3.inl): seam-link compaction and the bounds scan in Rt of a one-way slide (R-3), EA's whole-graph rebuild
+// run first when pending (R-6, §8.8.31), the window shift in the sidecar and the load hook at 0xC6CF80 (R-1, T1), the G map
 // re-keys ([Rebase] GridKeys), a T5 hash compare after every round trip; switches GridKeys and InferredSlots, default 0.
 // R-7 (rebase-r7.inl, [Rebase] CellKeys, default 0): terrain cells (holder in pass T) move their integer x / z, and seven
 // I-patches at the play-time key builds keep each cell's resource keys at its source x / z (side table).
@@ -571,8 +571,8 @@ static const char* const kUnmapped[] = {
   "scene maps SceneObjectLocationMap, regional fog map, lot scene node map",
   "window restore at load (R-1, G-606: built behind [Rebase] WindowRestore, design A at 0xC6D16E / 0xC6AFCD / 0xC6D3E4; stays listed until the live restore comparison passes; without it a load of a shifted save is marked damaged)",
   "water grid payload trees and the G maps with GridKeys=0 (shorelineMap / blockedNodeMap keys move only with [Rebase] GridKeys=1)",
-  // P3: R-3 (seam compaction and the bounds scan) and R-6 (WM+0x46 pending refused live, a rebuilt graph drops the
-  // stash) are mapped in rebase-p3.inl; Edit Town is refused by the script half
+  // P3: R-3 (seam compaction and the bounds scan) and R-6 (a pending whole-graph rebuild runs before the slide, a rebuilt
+  // graph drops the stash) are mapped in rebase-p3.inl; Edit Town is refused by the script half
   // UH (rebase-uh.inl, §8.8.17): 1 leaves with WorldLotTree=1 + LotEntries=1 (its rest listed by UhLeft), 2 with
   // FrameBlock=1, 4 with SceneMaps=1; 3 (effects) and 5 (window restore) are hard stops (G-605, G-606)
 };
@@ -1888,6 +1888,14 @@ static const struct { DWORD a; BYTE n; BYTE b[14]; const char* what; } kShapeGri
   { 0x006704E6, 12, { 0x8B, 0x46, 0x40, 0x8D, 0x8E, 0xA0, 0x07, 0x00, 0x00, 0x89, 0x46, 0x18 }, "shoreline size +0x40 copied to G+0x18" },
 };
 static int g_gridShape;
+// §8.8.31: EA's whole-graph rebuild and its flag (Steam 1.67, capstone, 2026-12-04); a mismatch leaves g_eaRebuild NULL
+static const struct { DWORD a; BYTE n; BYTE b[14]; const char* what; } kShapeRebuild[] = {
+  { 0x008349C0, 14, { 0x83, 0xEC, 0x50, 0x56, 0x8B, 0xF1, 0x80, 0xBE, 0x7C, 0x09, 0x00, 0x00, 0x00, 0x0F }, "rebuild entry: test RW+0x97C" },
+  { 0x008349D3, 9, { 0x83, 0xBE, 0x64, 0x09, 0x00, 0x00, 0x00, 0x0F, 0x84 }, "rebuild: test RW+0x964" },
+  { 0x008349E7, 7, { 0xC6, 0x86, 0x7C, 0x09, 0x00, 0x00, 0x00 }, "rebuild clears RW+0x97C" },
+  { 0x00834AE2, 3, { 0xC2, 0x04, 0x00 }, "rebuild ret 4" },
+  { 0x0082950A, 7, { 0xC6, 0x81, 0x7C, 0x09, 0x00, 0x00, 0x01 }, "RW+0x97C set (0x829500)" },
+};
 static const int kShapeN = (int)(sizeof kShape / sizeof kShape[0]);
 
 static bool Readable(DWORD addr, SIZE_T n) { return AtlasReadable((DWORD_PTR)addr, n); }  // atlas_mem.h: every region the range spans
@@ -2289,6 +2297,10 @@ static int Session(int dx, int dz, int oneWay) {
   else if (!rw || !RD(rw + 0x54 + 8)) why = "no-routing-graph";
   else if (!svc || !bit || !realm || !tree) why = "no-object-or-physics-service";
   if (why) { Log("RESULT REFUSED %s", why); return -1; }
+  // §8.8.31 (R-6): a pending whole-graph rebuild runs before anything of R or G is listed or snapshotted (it reallocates
+  // R+8 / R+0xC and rebuilds G); the dry run only reports it
+  if (oneWay == 1 && RebuildBeforeSlide(rw, wm) < 0) { Log("RESULT REFUSED routing-rebuild-pending: EA's whole-graph rebuild still pending (RW+0x97C set; safety net); nothing written"); return -12; }
+  if (oneWay == 2 && *(volatile BYTE*)(DWORD_PTR)(rw + 0x97C)) Log("routing: whole-graph rebuild pending (RW+0x97C): the slide runs EA's rebuild first");
   // window from the routing graph: origin + w x h chunks of 32 m
   DWORD R = rw + 0x54; int w = (int)RD(R), h = (int)RD(R + 4);
   if (w <= 0 || h <= 0 || w > 1024 || h > 1024 || w != h) { Log("RESULT REFUSED graph-shape w %d h %d (square only, docs/99 §1.2 quirk)", w, h); return -1; }
@@ -2434,15 +2446,14 @@ static int Session(int dx, int dz, int oneWay) {
       Log("RESULT REFUSED dropped-column-occupied: %d items, first %s id 0x%016I64X; nothing written", pr.dropped, kHolder[d->holder], d->id);
       return -9;
     }
-    // R-6: a graph changed since the last slide was rebuilt by EA (the stash refers to records that are gone); while
-    // WM+0x46 is set EA rebuilds the whole graph at the next save (0xC6BCCC -> 0xC6BE53), so a slide now would be undone
+    // R-6: a graph changed since the last slide was rebuilt by EA (the stash refers to records that are gone); a pending
+    // whole-graph rebuild already ran at the gate's start (§8.8.31)
     Fp fp = FpOf(R, w * h);
     if (g_fpSet && !FpSame(fp, g_fp)) {
       g_r6Seen++; g_fpSet = 0;
       Log("R-6: routing graph rebuilt since the last slide (table 0x%08lX -> 0x%08lX, records 0x%08lX -> 0x%08lX, hash %08lX -> %08lX)", g_fp.tab, fp.tab, g_fp.area, fp.area, g_fp.hash, fp.hash);
       SeamFreeAll("stale after an EA rebuild (R-6)");
     }
-    if (*(volatile BYTE*)(DWORD_PTR)(wm + 0x46)) { Log("RESULT REFUSED routing-rebuild-pending: WM+0x46 is set (EA rebuilds the whole routing graph at the next save, R-6); nothing written"); return -12; }
     SeamScan(R, w, h, &r.seamBad0, &r.seamAlias);
     // §8.8.30: G entries of the dropped column are erased in pass Rt (EA's primitives) and re-inserted by the rollback;
     // the refusal stays only for maps of unexpected shape (a walk failed or a count differs from the size field)
@@ -2786,6 +2797,9 @@ static DWORD WINAPI Boot(LPVOID) {
   g_now = QpcNow; g_reinsert = EaReinsert; g_lotMoved = EaLotMoved; g_lockEnter = EaLockEnter; g_lockLeave = EaLockLeave;
   g_modelWrite = EaModelWrite; g_elemFix = EaElemFix; g_flood = EaFlood; g_closedInit = EaClosedInit; g_fpClear = EaFpClear;
   g_gkRbErase = (void(__cdecl*)(DWORD, DWORD))(DWORD_PTR)0x004E0E20; g_gkRbInsert = (void(__cdecl*)(DWORD, DWORD, DWORD, int))(DWORD_PTR)0x004E0C40;
+  { int rb = 0; for (int i = 0; i < (int)(sizeof kShapeRebuild / sizeof kShapeRebuild[0]); i++) rb += Readable(kShapeRebuild[i].a, kShapeRebuild[i].n) && !memcmp((const void*)(DWORD_PTR)kShapeRebuild[i].a, kShapeRebuild[i].b, kShapeRebuild[i].n);
+    g_eaRebuild = rb == (int)(sizeof kShapeRebuild / sizeof kShapeRebuild[0]) ? EaRebuild : NULL;
+    Log("R-6: whole-graph rebuild 0x8349C0 sites %d/%d (%s)", rb, (int)(sizeof kShapeRebuild / sizeof kShapeRebuild[0]), g_eaRebuild ? "a pending rebuild runs before a slide" : "off: a pending rebuild refuses the slide"); }
   g_gkAlloc = EaGkAlloc; g_gkFree = (void(__cdecl*)(DWORD))(DWORD_PTR)aEaFree; g_gkBlkErase = EaBlkErase; g_gkBlkInsert = EaBlkInsert;   // §8.8.30
   g_rcVt[0] = aAddRef; g_rcVt[1] = aRelease; g_rcVt[2] = (DWORD)(DWORD_PTR)RcDtor; g_rcVt[3] = aQuery; g_rcVt[4] = (DWORD)(DWORD_PTR)RcRun;
   g_rc.vt = g_rcVt; g_rc.ref = 1;                // our own reference: EA's Release never reaches 0

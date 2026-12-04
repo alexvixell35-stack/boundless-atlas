@@ -2864,6 +2864,38 @@ along the new edge and a save]. I-022-112 a re-inserted entry of the shoreline m
 insert-equal order), so the order among equal keys may differ from before the slide; nothing depends on that order
 [inferred; only a rollback re-inserts].
 
+### 8.8.31 EA's whole-graph rebuild before the slide (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+Replaces the refusal `routing-rebuild-pending` (-12) for the known case (§8.8.27 plan; corrects R-6 of §8.8.12). Native
+only (`rebase-p3.inl` `RebuildBeforeSlide`, called at the start of `Session` in `rebase.cpp`). No new switch: it runs
+only in a one-way slide, which needs `[Rebase] Enable=1`.
+
+- **WM+0x46 is not the whole-graph flag.** It is a dirty-lots flag (setter 0xC645F0); EA rebuilds dirty lots one by one
+  at the save [verified, static RE agent]. The whole rebuild is gated by the routing world (RW = [0x11D9128], the result
+  of 0x8292D0) byte RW+0x97C, set with its source RW+0x964 by 0x829500 (0x82950A) [verified]. WM+0x46 alone no longer
+  refuses: `routing: WM+0x46 set (dirty lots ...), whole-graph flag RW+0x97C clear: the slide goes on`.
+- **Pending rebuild runs first.** In a one-way slide, on the sim thread with the workers drained and before any list or
+  snapshot of R or G (the rebuild reallocates R+8 / R+0xC and rebuilds G and the shorelines), with RW+0x97C and RW+0x964
+  set: the routing lock `+0x918` is taken (EA's lock is a recursive critical section, 0x4E16F0; the rebuild takes none
+  itself), `0x8349C0(RW, 0)` runs (thiscall, ret 4; it clears RW+0x97C and RW+0x981 itself) [verified], the lock is left,
+  the seam stash is dropped (`seam stash: N records dropped (EA rebuild before the slide)`) and the R-6 fingerprint
+  is reset (a new one is taken at the commit). Line: `routing: EA whole-graph rebuild before the slide: N ms`. The save
+  path's 0xC6BCC0 is not called (it writes into the save package). The dry run (`slide-check`) only reports a pending
+  rebuild.
+- **Safety net -12** only when the rebuild is still pending after this step: the call left RW+0x97C set, RW+0x964 is 0,
+  the routing lock was not taken in 2 s, or the rebuild's entry bytes differ (own site table, 5 rows: entry and flag
+  tests, flag clear, `ret 4`, the setter's store).
+
+Self-check (4 checks, the rebuild faked through `g_eaRebuild`): flag set -> called once and the stash freed; flag clear
+with WM+0x46 set -> not called, the slide goes on; a call that leaves the flag set -> -12; flag without its source ->
+not called, -12. Rebase self-check 759/759.
+
+Claims: I-022-113 the rebuild costs about 0.6-1 s of sim-thread time when it runs [inferred; the live line gives the
+number]. I-022-114 the rebuild is safe to call on the sim thread at the gate: EA reaches it from the save path on the sim
+thread and nothing else holds R or G pointers while the route worker is parked [inferred; live check: a slide with
+RW+0x97C set, then routes across the new edge and a save]. I-022-115 nothing the rebuild leaves dirty needs the save
+path's 0xC6BCC0 to finish it [inferred].
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,

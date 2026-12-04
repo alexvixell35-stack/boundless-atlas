@@ -5,8 +5,9 @@
 //        back (orig bytes written over the slack) when every reference it held decodes to a live waypoint again. A full
 //        bounds scan of R mirrors the decode of the flood 0x66CE10 and A* 0x67659B (c + dz * w + dx, no bounds and no
 //        count check, V-022-61): after the clear it may find no more bad references than before the slide.
-//   R-6  EA's whole-world rebuild (WM+0x46 -> 0xC6BE75 -> 0x8349C0) replaces R: a one-way slide is refused while WM+0x46
-//        is set; a graph whose offset table, record area or table hash changed since the last slide counts as rebuilt,
+//   R-6  EA's whole-graph rebuild 0x8349C0 replaces R and G: when it is pending (routing world +0x97C), a one-way slide
+//        runs it first (§8.8.31) and drops the stash; WM+0x46 alone is dirty lots (per-lot rebuilds at the save), not a
+//        refusal. A graph whose offset table, record area or table hash changed since the last slide counts as rebuilt,
 //        and the stash is dropped as stale (counted).
 //   R-1  save in window coordinates (docs/038 §7.1 T1): the shift (window = world + shift) and the slide epoch go to the
 //        sidecar <Documents>\Electronic Arts\The Sims 3\ts3native\atlas\<save key>.rebase.jsonl after an EA save (the
@@ -186,6 +187,31 @@ static Fp FpOf(DWORD R, int n) {
   return f;
 }
 static bool FpSame(const Fp& a, const Fp& b) { return a.tab == b.tab && a.area == b.area && a.size == b.size && a.hash == b.hash; }
+
+// §8.8.31: EA's whole-graph rebuild 0x8349C0 (thiscall routing world, push 0, ret 4) runs only while RW+0x97C and
+// RW+0x964 are set and clears +0x97C itself; it frees and refills R+8 / R+0xC, floods, and rebuilds G [verified,
+// capstone, Steam 1.67, 2026-12-04]. NULL = its entry bytes did not match (a pending rebuild then refuses, -12).
+static void (*g_eaRebuild)(DWORD rw);
+static void EaRebuild(DWORD rw) { ((void(__fastcall*)(P, P, DWORD))(DWORD_PTR)0x008349C0)((P)(DWORD_PTR)rw, 0, 0); }
+static LONG g_rebuilds;
+// one-way slide, sim thread, workers drained, before any list or snapshot of R or G: a pending whole-graph rebuild runs
+// now, under the routing lock (EA's lock is recursive; the rebuild takes none itself), and the seam stash goes (its
+// records are gone). 0 go on, -12 still pending after it (no shape, flag without its source, lock, or the call left the
+// flag set: safety net)
+static int RebuildBeforeSlide(DWORD rw, DWORD wm) {
+  if (!*(volatile BYTE*)(DWORD_PTR)(rw + 0x97C)) {
+    if (wm && *(volatile BYTE*)(DWORD_PTR)(wm + 0x46)) Log("routing: WM+0x46 set (dirty lots: EA rebuilds them per lot at the save), whole-graph flag RW+0x97C clear: the slide goes on");
+    return 0;
+  }
+  if (!g_eaRebuild || !RD(rw + 0x964)) { Log("routing: whole-graph rebuild pending but %s", g_eaRebuild ? "its source RW+0x964 is 0" : "the rebuild's entry bytes differ"); return -12; }
+  if (g_lockEnter && g_lockEnter(rw + 0x918) <= 0) { Log("routing: whole-graph rebuild pending, routing lock world+0x918 not taken in 2 s"); return -12; }
+  const double t0 = g_now();
+  __try { g_eaRebuild(rw); } __finally { if (g_lockLeave) g_lockLeave(rw + 0x918); }
+  g_rebuilds++;
+  SeamFreeAll("EA rebuild before the slide"); g_fpSet = 0;   // a new fingerprint is taken at the commit
+  Log("routing: EA whole-graph rebuild before the slide: %.0f ms", g_now() - t0);
+  return *(volatile BYTE*)(DWORD_PTR)(rw + 0x97C) ? -12 : 0;
+}
 
 // ---- G: shorelineMap keys and blockedNodeMap buckets ----
 
@@ -512,7 +538,8 @@ static int WindowCheckImpl(const char* key, u64 ticks, const char* witness) {
 
 static BYTE* Z3(size_t n) { BYTE* p = (BYTE*)_aligned_malloc(n, 16); if (p) memset(p, 0, n); return p; }
 #define A3(p) ((DWORD)(DWORD_PTR)(p))
-static LONG g_fakeLoadCalls;
+static LONG g_fakeLoadCalls, g_fakeRebuilds, g_fakeRebuildClears;
+static void FakeRebuild(DWORD rw) { g_fakeRebuilds++; if (g_fakeRebuildClears) *(BYTE*)(DWORD_PTR)(rw + 0x97C) = 0; }
 static void __cdecl FakeLoadPre() { g_fakeLoadCalls++; }
 
 // §8.8.30 fakes of EA's primitives: a plain (unbalanced) binary tree with EASTL's links (right +0, left +4, parent +8,
@@ -609,6 +636,20 @@ static void SelfCheckP3() {
     SeamUndoRun(A3(R)); SeamCommit();
     Chk(g_nSeam == 4 && g_seam[0].state == 0 && g_seam[3].state == 0, "seam: undo of a restore compacts again");
     SeamFreeAll("self-check"); *(WORD*)(area + 6 * 40) = 1;
+    // §8.8.31: a pending whole-graph rebuild runs once before the slide and drops the stash
+    { auto rb0 = g_eaRebuild; BYTE* rw = Z3(0xA00); BYTE* wm = Z3(0x50);
+      g_eaRebuild = FakeRebuild; g_fakeRebuilds = 0; g_fakeRebuildClears = 1;
+      SeamGrow(); memset(&g_seam[0], 0, sizeof g_seam[0]); g_seam[0].orig = (BYTE*)malloc(8); g_nSeam = 1;   // one stashed record
+      rw[0x97C] = 1; RD(A3(rw) + 0x964) = 1;
+      Chk(RebuildBeforeSlide(A3(rw), A3(wm)) == 0 && g_fakeRebuilds == 1 && g_nSeam == 0 && !rw[0x97C], "rebuild: pending flag -> EA's rebuild called once, stash dropped");
+      wm[0x46] = 1;
+      Chk(RebuildBeforeSlide(A3(rw), A3(wm)) == 0 && g_fakeRebuilds == 1, "rebuild: flag clear (WM+0x46 alone) -> not called, slide goes on");
+      g_fakeRebuildClears = 0; rw[0x97C] = 1;
+      Chk(RebuildBeforeSlide(A3(rw), A3(wm)) == -12 && g_fakeRebuilds == 2, "rebuild: the call leaves the flag set -> -12 (safety net)");
+      RD(A3(rw) + 0x964) = 0;
+      Chk(RebuildBeforeSlide(A3(rw), A3(wm)) == -12 && g_fakeRebuilds == 2, "rebuild: flag without its source -> not called, -12");
+      SeamFreeAll(NULL);
+      g_eaRebuild = rb0; _aligned_free(rw); _aligned_free(wm); }
     // R-6 fingerprint
     Fp a = FpOf(A3(R), 16); t[3] ^= 1; Fp b = FpOf(A3(R), 16); t[3] ^= 1;
     Chk(!FpSame(a, b) && FpSame(a, FpOf(A3(R), 16)), "R-6: a changed offset table changes the fingerprint");
