@@ -87,6 +87,8 @@ Resume point after a context reset. Standards: sims3-modernization (see AGENTS.m
 
 - **RdDirty in-game self-check fixed 2026-12-04 (native rebase 26, docs/022 §8.8.47 end, branch `bugfix/rddirty-selfcheck-1204`).** The in-game check `a count-only read gives the same total` failed on the live Mono heap (other threads write write-watch memory between the two reads), so rebase stood down and slide jobs were hollow. The self-check now reads only its own block, with a concurrent writer thread (mutation proof: unscoped -> the in-game failure offline). No switch change.
 
+- **Streaming lane 2026-12-04 (branch `feature/stream-next-1204`, built offline, not run; docs/071 Build, docs/handoff/stream-next-1204.md):** save gate `p1-dropped` (a save while a P1 lot is dropped wrote it empty), re-cloud on demand over P1 (`[Stream] Recloud=0`, one lot at a time), tile census (`[Stream] TilePageOut=0`), tick gate (`[Stream] TickGateMs=0`). Next: game jobs 1-10 of the handoff, then P1 page state per lot and the layer 3 actuators.
+
 ## Release: sliding 4096 (target Thu 2026-12-10)
 
 Decided by Rodney 2026-12-04: the next 4096 release is a **sliding 4096**. A 2048 m loaded window slides over a 4096 m

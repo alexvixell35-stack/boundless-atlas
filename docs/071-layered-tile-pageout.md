@@ -1,6 +1,7 @@
 # 071. Layered tile page-out (2026-12-04)
 
-Status: **design, inferred, not built, not run.** Decided by Rodney 2026-12-04.
+Status: **design, inferred. First build 2026-12-04 (see Build): rules, re-cloud hook, tile census; offline self-checks
+only, not run.** Decided by Rodney 2026-12-04.
 
 ## Idea
 
@@ -46,3 +47,30 @@ Clouded load also works in reverse: a loaded lot can be paged back out under fog
 
 - Inferred: the three layers cover all holder kinds of docs/070 except the world-level ones listed in layer 3. Check against docs/070 before building.
 - Inferred: off-lot world objects need a street cloud. Not yet counted or measured.
+
+## Build (2026-12-04, branch `feature/stream-next-1204`, not run)
+
+Handoff with the open list and the game jobs: `docs/handoff/stream-next-1204.md`. Every switch is off by default.
+
+- **Save data-loss fix (order 1):** a save or trip start is refused while a P1 lot is dropped (SaveBracket gate
+  `p1-dropped`); before, EA wrote the lot empty. Rule `PageSetCore.SaveRefused`.
+- **Re-cloud on demand (order 2):** rules in `RecloudCore.cs` (never-list, triggers, order, page-in rule, session
+  latch), hook `Recloud.cs` over P1's own out / drop / loadA / verify, `[Stream] Recloud=0`, `RecloudFarM=0`. One lot
+  at a time, because P1 holds one page. The page is not yet save data: a refused save pages the lot in, the next
+  save passes.
+- **Far-Sim (order 3):** not built here. `TilePageCore.Active` takes it as a flag; the game half passes false, which
+  is the interim rule.
+- **Tile (order 4):** rules in `TilePageCore.cs`, census hook `TilePage.cs`, `[Stream] TilePageOut=0`, `TileM=512`;
+  log only. Layer 3 has no actuator yet, and the core starts layer 3 only when every resident holder kind has one.
+
+Design choices made in the build [design]:
+
+- Holder order out: fog covers, effects, street cloud, route graph, lot shells, terrain tables. In: the reverse, so
+  terrain is back first and fog lifts last.
+- Page-out distance `FarM x 1.5`, page-in distance `FarM`; a tile starts only after 30 s inactive.
+- A tile is `floor(position / TileM)`: no world size, negative coordinates work. Tiles exist where a Sim or a lot is.
+- "Entering" = a household, selected or unknown-scope Sim within `FarM` of the tile's box, or its route goal is, or
+  the straight line to the goal passes that near.
+
+Self-checks: `node tools/selftest/pageset/run.ts` (45 checks, 4 mutants), `recloud/run.ts` (67, 44),
+`tilepage/run.ts` (77, 42).
