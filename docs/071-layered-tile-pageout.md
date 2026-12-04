@@ -54,6 +54,10 @@ Clouded load also works in reverse: a loaded lot can be paged back out under fog
   charges a lot to one tile). Rows: `docs/data/tile-pageout-layers.json`; `node tools/tile-layers-check.ts` fails on a
   holder kind without a row, `--strict` fails on a gap.
 - Inferred: off-lot world objects need a street cloud. Not yet counted or measured.
+  **Counter built 2026-12-04, not run:** with `[Stream] TilePageOut=1` the tile census counts every object on the world
+  lot that is not a Sim, per tile, every 5 min: `atlas:tile street objects=N tiles=M largest-tile=K scan-ms=.. classes=..
+  top=Class:n,...`. That the world lot's object query returns exactly the off-lot objects is inferred; bytes per
+  object are not measured.
 
 ## Build (2026-12-04, branch `feature/stream-next-1204`, not run)
 

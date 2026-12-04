@@ -69,6 +69,7 @@ namespace Atlas
             public int LotsLoaded;          // lots with their contents resident
             public int LotsKept;            // loaded lots that never re-cloud for a standing reason (household lot, active lot)
             public int LotsClouded;         // lots under cloud (born-pending or re-clouded)
+            public int StreetObjects;       // off-lot world objects, the street cloud's load (counted, changes no rule)
             public int Holders = kAllKinds; // bit per holder kind still resident
         }
 
@@ -169,6 +170,28 @@ namespace Atlas
                 if (state == kLotKept) t.LotsKept++;
                 else if (state == kLotClouded) t.LotsClouded++;
                 else if (state != kLotLoaded) t.Known = false;
+            }
+
+            // street cloud census (docs/071 claim 2): n off-lot world objects in a tile, from the last street scan. A
+            // tile that holds only such objects is still a tile: its holders are resident.
+            public void Street(long key, int n)
+            {
+                if (n <= 0) return;
+                Tile t;
+                if (!Tiles.TryGetValue(key, out t)) { t = new Tile(); t.Key = key; Tiles[key] = t; }
+                t.StreetObjects += n;
+            }
+
+            // off-lot objects in all tiles, tiles holding any, the largest tile
+            public int[] StreetCounts()
+            {
+                int[] r = new int[3];
+                foreach (Tile t in Tiles.Values)
+                {
+                    if (t.StreetObjects <= 0) continue;
+                    r[0] += t.StreetObjects; r[1]++; r[2] = Math.Max(r[2], t.StreetObjects);
+                }
+                return r;
             }
 
             // unplaced: Sims or lots whose position could not be read; any makes every tile unknown scope
