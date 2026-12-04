@@ -2966,8 +2966,42 @@ anything was created.
   with the shift, Step). Switch off: records carry the steps as before, no move. Self-check (rebasewalk, 5): record at
   rest = tile + local; slides +32, +64, -128 (net -32) none refused, the object untouched while parked; off and on give
   the same record; back at 2008 with step (-64, 0); restored exactly at 2008 native and script, the live object it points
-  at untouched. Open [inferred]: `SetPosition` on an object out of the world moves its model and shape as for one in
-  the world; objects parked in a save (LoadParkedObjects) keep the old record (their position at load).
+  at untouched.
+  **Parked objects in saves (built, case 1, branch `bugfix/park-save-tilelocal-1204`, native rebase 15).** With the
+  switch on, `SyncParkedNative` hands each tile-local record to atlas.asi (`RebaseNative.ParkedTile`), and the window
+  sidecar's parked line carries it beside the id: `"id/tx,tz,lx,lz"`, the locals as double bits (`ParkedFormat` /
+  `ParkedParse`, rebase-p3.inl). The record is now kept as a double local (`SlideParkCore.Parked.Lx/Lz`): a float local
+  rounds where the local needs more bits than the position (a small or negative position on a far tile) and `Step` then
+  kept the object parked; double is exact for every float position. At the load `LoadParkedObjects` reads the record
+  (`Parked` ops 4..8), places it at the load's window shift (`SlideParkCore.FromTile`) and treats the object as the live
+  restore does: inside the window `MoveToRecord` + AddToWorld, else parked with that record. An older sidecar (ids only)
+  gives the position at load, made tile-local from there; switch off: the old behaviour (position at load, steps carried).
+  An older atlas.asi reads the ids of a new line and skips the records (its parser goes to the closing quote); the
+  mod data stays in the sidecar, never in the `.sims3`. Line: `window check: parked objects of the save: ...; tile-local
+  records R of N, moved to their record M, kept parked by the move K`. Self-checks: rebasewalk `ParkSaveReload` (park at
+  2040.3, slides +32 / +64, save, reload at shift 96 and at -32, slide -128: back exactly at 2008.3 native and script,
+  equal to a reload at -32; 7 positions x 25 shift pairs exact; mutations: float local, shift ignored at the load), native
+  rebase self-check (line written and read back bit-exact, a record stays with its id in the sorted list, an old line has
+  no record, an older parser reads the ids; mutation: record not parsed). Claims: V-022-157 a parked object's tile-local
+  record survives save + reload bit-exact and lands where the live path would [verified in code + self-check]; the
+  in-game round trip is a queue check (no game run in this lane).
+  **Models and shapes at the out-of-world move (built, case 6).** EA's `SetPosition` (IC `0x744E30` -> `0x959980` ->
+  `0x959900` -> `0x9591B0`) has no in-world or hidden-flag test: it writes the transform (+0x20..+0x2C, after the world-box
+  test `0x957510`) and posts the model's move to the main thread (`0x958430` -> `0x6FE410` -> vtable +0x20); physics
+  shapes never follow it, for objects in the world too (`PhysShape_SetTransform 0x6871C0` only from the component build
+  `0x94DBA0` <- `0x94DD80`) [verified, static RE 12-04]. So `MoveToRecord` now reads the object's root scene models (SOM,
+  +0xB0 / +0xB8) and physics shapes (owner id +0x40 / +0x44, +0x10 / +0x18) before `SetPosition` and checks them after
+  it (`RebaseNative.ParkFollow`, rebase.cpp `ParkFollowSnap` / `ParkFollowCheck`): a shape not at its old position + the
+  step is written (reinserted when in the tree, as `Apply` does); a model not there yet is counted pending EA's posted
+  move and never written off the main thread. Lines: native `park follow: object <id> moved by (dx, dz) out of the world:
+  scene models n (a there, p pending EA's posted move), physics shapes s (f followed, w written)`, script `..., models and
+  shapes N found, A there, W shapes written, P models pending EA's posted move`. Self-check (native, 5; mutation: shape
+  not written): shape written + reinserted, moved model left, another object's model and shape and an attached model
+  untouched, a model not moved yet left pending, a second check without a read refused. Claims: V-022-158 `SetPosition`
+  out of the world moves transform and (posted) model, never the shapes [verified, disassembly]; V-022-159 the restore
+  writes the shapes [verified in code + self-check]. I-022-146 whether AddToWorld rebuilds an object's shapes from its
+  transform (`0x94E120` has no direct reference) and who sets transform +0x34 bit 2 (the model message skip) [inferred,
+  open; the shape write makes the first moot for position].
 
 #### 2. Black layer (built: `[Rebase] BlackLayerSkipMs`, default 0)
 

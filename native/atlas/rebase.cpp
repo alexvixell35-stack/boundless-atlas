@@ -103,7 +103,7 @@
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
 #include <malloc.h>
 
-#define RB_VERSION 14   // 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
+#define RB_VERSION 15   // 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
 extern const int g_verRb = RB_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -722,6 +722,11 @@ static int PassAt(int dir, int step) { return dir == 0 ? step : PS_N - 1 - step;
 static const int kParkMax = 4096;
 static u64 g_parkIds[kParkMax], g_parkLoad[kParkMax];
 static int g_nPark, g_nParkLoad;
+// [Rebase] ParkTileLocal (§8.8.29 case 1): a parked object's tile-local record (2048 m tile + position local to its origin,
+// as double bits: exact for every float position), set by the script half after each list sync (RebaseNative.ParkedTile)
+// and written beside its id in the sidecar's parked line; g_parkLoadRec: the records the loaded save's line carries
+struct ParkRec { int has, tx, tz; u64 lx, lz; };
+static ParkRec g_parkRec[kParkMax], g_parkLoadRec[kParkMax];
 static bool ParkedId(u64 id) {
   int lo = 0, hi = g_nPark - 1;
   while (lo <= hi) { int m = (lo + hi) / 2; if (g_parkIds[m] == id) return true; if (g_parkIds[m] < id) lo = m + 1; else hi = m - 1; }
@@ -732,7 +737,17 @@ static int ParkAdd(u64 id) {   // count, or -1 full
   if (i < g_nPark && g_parkIds[i] == id) return g_nPark;
   if (g_nPark >= kParkMax) return -1;
   memmove(g_parkIds + i + 1, g_parkIds + i, (size_t)(g_nPark - i) * sizeof(u64)); g_parkIds[i] = id;
+  memmove(g_parkRec + i + 1, g_parkRec + i, (size_t)(g_nPark - i) * sizeof(ParkRec)); memset(&g_parkRec[i], 0, sizeof(ParkRec));
   return ++g_nPark;
+}
+static int ParkTileSet(u64 id, int tx, int tz, u64 lx, u64 lz) {   // 0 set, -1 the id is not in the list
+  int lo = 0, hi = g_nPark - 1;
+  while (lo <= hi) {
+    const int m = (lo + hi) / 2;
+    if (g_parkIds[m] == id) { ParkRec& r = g_parkRec[m]; r.has = 1; r.tx = tx; r.tz = tz; r.lx = lx; r.lz = lz; return 0; }
+    if (g_parkIds[m] < id) lo = m + 1; else hi = m - 1;
+  }
+  return -1;
 }
 // the owning object id of an item: object +8 / +0xC (the object service key, [verified] 0x939100), scene model +0x10 /
 // +0x14 (the SOM key; = the object id [inferred]), physics shape +0x40 / +0x44 (copied into the hit record's object id
@@ -742,6 +757,61 @@ static bool ParkedItem(const Item& t) {
   if (t.holder == H_OBJ || t.holder == H_MODEL) return ParkedId(t.id);
   if (t.holder == H_SHAPE) return ParkedId(RD(t.p + 0x40) | (u64)RD(t.p + 0x44) << 32);
   return false;
+}
+// §8.8.29 case 6: a parked object moved by the script half while out of the world (EA's SetPosition before AddToWorld,
+// Rebase.MoveToRecord). Op 0 reads its root scene models (SOM buckets as EnumModels, translation +0xB0 / +0xB8) and its
+// physics shapes (realm vector as EnumShapes, owner id +0x40 / +0x44, position +0x10 / +0x18) before the move; op 1,
+// after it, compares each with its old position + the step. EA's SetPosition (IC 0x744E30 -> 0x959980 -> 0x959900 ->
+// 0x9591B0) writes the transform and posts the model's move to the main thread (0x958430 -> 0x6FE410 -> vtable +0x20), so
+// a model not there yet is counted pending, never written off the main thread; physics shapes never follow SetPosition
+// (PhysShape_SetTransform 0x6871C0 only from the component build 0x94DBA0) [verified, docs/022 §8.8.29 case 6]: a shape
+// not at its old position + the step is written (fields + reinsert when in the tree, as Apply does).
+// Returns found | followed << 8 | written << 16 | models pending << 24.
+struct PfItem { DWORD p; int shape; float x, z; };
+static const int kPfMax = 32;
+static PfItem g_pf[kPfMax];
+static int g_nPf = -1;
+static u64 g_pfId;
+static DWORD g_pfRealm;
+static int ParkFollowSnap(DWORD som, DWORD realm, u64 id) {
+  g_nPf = 0; g_pfId = id; g_pfRealm = realm;
+  if (som) for (int b = 0; b < 0x409; b++) {
+    int guard = 0;
+    for (DWORD node = RD(som + 4 + 4 * b); node; node = RD(node)) {
+      if (++guard > 1000000) return g_nPf = -2;
+      const DWORD m = node - 8;
+      if (RD(m + 0x100) || (RD(m + 0x10) | (u64)RD(m + 0x14) << 32) != id) continue;   // attached models follow their root
+      if (g_nPf >= kPfMax) return g_nPf = -3;
+      PfItem& it = g_pf[g_nPf++]; it.p = m; it.shape = 0; it.x = RF(m + 0xB0); it.z = RF(m + 0xB8);
+    }
+  }
+  const DWORD b = realm ? RD(realm + 8) : 0, e = realm ? RD(realm + 0xC) : 0;
+  if (b && (e < b || ((e - b) & 3) || (e - b) / 4 > 4000000)) return g_nPf = -1;
+  if (b) for (DWORD q = b; q < e; q += 4) {
+    const DWORD sh = RD(q);
+    if (!sh || (RD(sh + 0x40) | (u64)RD(sh + 0x44) << 32) != id) continue;
+    if (g_nPf >= kPfMax) return g_nPf = -3;
+    PfItem& it = g_pf[g_nPf++]; it.p = sh; it.shape = 1; it.x = RF(sh + 0x10); it.z = RF(sh + 0x18);
+  }
+  return g_nPf;
+}
+static int ParkFollowCheck(u64 id, int dx, int dz) {
+  if (g_nPf < 0 || id != g_pfId) return -4;   // no snapshot of this id
+  int ok = 0, wrote = 0, nm = 0, okm = 0, pend = 0;
+  for (int i = 0; i < g_nPf; i++) {
+    const PfItem& it = g_pf[i];
+    const float wx = (float)((double)it.x + dx), wz = (float)((double)it.z + dz);
+    const DWORD xo = it.shape ? 0x10 : 0xB0;
+    if (!it.shape) nm++;
+    if (RF(it.p + xo) == wx && RF(it.p + xo + 8) == wz) { ok++; if (!it.shape) okm++; continue; }
+    if (!it.shape) { pend++; continue; }   // EA's posted move lands on the main thread
+    RF(it.p + 0x10) = wx; RF(it.p + 0x18) = wz; if (g_reinsert && RD(it.p + 0x48)) g_reinsert(g_pfRealm, it.p);
+    wrote++;
+  }
+  Log("park follow: object %016I64x moved by (%d, %d) out of the world: scene models %d (%d there, %d pending EA's posted move), physics shapes %d (%d followed, %d written)",
+      id, dx, dz, nm, okm, pend, g_nPf - nm, ok - okm, wrote);
+  const int n = g_nPf; g_nPf = -1;
+  return n | ok << 8 | wrote << 16 | pend << 24;
 }
 
 #include "rebase-p3.inl"
@@ -1346,6 +1416,38 @@ static void SelfCheckLotFoot() {
     ResetRun(); memset(&pr, 0, sizeof pr); Precheck(pi, 6, w, 0.0f, -256.0f, -1, &pr);
     Chk(pr.dropped == 0 && pr.parked == 0, "§8.8.37: round trip: no dropped-column test, parked list unused");
     g_nPark = savedN; ResetRun(); _aligned_free(m); }
+  { // §8.8.29 case 6: a parked object moved out of the world by (-64, 32). Its root scene model and physics shape found by
+    // id (an attached model, another object's model and shape left alone); a shape not moved is written (+ reinsert when in
+    // the tree), a model not moved yet is pending (EA posts its move to the main thread), never written; a second check needs a new read
+    const u64 id = 0xF87500F5F88B72F0ull, other = 0xF87500F5F88B7300ull;
+    BYTE* som = Z(4 + 4 * 0x409); BYTE* mem = Z(0x1000); BYTE* realm = Z(0x20); DWORD vec[4];
+    DWORD mA = (DWORD)(DWORD_PTR)mem, mAtt = mA + 0x200, mO = mA + 0x400, sA = mA + 0x600, sO = mA + 0x680;
+    const DWORD ms[3] = { mA, mAtt, mO };
+    for (int q = 0; q < 3; q++) {
+      const u64 mid = q == 2 ? other : id;
+      RD(ms[q] + 0x10) = (DWORD)mid; RD(ms[q] + 0x14) = (DWORD)(mid >> 32); RF(ms[q] + 0xB0) = 1000.5f; RF(ms[q] + 0xB8) = 300.25f;
+      RD(ms[q] + 8) = RD(som + 4 + 4 * q); RD(som + 4 + 4 * q) = ms[q] + 8;
+    }
+    RD(mAtt + 0x100) = mA;   // attached: follows its root
+    const DWORD sh[2] = { sA, sO };
+    for (int q = 0; q < 2; q++) { const u64 o = q ? other : id; RD(sh[q] + 0x40) = (DWORD)o; RD(sh[q] + 0x44) = (DWORD)(o >> 32); RF(sh[q] + 0x10) = 1001.0f; RF(sh[q] + 0x18) = 301.0f; }
+    RD(sA + 0x48) = 1;   // in the tree
+    vec[0] = sA; vec[1] = 0; vec[2] = sO; RD((DWORD)(DWORD_PTR)realm + 8) = (DWORD)(DWORD_PTR)vec; RD((DWORD)(DWORD_PTR)realm + 0xC) = (DWORD)(DWORD_PTR)(vec + 3);
+    void (*const sRi)(DWORD, DWORD) = g_reinsert; void (*const sMw)(DWORD, const float*) = g_modelWrite; g_reinsert = FakeReinsert; g_modelWrite = FakeModelWrite;
+    const int ri0 = g_fakeReinserts, mw0 = g_fakeModelWrites;
+    Chk(ParkFollowSnap((DWORD)(DWORD_PTR)som, (DWORD)(DWORD_PTR)realm, id) == 2, "§8.8.29 case 6: the parked object's root scene model and physics shape found by id");
+    RF(mA + 0xB0) = 936.5f; RF(mA + 0xB8) = 332.25f;   // EA moved the model, not the shape
+    int r = ParkFollowCheck(id, -64, 32);
+    Chk(r == (2 | 1 << 8 | 1 << 16) && RF(sA + 0x10) == 937.0f && RF(sA + 0x18) == 333.0f && g_fakeReinserts == ri0 + 1 && g_fakeModelWrites == mw0,
+        "§8.8.29 case 6: the shape (SetPosition never moves it) written to its old position + the step and reinserted; the moved model left");
+    Chk(RF(mO + 0xB0) == 1000.5f && RF(sO + 0x10) == 1001.0f && RF(mAtt + 0xB0) == 1000.5f, "§8.8.29 case 6: another object's model and shape and an attached model untouched");
+    Chk(ParkFollowCheck(id, -64, 32) == -4, "§8.8.29 case 6: a check without a new read is refused");
+    RF(mA + 0xB0) = 1000.5f; RF(mA + 0xB8) = 300.25f; RF(sA + 0x10) = 1001.0f; RF(sA + 0x18) = 301.0f; RD(sA + 0x48) = 0;
+    ParkFollowSnap((DWORD)(DWORD_PTR)som, (DWORD)(DWORD_PTR)realm, id);
+    r = ParkFollowCheck(id, -64, 32);   // EA moved neither
+    Chk(r == (2 | 0 << 8 | 1 << 16 | 1 << 24) && RF(mA + 0xB0) == 1000.5f && RF(sA + 0x10) == 937.0f && RF(sA + 0x18) == 333.0f && g_fakeModelWrites == mw0 && g_fakeReinserts == ri0 + 1,
+        "§8.8.29 case 6: model not moved yet: pending, never written off the main thread; shape written (out of the tree: no reinsert)");
+    g_reinsert = sRi; g_modelWrite = sMw; _aligned_free(som); _aligned_free(mem); _aligned_free(realm); }
   { // I-058-5 / I-058-6 audit line: lot a leaves with int bounds inside its corner box, lot b leaves with bounds outside
     // it, lot c stays, lot d is the world lot (left out)
     BYTE* lb[4]; Item li[4]; memset(li, 0, sizeof li);
@@ -3079,7 +3181,28 @@ static __int64 __cdecl IcParked(int op, u64 id) {
   if (op == 1) return ParkAdd(id);
   if (op == 2) return g_nParkLoad;
   if (op == 3) return id < (u64)g_nParkLoad ? (__int64)g_parkLoad[(int)id] : 0;
+  // [Rebase] ParkTileLocal (§8.8.29 case 1, 15+): that list's tile-local record at index id: 4 has one (1 / 0), 5 tile x,
+  // 6 tile z, 7 local x, 8 local z (double bits)
+  if (op >= 4 && op <= 8) {
+    if (id >= (u64)g_nParkLoad) return op == 4 ? 0 : -1;
+    const ParkRec& r = g_parkLoadRec[(int)id];
+    return op == 4 ? r.has : op == 5 ? r.tx : op == 6 ? r.tz : op == 7 ? (__int64)r.lx : (__int64)r.lz;
+  }
   return -1;
+}
+// [Rebase] ParkTileLocal (§8.8.29 case 1): a parked object's tile-local record for the sidecar (0 set, -1 id not listed)
+static int __cdecl IcParkedTile(u64 id, int tx, int tz, double lx, double lz) {
+  u64 bx, bz; memcpy(&bx, &lx, 8); memcpy(&bz, &lz, 8);
+  return ParkTileSet(id, tx, tz, bx, bz);
+}
+// §8.8.29 case 6: op 0 before the out-of-world move (found, < 0 refused), 1 after it with the step (see ParkFollowCheck)
+static int __cdecl IcParkFollow(int op, u64 id, int dx, int dz) {
+  int r = -9;
+  __try {
+    if (op == 0) { const DWORD pw = RD(kPhysWorldPP); r = ParkFollowSnap(RD(kSomPP), pw ? RD(pw + 8) : 0, id); }
+    else if (op == 1) r = ParkFollowCheck(id, dx, dz);
+  } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; g_nPf = -1; }
+  return r;
 }
 static int __cdecl IcWindowPlant(int dx, int dz) { int r = -9; __try { r = WrPlant(dx, dz); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; } return r; }
 
@@ -3187,7 +3310,8 @@ static DWORD WINAPI Boot(LPVOID) {
     { "Atlas.RebaseNative::Window", (const void*)IcWindow }, { "Atlas.RebaseNative::WindowSave", (const void*)IcWindowSave },
     { "Atlas.RebaseNative::WindowCheck", (const void*)IcWindowCheck }, { "Atlas.RebaseNative::StripHash", (const void*)IcStripHash },
     { "Atlas.RebaseNative::WindowPlant", (const void*)IcWindowPlant },
-    { "Atlas.RebaseNative::Parked", (const void*)IcParked },
+    { "Atlas.RebaseNative::Parked", (const void*)IcParked }, { "Atlas.RebaseNative::ParkedTile", (const void*)IcParkedTile },
+    { "Atlas.RebaseNative::ParkFollow", (const void*)IcParkFollow },
     { "Atlas.RebaseNative::StripPending", (const void*)IcStripPending } };
   const int nIc = (int)(sizeof kIcs / sizeof kIcs[0]);
   if (!AtlasIcallsAdd(kIcGroupRebase, "rebase", kIcs, nIc)) { Log("SKIP internal calls not registered"); return 0; }

@@ -481,6 +481,21 @@ static void WrIdentity(const char* place, u64 ticks, const char* witness);
 // 0 done, else an error code
 static bool PendingPath(const wchar_t* path, wchar_t* tmp) { int n = _snwprintf(tmp, MAX_PATH, L"%s.new", path); tmp[MAX_PATH - 1] = 0; return n > 0; }
 int AtlasRebaseStripWait(const char* who);   // rebase-strip-bg.inl: hold until a background R-9 strip is built
+// §8.8.37: the sidecar's second line, the objects parked out of the world: "id" per object, or with [Rebase] ParkTileLocal
+// (§8.8.29 case 1) "id/tx,tz,lx,lz" (tile, local position as double bits). An older build reads the id and skips the rest
+// (its parser goes to the closing quote). Length, or 0 with nothing parked
+static const int kParkEntry = 72;   // 16 + '/' + 2 x 11 + 2 x 16 + quotes and separators
+static int ParkedFormat(char* pk, int cap) {
+  if (!g_nPark) return 0;
+  int m = _snprintf(pk, cap, "{\"parked\":[");
+  for (int i = 0; i < g_nPark && m > 0 && m < cap - kParkEntry - 4; i++) {
+    const ParkRec& r = g_parkRec[i];
+    m += r.has ? _snprintf(pk + m, cap - m, "%s\"%016I64x/%d,%d,%016I64x,%016I64x\"", i ? "," : "", g_parkIds[i], r.tx, r.tz, r.lx, r.lz)
+               : _snprintf(pk + m, cap - m, "%s\"%016I64x\"", i ? "," : "", g_parkIds[i]);
+  }
+  m += _snprintf(pk + m, cap - m, "]}\n");
+  return m;
+}
 static int WindowSaveImpl(int op, const char* key, u64 ticks, const char* witness) {
   if (op == 0 && AtlasRebaseStripWait("window save") < 0) return 5;   // the save never writes a half-built strip
   wchar_t path[MAX_PATH], tmp[MAX_PATH]; char b[384];
@@ -498,13 +513,8 @@ static int WindowSaveImpl(int op, const char* key, u64 ticks, const char* witnes
   }
   int n = FormatWindow(b, sizeof b, key, ticks, witness);
   if (n < 0) return 2;
-  // §8.8.37: a second line names the objects parked out of the world (ids, hex), so the load puts them back
-  static char pk[16 + kParkMax * 19 + 8]; int m = 0;
-  if (g_nPark) {
-    m = _snprintf(pk, sizeof pk, "{\"parked\":[");
-    for (int i = 0; i < g_nPark; i++) m += _snprintf(pk + m, sizeof pk - m, "%s\"%016I64x\"", i ? "," : "", g_parkIds[i]);
-    m += _snprintf(pk + m, sizeof pk - m, "]}\n");
-  }
+  // §8.8.37: a second line names the objects parked out of the world (ids, hex; tile-local records), so the load puts them back
+  static char pk[16 + kParkMax * kParkEntry + 8]; const int m = ParkedFormat(pk, sizeof pk);
   HANDLE f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
   if (f == INVALID_HANDLE_VALUE) return 3;
   DWORD put = 0, put2 = 0; BOOL ok = WriteFile(f, b, (DWORD)n, &put, NULL) && put == (DWORD)n
@@ -524,12 +534,17 @@ static int ParkedParse(const char* s) {
   const char* p = strstr(s, "{\"parked\":["); int n = 0; u64 v;
   if (!p) return 0;
   for (p += 11; n < kParkMax && *p == '"' && sscanf(p + 1, "%16I64x", &v) == 1; n++) {
-    g_parkLoad[n] = v; p = strchr(p + 1, '"'); if (!p) break; p++; if (*p == ',') p++;
+    g_parkLoad[n] = v;
+    ParkRec& r = g_parkLoadRec[n]; memset(&r, 0, sizeof r);
+    const char* q = p + 1; while (isxdigit((unsigned char)*q)) q++;
+    if (*q == '/' && sscanf(q + 1, "%d,%d,%16I64x,%16I64x", &r.tx, &r.tz, &r.lx, &r.lz) == 4) r.has = 1;   // ParkTileLocal record
+    else memset(&r, 0, sizeof r);
+    p = strchr(p + 1, '"'); if (!p) break; p++; if (*p == ',') p++;
   }
   return n;
 }
 static int ParkedRead(const wchar_t* path) {
-  static char t[512 + kParkMax * 19 + 32];
+  static char t[512 + kParkMax * kParkEntry + 32];
   return ReadLine(path, t, sizeof t) ? ParkedParse(t) : 0;
 }
 // after a world load: 0 the save's shift matches this world's (no file = (0, 0)); 2 it does not: damaged; 3 the sidecar
@@ -631,6 +646,22 @@ static void SelfCheckP3() {
     const char* two = "{\"atlasRebase\":2,\"key\":\"k\"}\n{\"parked\":[\"f87500f5f88b72f0\",\"0000000000000010\"]}\n";
     Chk(ParkedParse(two) == 2 && g_parkLoad[0] == 0xF87500F5F88B72F0ull && g_parkLoad[1] == 0x10, "§8.8.37: sidecar parked line: two ids read back");
     Chk(ParkedParse("{\"atlasRebase\":2,\"shift\":[0,0]}\n") == 0 && ParkedParse("{\"parked\":[]}") == 0, "§8.8.37: no parked line or an empty one: 0 ids");
+    Chk(ParkedParse(two) == 2 && !g_parkLoadRec[0].has && !g_parkLoadRec[1].has, "§8.8.29 case 1: an old parked line (ids only) carries no tile-local record");
+    // ParkTileLocal: three parked ids, one with a record (negative tile, fractional local as double bits), written and read back
+    const int savedN = g_nPark; u64 sIds[3]; ParkRec sRec[3]; memcpy(sIds, g_parkIds, sizeof sIds); memcpy(sRec, g_parkRec, sizeof sRec);
+    g_nPark = 0; ParkAdd(0x30); ParkAdd(0x20);
+    const double lx = 2047.300000011920929, lz = 300.25; u64 bx, bz; memcpy(&bx, &lx, 8); memcpy(&bz, &lz, 8);
+    Chk(ParkTileSet(0x30, -1, 3, bx, bz) == 0 && ParkTileSet(0x99, 0, 0, 0, 0) == -1 && ParkAdd(0x10) == 3 && g_parkRec[2].has && g_parkRec[2].tx == -1 && !g_parkRec[0].has,
+        "§8.8.29 case 1: a record stays with its id when the sorted list moves; an id not in the list is refused");
+    static char line[16 + 3 * kParkEntry + 8]; const int len = ParkedFormat(line, sizeof line);
+    Chk(len > 0 && ParkedParse(line) == 3 && g_parkLoad[2] == 0x30 && g_parkLoadRec[2].has && g_parkLoadRec[2].tx == -1 && g_parkLoadRec[2].tz == 3
+        && g_parkLoadRec[2].lx == bx && g_parkLoadRec[2].lz == bz && !g_parkLoadRec[0].has && !g_parkLoadRec[1].has,
+        "§8.8.29 case 1: sidecar parked line with a tile-local record written and read back bit-exact; ids without one stay plain");
+    { // an older build's parser (ids only, to the closing quote) still reads every id of the new line
+      const char* p = strstr(line, "{\"parked\":["); int n = 0; u64 v; u64 got[3] = {};
+      for (p += 11; n < 3 && *p == '"' && sscanf(p + 1, "%16I64x", &v) == 1; n++) { got[n] = v; p = strchr(p + 1, '"'); if (!p) break; p++; if (*p == ',') p++; }
+      Chk(n == 3 && got[0] == 0x10 && got[1] == 0x20 && got[2] == 0x30, "§8.8.29 case 1: an older build reads the ids of a line with records"); }
+    g_nPark = savedN; memcpy(g_parkIds, sIds, sizeof sIds); memcpy(g_parkRec, sRec, sizeof sRec);
     g_nParkLoad = savedL; }
   g_shift[0] = g_shift[1] = 0;
   // R-3: 8 x 2 chunks, slide +2 chunks east: dropped columns x 6, 7; band x 3..5

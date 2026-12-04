@@ -75,7 +75,14 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int WindowPlant(int dx, int dz);
         // §8.8.37: op 0 clear the parked object ids, 1 add one (count, -1 full), 2 count the loaded save's sidecar named,
         // 3 that list's id at index id (native rebase 14+)
+        // 4..8 (native rebase 15+, [Rebase] ParkTileLocal, §8.8.29 case 1): that list's tile-local record at index id: 4 has
+        // one (1 / 0), 5 tile x, 6 tile z, 7 local x, 8 local z (double bits)
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern long Parked(int op, ulong id);
+        // §8.8.29 case 1 (15+): a parked object's tile-local record, written beside its id in the sidecar (0 set, -1 id not listed)
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int ParkedTile(ulong id, int tx, int tz, double lx, double lz);
+        // §8.8.29 case 6 (15+): op 0 reads a parked object's scene models and physics shapes before its move out of the
+        // world, 1 after it with the step: found | there << 8 | shapes written << 16 | models pending EA's posted move << 24, < 0 refused
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int ParkFollow(int op, ulong id, int dx, int dz);
     }
 
     public class RebaseTask : Task
@@ -451,6 +458,7 @@ namespace Atlas
         static readonly List<SlideParkCore.Parked> sParkedObj = new List<SlideParkCore.Parked>();
         static int sObjParkedTotal, sObjRestoredTotal;
         static bool ParkedCall() { return AtlasNative.Has(AtlasNative.kRebase) && RebaseNative.Version() >= 14; }
+        static bool TileCall() { return AtlasNative.Has(AtlasNative.kRebase) && RebaseNative.Version() >= 15; }   // ParkedTile, ParkFollow, Parked 4..8
         // owned: a vehicle (IOwnableVehicle) may belong to a household and its owner is not read: unknown counts as household
         static SlideParkCore.ObjAction ObjectAction(GameObject o)
         {
@@ -464,6 +472,7 @@ namespace Atlas
             if (!AtlasNative.Has(AtlasNative.kRebase) || !ParkedCall()) return false;
             RebaseNative.Parked(0, 0);
             foreach (SlideParkCore.Parked p in sParkedObj) if (RebaseNative.Parked(1, p.Id) < 0) { Say("hub: parked objects: the native list is full (" + sParkedObj.Count + ")"); return false; }
+            if (TileCall()) foreach (SlideParkCore.Parked p in sParkedObj) if (p.Tl) RebaseNative.ParkedTile(p.Id, p.Tx, p.Tz, p.Lx, p.Lz);   // §8.8.29 case 1: the save's record
             return true;
         }
         static int ParkObjects(int dx, int dz)
@@ -535,10 +544,15 @@ namespace Atlas
             w.Run(new object[] { o }, delegate(object r) { return false; }, null);
             if (w.Truncated || w.Errors > 0 || w.Count(RebaseWalk.Kind.Unclassified) > 0 || w.Count(RebaseWalk.Kind.Refuse) > 0 || w.Recorded != w.Count(RebaseWalk.Kind.Shift))
             { Say("hub: parked object " + o.ObjectId.Value.ToString("x") + ": its script positions cannot all move by (" + ddx + ", " + ddz + "): " + w.Line() + "; kept parked"); return -1; }
+            // §8.8.29 case 6: its scene models and physics shapes read before EA's SetPosition (out of the world) and checked
+            // after it: shapes (never moved by SetPosition [verified]) written, models left to EA's posted move
+            int snap = TileCall() ? RebaseNative.ParkFollow(0, o.ObjectId.Value, 0, 0) : -1;
             o.SetPosition(new Vector3(p.X, c.y, p.Z));
+            int follow = snap >= 0 ? RebaseNative.ParkFollow(1, o.ObjectId.Value, ddx, ddz) : snap;
             int moved = w.Apply();
             Vector3 n = o.Position;
-            Say("hub: parked object " + o.ObjectId.Value.ToString("x") + " moved by (" + ddx + ", " + ddz + ") to its tile-local record: native (" + n.x + ", " + n.z + "), script holders " + moved + " of " + w.Recorded);
+            Say("hub: parked object " + o.ObjectId.Value.ToString("x") + " moved by (" + ddx + ", " + ddz + ") to its tile-local record: native (" + n.x + ", " + n.z + "), script holders " + moved + " of " + w.Recorded
+                + ", models and shapes " + SlideParkCore.FollowText(follow));
             return 1;
         }
         // at the load: the objects the save's sidecar names (out of the world when saved) come back into the list, or into
@@ -546,9 +560,11 @@ namespace Atlas
         static void LoadParkedObjects()
         {
             if (!AtlasNative.Has(AtlasNative.kRebase) || !ParkedCall()) return;
-            int n = (int)RebaseNative.Parked(2, 0), kept = 0, back = 0, gone = 0;
+            int n = (int)RebaseNative.Parked(2, 0), kept = 0, back = 0, gone = 0, recs = 0, moved = 0, stay = 0;
             if (n <= 0) return;
             float[] b = Box();
+            bool tl = ParkTile() && TileCall();   // §8.8.29 case 1: the save's tile-local records (off: the position at load, as before)
+            int sx = tl ? ShiftNow(0) : 0, sz = tl ? ShiftNow(1) : 0;
             for (int i = 0; i < n; i++)
             {
                 ulong id = (ulong)RebaseNative.Parked(3, (ulong)i);
@@ -557,14 +573,28 @@ namespace Atlas
                     GameObject o = GameObject.GetObject(new ObjectGuid(id));
                     if (o == null || o.HasBeenDestroyed || o.InWorld) { gone++; continue; }
                     Vector3 p = o.Position;
-                    if (SlideParkCore.InBox(b, p.x, p.z)) { o.AddToWorld(); back++; continue; }
+                    SlideParkCore.Parked rec = new SlideParkCore.Parked(id, p.x, p.y, p.z, o);
+                    if (tl && RebaseNative.Parked(4, (ulong)i) == 1)
+                    {
+                        SlideParkCore.FromTile(rec, (int)RebaseNative.Parked(5, (ulong)i), (int)RebaseNative.Parked(6, (ulong)i),
+                            BitConverter.Int64BitsToDouble(RebaseNative.Parked(7, (ulong)i)), BitConverter.Int64BitsToDouble(RebaseNative.Parked(8, (ulong)i)), sx, sz);
+                        recs++;
+                    }
+                    else if (tl) SlideParkCore.ToTile(rec, sx, sz);   // an older sidecar (ids only): its position at load, tile-local from here
+                    if (SlideParkCore.InBox(b, rec.X, rec.Z))
+                    {
+                        int m = rec.Tl ? MoveToRecord(o, rec) : 0;   // the record, not where the save put it (slides since its parking)
+                        if (m >= 0) { o.AddToWorld(); back++; moved += m; continue; }
+                        stay++;   // left out of the world: MoveToRecord logged why; the record stays
+                    }
                     World.ObjectSetHiddenFlags(o.ObjectId, uint.MaxValue);   // RemoveFromWorld's native half again (InWorld is already off)
-                    SlideParkCore.Add(sParkedObj, new SlideParkCore.Parked(id, p.x, p.y, p.z, o)); kept++;
+                    SlideParkCore.Add(sParkedObj, rec); kept++;
                 }
                 catch (Exception) { gone++; }
             }
             SyncParkedNative();
-            Say("window check: parked objects of the save: " + n + ", still parked " + kept + ", back in the world " + back + ", gone or already in the world " + gone);
+            Say("window check: parked objects of the save: " + n + ", still parked " + kept + ", back in the world " + back + ", gone or already in the world " + gone
+                + (tl ? "; tile-local records " + recs + " of " + n + ", moved to their record " + moved + ", kept parked by the move " + stay : ""));
         }
 
         // after a one-way slide: parked positions follow it, the ones inside the window again come back

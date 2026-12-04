@@ -46,7 +46,7 @@ namespace Atlas
         public sealed class Parked
         {
             public ulong Id; public float X, Y, Z; public object Handle;
-            public bool Tl; public int Tx, Tz; public float Lx, Lz;   // [Rebase] ParkTileLocal: tile id + position local to it
+            public bool Tl; public int Tx, Tz; public double Lx, Lz;   // [Rebase] ParkTileLocal: tile id + position local to it (double: exact for every float position)
             public Parked(ulong id, float x, float y, float z, object handle) { Id = id; X = x; Y = y; Z = z; Handle = handle; }
         }
         public static void Shift(List<Parked> list, int dx, int dz) { foreach (Parked p in list) { p.X += dx; p.Z += dz; } }
@@ -58,7 +58,16 @@ namespace Atlas
         public static void ToTile(Parked p, int sx, int sz)
         {
             p.Tl = true; p.Tx = TileOf(p.X, sx); p.Tz = TileOf(p.Z, sz);
-            p.Lx = (float)((double)p.X - ((double)p.Tx * kTileM + sx)); p.Lz = (float)((double)p.Z - ((double)p.Tz * kTileM + sz));
+            p.Lx = (double)p.X - ((double)p.Tx * kTileM + sx); p.Lz = (double)p.Z - ((double)p.Tz * kTileM + sz);
+        }
+        // a record read back from the save's sidecar (§8.8.29 case 1): tile + local, placed at its tile's origin now
+        public static void FromTile(Parked p, int tx, int tz, double lx, double lz, int sx, int sz)
+        {
+            p.Tl = true; p.Tx = tx; p.Tz = tz; p.Lx = lx; p.Lz = lz; Place(p, sx, sz);
+        }
+        static void Place(Parked p, int sx, int sz)
+        {
+            p.X = (float)(p.Lx + (double)p.Tx * kTileM + sx); p.Z = (float)(p.Lz + (double)p.Tz * kTileM + sz);
         }
         // after a slide (dx, dz) that left the window shift at (sx, sz): a tile-local record takes its tile's origin now,
         // any other record carries the step
@@ -67,8 +76,14 @@ namespace Atlas
             foreach (Parked p in list)
             {
                 if (!p.Tl) { p.X += dx; p.Z += dz; continue; }
-                p.X = (float)((double)p.Lx + (double)p.Tx * kTileM + sx); p.Z = (float)((double)p.Lz + (double)p.Tz * kTileM + sz);
+                Place(p, sx, sz);
             }
+        }
+        // §8.8.29 case 6: RebaseNative.ParkFollow's answer for the restore line
+        public static string FollowText(int f)
+        {
+            if (f < 0) return "not read (code " + f + ")";
+            return (f & 0xFF) + " found, " + ((f >> 8) & 0xFF) + " there, " + ((f >> 16) & 0xFF) + " shapes written, " + ((f >> 24) & 0xFF) + " models pending EA's posted move";
         }
         // the whole-metre step that brings an entity standing at (cx, cz) to its record; false: not whole metres or not exact
         public static bool Step(Parked p, float cx, float cz, out int dx, out int dz)

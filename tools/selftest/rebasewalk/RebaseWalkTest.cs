@@ -115,6 +115,7 @@ static class RebaseWalkTest
         Chk(!Atlas.RebaseWalk.UseBlackLayer(true, false, 33, 20) && Atlas.RebaseWalk.UseBlackLayer(false, true, 0, 5) && !Atlas.RebaseWalk.UseBlackLayer(false, true, 33, 20), "black: off = BlackLayerSkipMs as before");
         Parking();
         ParkTileRestore();
+        ParkSaveReload();
     }
 
     // §8.8.31 / §8.8.37 with §8.8.29: an entity the slide parks (dropped column, parked right before the native slide)
@@ -197,6 +198,62 @@ static class RebaseWalkTest
         m.Run(new object[] { obj }, null, null);
         int moved = m.Apply(); nativeX = due[0].X; nativeZ = due[0].Z;
         Chk(moved == 1 && obj.mPos.x == 2008 && obj.mPos.z == 300 && nativeX == 2008 && live.mPos.x == 968, "park tile: restored exactly at 2040 + 32 + 64 - 128 = 2008, native and script; the live object untouched");
+    }
+
+    // §8.8.29 case 1: an object parked, slides, a save (the record goes through the sidecar as tile + double bits, the
+    // object's own position stays where the parking slide left it), a reload at another window shift, a slide back: it
+    // comes back exactly on its record, native and script, as the live path would. Also: the tile-local record is exact
+    // for every float position (a float local would round where the local needs more bits than the position)
+    static void ParkSaveReload()
+    {
+        Fake.Holder live = new Fake.Holder(); live.mPos = new Sims3.SimIFace.Vector3(1000, 0, 300);
+        Fake.Holder obj = new Fake.Holder(); obj.mPos = new Sims3.SimIFace.Vector3(2040.3f, 0, 300.7f); obj.mNext = live;
+        object[] roots = { live, obj };
+        float[] box = { 64, 2048, 64, 2048 };
+        Atlas.SlideParkCore.Parked rec = new Atlas.SlideParkCore.Parked(7, 2040.3f, 0, 300.7f, obj);
+        Atlas.SlideParkCore.ToTile(rec, 0, 0);
+        Atlas.RebaseWalk w = Slide(roots, 32, obj);   // the parking slide: its items leave with the step
+        float nativeX = 2040.3f + 32, nativeZ = 300.7f; int shift = 32;
+        Slide(roots, 64, null); shift += 64;           // a slide while parked: neither native nor script moves
+        // save: the native side keeps tile, tz and the locals as double bits (RebaseNative.ParkedTile -> sidecar line)
+        long bx = BitConverter.DoubleToInt64Bits(rec.Lx), bz = BitConverter.DoubleToInt64Bits(rec.Lz); int tx = rec.Tx, tz = rec.Tz;
+        // reload: the sidecar's record placed at the load's window shift; the object stands where the save put it
+        Atlas.SlideParkCore.Parked live96 = new Atlas.SlideParkCore.Parked(7, 0, 0, 0, obj), back = new Atlas.SlideParkCore.Parked(7, 0, 0, 0, obj);
+        Atlas.SlideParkCore.FromTile(live96, tx, tz, BitConverter.Int64BitsToDouble(bx), BitConverter.Int64BitsToDouble(bz), shift, 0);
+        List<Atlas.SlideParkCore.Parked> list = new List<Atlas.SlideParkCore.Parked>(); Atlas.SlideParkCore.Add(list, live96);
+        Chk(w.Block() == null && live96.X == (float)(2040.3f + 96.0) && live96.Z == 300.7f && Atlas.SlideParkCore.TakeDue(list, box).Count == 0,
+            "park save: reloaded at shift 96 the record is the tile-local one (2040.3 + 96), outside the window: still parked");
+        // a reload at another window shift (-32) gives the record the live path has after the same slides
+        Atlas.SlideParkCore.FromTile(back, tx, tz, BitConverter.Int64BitsToDouble(bx), BitConverter.Int64BitsToDouble(bz), -32, 0);
+        Slide(roots, -128, null); shift -= 128;
+        Atlas.SlideParkCore.Shift(list, -128, 0, shift, 0);
+        List<Atlas.SlideParkCore.Parked> due = Atlas.SlideParkCore.TakeDue(list, box);
+        int ddx = 0, ddz = 0;
+        Chk(due.Count == 1 && due[0].X == back.X && due[0].Z == back.Z && Atlas.SlideParkCore.Step(due[0], nativeX, nativeZ, out ddx, out ddz) && ddx == -64 && ddz == 0,
+            "park save: after a slide to -32 the record equals a reload at -32; step (-64, 0) from where the save put it, exact");
+        Atlas.RebaseWalk m = new Atlas.RebaseWalk(); m.AddRow("shift Fake.Holder.mPos");
+        m.X0 = box[0] - ddx; m.X1 = box[1] - ddx; m.Z0 = box[2] - ddz; m.Z1 = box[3] - ddz; m.Dx = ddx; m.Dz = ddz; m.Mode = 0; m.Record = true;
+        List<object> others = new List<object>(roots); others.Remove(obj); m.Skip(others);
+        m.Run(new object[] { obj }, null, null);
+        int moved = m.Apply(); nativeX = due[0].X; nativeZ = due[0].Z;
+        Chk(moved == 1 && obj.mPos.x == due[0].X && obj.mPos.x == (float)(2040.3f + 32.0 - 64.0) && obj.mPos.z == 300.7f && nativeX == obj.mPos.x && live.mPos.x == 1000 - 32,
+            "park save: back exactly at 2040.3 - 32, native and script; the live object untouched");
+        // exactness: positions whose local needs more bits than the position itself (small or negative, far tiles)
+        float[] xs = { 0.1f, 3.3f, -0.7f, 100.3f, 2047.9f, -1234.567f, 5000.125f };
+        int[] ss = { 0, 32, -96, 4096, -6144 };
+        bool exact = true;
+        foreach (float x in xs) foreach (int s0 in ss) foreach (int s1 in ss)
+        {
+            Atlas.SlideParkCore.Parked r = new Atlas.SlideParkCore.Parked(1, x, 0, x, null);
+            Atlas.SlideParkCore.ToTile(r, s0, s0);
+            Atlas.SlideParkCore.Parked l = new Atlas.SlideParkCore.Parked(1, 0, 0, 0, null);
+            Atlas.SlideParkCore.FromTile(l, r.Tx, r.Tz, BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(r.Lx)), r.Lz, s1, s1);
+            int sx, sz;
+            exact &= l.X == (float)((double)x + (s1 - s0)) && Atlas.SlideParkCore.Step(l, x, x, out sx, out sz) && sx == s1 - s0;
+        }
+        Chk(exact, "park save: tile-local record exact for 7 positions x 25 shift pairs (Step from the parked position exact)");
+        Chk(Atlas.SlideParkCore.FollowText(2 | 0 << 8 | 1 << 16 | 1 << 24) == "2 found, 0 there, 1 shapes written, 1 models pending EA's posted move" && Atlas.SlideParkCore.FollowText(-4) == "not read (code -4)",
+            "park follow: the restore line's text for the native answer");
     }
 
     static int Main(string[] args)
