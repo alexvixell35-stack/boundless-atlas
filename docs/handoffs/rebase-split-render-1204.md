@@ -5,7 +5,7 @@ timing line and refusal audit: docs/022 §8.8.26. Code: `native/atlas/rebase-spl
 (pass mask in `Slice`, `SplitDriveS` in `Session`, cost line, ini, frame-begin hook install in `Boot`).
 
 ## Done
-- Build: `sims-3-modernization/game-copy/atlas-splitrender-1204/atlas.asi`, sha256 332ca2836bfb4eed16e67d1f6beefc5243c56501bc6047fd68af94491f829aad; rebase self-check 735/735 (both runs), every other Atlas self-check PASS.
+- Build: `sims-3-modernization/game-copy/atlas-splitrender-1204/atlas.asi`, sha256 e7bc33c746585f17ee7047a3217cff19549fe4507f4b7287526649e0b17a2a44 (built on main 2761e2e + this branch); rebase self-check 735/735 (both runs), every other Atlas self-check PASS.
 - Classification (S 18 / R 7 / D 1), timing (`cost classes:` line, hold ms), SplitRender S/R split with the frame-begin
   hook 0xECA9B4, self-checks, `hold-inline` and `snapshot-full` replaced.
 
