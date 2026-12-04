@@ -49,7 +49,13 @@ or replace it with the all-ON queue below once the steps land.
    models listed after the commit frame (park restore, page-in, EA; not the strip's cell models, which are not in the
    scene object manager's list) were appended and shifted a second time; now kept as born, never written, rolled back by
    the step. Queue check: `split R: models born since the commit frame N (placed in the new frame, never shifted)` on every
-   one-way split slide with NoBlackLayer=1. Open [inferred]: the late path (NoBlackLayer=0 or commit frame skipped).
+   one-way split slide with NoBlackLayer=1. Late path **closed** (branch `bugfix/slide-view-late-1204`, docs/022 §8.8.29
+   "Late path: born kept apart", V-022-161): gate list at the end of the main S job; queue check `split R: late start:
+   born since the S commit: models N, effects E, fog records F` on one-way split slides with NoBlackLayer=0.
+   **No stale model at draw** (same branch, "No stale model at draw", V-022-160 / I-022-147): fast camera turn after a
+   slide; queue check: every `split R view: frame F drawn with 0 in-view models unmoved` and `at draw: in-view unmoved 0`
+   on the `Rd view` line. Still open [inferred, I-022-148]: a model built by EA's frame update from an already shifted
+   object during sim passes O / Rt / M is shifted twice (needs a per-model owner check).
 4. **done** (branch `feature/progressive-fog-gate-1204`, docs/022 §8.8.29 item 5 "Built": `[Rings] FogStages`, self-check `tools/selftest/fog`). **Progressive fog per tile:** general fog -> terrain ready (ground clears, per-lot clouds) -> lot ready (imposter
    under haze before). Reuse `Rings.CloudsUpdate` (mods/atlas/src/Rings.cs ~373, EdgeClouds) and Dalexlol's PR #5
    pixels / progressive fill (`Rings.PxAsk`, `FillLots`, `kWorkFill`). Self-check: stage per tile correct.

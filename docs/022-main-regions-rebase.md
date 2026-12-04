@@ -3076,7 +3076,7 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
   150 m of the gate-frame camera point. The earlier test used gate + step, which is neither [inferred from the step
   algebra: frame translated by d, new frustum = old + d]; NoBlackLayer=0 keeps it. Out-of-view models stay in the
   chunks: the camera turning faster than the chunks finish can still show one of them unmoved in a later frame
-  [inferred; not counted by the detector].
+  [inferred; not counted by the detector]. Closed below ("No stale model at draw", 2026-12-04).
   Safety: a failed S verify rolls the commit-frame writes back with the S-set (RollbackBody writes r.items[PS_V] back to
   the gate values and undoes effects and fog; pass V has a slice, so MainOnlyPending keeps the rollback on the main
   thread). An unknown effect / fog shape in the commit frame fails the S-set (rollback) instead of damaging the session.
@@ -3111,7 +3111,62 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
   start and one by a strip slice on the same hook; HoldFallback on, no trigger) and `double shift: a rollback puts gate
   models back and born models one step back`; 835 checks, 0 failed; with the born flag removed (mutation) both fail.
   Claims: V-022-156 a model listed after the commit frame is never written by the R-set [verified in code +
-  self-check]. I-022-145 the late path can shift a model or effect made after the commit [inferred, open].
+  self-check]. I-022-145 the late path can shift a model or effect made after the commit [closed 2026-12-04: V-022-161 below].
+  **No stale model at draw (built 2026-12-04, branch `bugfix/slide-view-late-1204`; offline, no game run; acts with
+  SplitRender=1 on one-way slides, no new switch).** Case: a fast camera turn right after a slide shows an out-of-view
+  model that the chunks have not moved yet. Fix (`SplitViewTick`, rebase-split.inl): at the frame-begin hook 0xECA9B4,
+  before `Renderer_BeginFrame`, every frame while the R-set is unfinished, from the commit frame on and through the S
+  verify window (commit frame written, R-set not handed over yet; a rollback stops it first), the not-yet-moved models are
+  tested with §8.8.36's frustum (0x96B850 + sphere test 0x68D130). At the hook that frustum is the last drawn frame's
+  (rebuilt by 0x693780 after the hook [verified, §8.8.36]), in the new frame once the S job's frame drew. Catch-up: every
+  unmoved model whose stale place (gate value) or moved place (gate + step) is in it, with the radius widened by
+  0.27 x its camera distance (a turn of up to 15 degrees in the coming frame [inferred]), and the rest of SplitOrder's
+  in-view part, is written at once through pass V's writer, ahead of its chunk, read back by the chunk's ModelCheck
+  (absolute target: a later chunk writes the same value). Born models are skipped. No frustum because the view functions'
+  bytes differ: the rest of the R-set is written in that frame (nothing can be drawn stale; one longer frame instead of
+  hiding models, which would need an unmapped hide flag); no frustum because there is no camera: nothing is drawn
+  [inferred]. Detector: at each hook, every gate model in the window still at its gate value (born skipped) is tested at
+  that place, radius 16 m, against the same (last drawn) frustum: that is what the last frame showed stale. Per frame:
+  `split R view: frame F drawn with N in-view models unmoved (unmoved U, frustum yes|no)`; summary appended to the `Rd
+  view` line: `at draw: in-view unmoved S over K frames (max M, no frustum X), moved ahead of their chunk A`. Working =
+  N 0 on every line, S 0. A turn faster than 15 degrees per frame can still show stale models for one frame; the detector
+  counts them (it is exact for the last frame, one frame late), so a live non-zero S means widen the margin.
+  Self-check: `no stale model at draw: camera turn between chunks, every drawn frame shows 0 in-view unmoved models,
+  result equals the serial pass V` (view slab moving every frame through the commit frame, the verify window and the
+  chunks; ground truth computed per drawn frame) and its contrast `without the catch-up the turn shows stale models and
+  the detector counts exactly them` (detector = ground truth, 329 = 329); `no view functions = the rest written in the
+  first chunk`.
+  **Late path: born kept apart (built 2026-12-04, same branch; SplitRender=1, every one-way slide that does not start
+  the R-set in the commit frame).** The late path (NoBlackLayer=0, HoldMain=1, or the commit frame skipped: S job on the
+  sim thread, list walk failed) now takes a gate list at the end of the main S job, the point the commit frame would
+  walk (`SplitGateTake`: scene models sorted by pointer with ids, UH-6 effect pointers, UH-5 fog records with node keys),
+  on whatever thread runs that job. At the late R-set start a model not in it (or with another id at that pointer) is
+  `kModelBorn` (never written, rolled back one step, as PR #35); effects and fog records not in it are not shifted
+  (`g_uhGateUse` around `SplitUhR`). Line: `split R: gate list at the S commit for the late start: models N, effects E,
+  fog records F` and at the start `split R: late start: born since the S commit: models N, effects E, fog records F
+  (placed in the new frame, never shifted)`. If the gate walk itself fails (`WARN split R: gate list at the S commit:
+  model lists of unexpected shape`), the late walk almost surely fails the same way and ends the R-set damaged; a late
+  walk that succeeds anyway cannot tell born models (`; no gate model list: models cannot be told`) [inferred]. A born
+  effect or fog record is not moved back by a HoldFallback rollback (same as the commit path's clouds). Effect pointers
+  carry no id: an effect freed and another allocated at the same address between the S commit and the late start would
+  count as a gate effect [inferred, rare]. Self-check: `late path: models and fog records made after the S commit never
+  shifted, gate ones once (gate list at the S job's end)`, contrast `late path without the gate list: the born model and
+  fog record move a second time`, and `UH-6 late start: an effect made after the gate list is not shifted` / `... in the
+  gate list is shifted`; with the born marking and the effect / fog filter removed (mutation) the late-path check fails.
+  **Not fixed: the older open note** (a model made by EA's frame update from an already shifted object while the sim
+  passes O / Rt / M run). The gate list is taken after those passes, so such a model is in it and is shifted once more. It
+  does not fall out of the same mechanism: under SplitRender the main thread draws frames while O / Rt / M run on the sim
+  thread, so a list taken before them would be read under the main thread's writes, and a time cut cannot tell a model
+  built from an already shifted object from one built from a not yet shifted one (pass O runs in one go while frames
+  run). It needs a per-model owner check (model place against its object's place) [inferred, open: I-022-148].
+  Rebase self-check: 851 checks, 0 failed (on main after PR #42).
+  Claims: V-022-160 with SplitRender=1 every not-yet-moved model whose stale or moved place is in the last drawn frustum
+  (widened) is written before the next frame draws, and the detector counts exactly the stale in-view models a frame drew
+  [verified in code + self-check]. I-022-147 a per-frame camera turn of up to 15 degrees is covered by the 0.27 x distance
+  margin [inferred; live: `split R view: ... drawn with 0 ...` on every line]. V-022-161 the late R-set start never shifts
+  a model, effect or fog record that was not listed at the end of the main S job [verified in code + self-check; closes
+  I-022-145]. I-022-148 a model built by EA's frame update from an already shifted object during the sim passes O / Rt / M
+  is shifted twice [inferred, open].
   Lines: startup `NoBlackLayer: commit frame on (acts with SplitRender=1, HoldMain=0) ...`; per one-way split slide `Rd
   view: N in-view models not moved in the commit frame (camera in the S job of frame F, first R chunk at frame G, nearest
   D m; in view = frustum|within 150 m of the camera); commit frame: models M (T ms), effects + fog yes|no; late kinds:

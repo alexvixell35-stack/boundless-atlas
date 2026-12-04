@@ -22,7 +22,11 @@ static bool (*g_isMain)() = RealIsMain;
 struct SplitCost { double sSimMs, sMainMs, rMs, rFirstMs, holdMs, uhMs; int rFrames, rChunks, rModels, rMis, rInView, rFrustum; LONG f0;
   LONG camFrame; int viewLate; float viewNear;   // §8.8.29 'Rd view': the S main job's frame, in-view models written later
   int cModels, uhLate; double cMs;   // §8.8.29 step 3: in-view models written in the commit frame, effects + fog after it, its ms
-  int born; };                        // models listed after the commit frame (kModelBorn: never shifted)
+  int born;                           // models listed after the commit frame (kModelBorn: never shifted)
+  // §8.8.29 "No stale model at draw": frames drawn while the R-set was unfinished, in-view unmoved models they showed (must
+  // be 0), the most in one frame, frames without a frustum, models written ahead of their chunk; viewDrawn: a frame drew since
+  int viewFrames, viewStale, viewMaxStale, viewUntested, viewAhead; bool viewDrawn;
+  long bornFx, bornFog; int gateList; };   // I-022-145 late start: effects / fog made since the S commit; 1 gate list used
 // §8.8.29 item 5 (NoBlackLayer): without a frustum (view test off), "in view" = within this many metres of the camera point
 static const float kViewM = 150.0f;
 static SplitCost g_sc;
@@ -122,10 +126,12 @@ static void SplitEnd(const char* why) {
   g_rDone++;
   if (g_r.nDirs == 1)
     Log("Rd view: %d in-view models not moved in the commit frame (camera in the S job of frame %ld, first R chunk at frame %ld, nearest %.0f m; in view = %s); "
-        "commit frame: models %d (%.2f ms), effects + fog %s; late kinds: %s",
+        "commit frame: models %d (%.2f ms), effects + fog %s; late kinds: %s; at draw: in-view unmoved %d over %d frames (max %d, no frustum %d), "
+        "moved ahead of their chunk %d",
         g_sc.viewLate, g_sc.camFrame, g_sc.f0, g_sc.viewNear < 0 ? 0.0f : g_sc.viewNear, g_sc.rFrustum ? "frustum" : "within 150 m of the camera",
         g_sc.cModels, g_sc.cMs, g_sc.uhLate ? "no" : "yes",
-        g_sc.viewLate && g_sc.uhLate ? "models, effects + fog" : g_sc.viewLate ? "models" : g_sc.uhLate ? "effects + fog" : "none");
+        g_sc.viewLate && g_sc.uhLate ? "models, effects + fog" : g_sc.viewLate ? "models" : g_sc.uhLate ? "effects + fog" : "none",
+        g_sc.viewStale, g_sc.viewFrames, g_sc.viewMaxStale, g_sc.viewUntested, g_sc.viewAhead);
   if (g_rWait) SplitKeepList();   // the waiting gate prints the cost line and frees the run
   else { CostLine(g_rRes); if (g_r.items[PS_V] != g_items[3]) free(g_r.items[PS_V]); FreeRun(); }   // a commit-frame list is g_items[3]
   g_passMask = (1 << PS_N) - 1;
@@ -179,23 +185,52 @@ static void SplitFallbackEnd(int t) {
 // the R-set start (main thread): models walked and ordered, then UH-6 effects and UH-5 fog, every direction, before the
 // first model (R-class, §8.8.36). 1 = started; 0 = the walk failed (nothing written, v freed); -1 = an effect or fog list
 // of unknown shape (r.abortWhy set; some may be written)
+// I-022-145 (docs/022 §8.8.29 "Late path: born kept apart"): the late R-set start (NoBlackLayer=0, or the commit frame
+// skipped: S job on the sim thread, list walk failed) has the gate list of the S job's end: models sorted by pointer (id
+// checked), effects and fog in rebase-uh.inl (UhGateTake). -1 = none (round trip, or the walk failed: every model counts).
+static Item* g_gateM; static int g_gateMN = -1; static bool g_gateTried;
+static void SplitGateFree() { free(g_gateM); g_gateM = NULL; g_gateMN = -1; g_gateTried = false; UhGateFree(); }
+static void SplitGateTake() {
+  SplitGateFree(); g_gateTried = true;
+  int att = 0, cap = 16384; Item* v = NULL;
+  const int n = Walk([&](Item* o, int c) { return EnumModels(RD(g_rSomPP), o, c, &att); }, &v, &cap, kWalkMax);
+  if (n < 0) { free(v); Log("WARN split R: gate list at the S commit: model lists of unexpected shape (the late start cannot tell born models)"); }
+  else { if (n > 1) qsort(v, (size_t)n, sizeof(Item), ByPtr); g_gateM = v; g_gateMN = n; }
+  UhGateTake(RD(g_rSomPP));
+  Log("split R: gate list at the S commit for the late start: models %d, effects %d, fog records %d", g_gateMN, g_uhGateFxN, g_uhGateFogN);
+}
+static bool SplitCamNow(float* x, float* z) {   // the camera point (controller +0x650 / +0x658), new frame after pass L
+  const DWORD cs = RD(g_rCamPP), glue = cs ? RD(cs + 0x14) : 0, c = glue ? RD(glue + 0x94) : 0;
+  if (!c || RD(c) != kCamVt) return false;
+  *x = RF(c + 0x650); *z = RF(c + 0x658); return true;
+}
 static int SplitBegin(RunState& r) {
   int attached = 0, capV = 16384;
   Item* v = NULL;
   const int nV = Walk([&](Item* o, int c) { return EnumModels(RD(g_rSomPP), o, c, &attached); }, &v, &capV, kWalkMax);
   if (nV < 0) { free(v); return 0; }
   g_camX = g_camZ = 0;   // the camera slid with the S-set: its point now is the new frame's
-  { const DWORD cs = RD(g_rCamPP), glue = cs ? RD(cs + 0x14) : 0, c = glue ? RD(glue + 0x94) : 0;
-    if (c && RD(c) == kCamVt) { g_camX = RF(c + 0x650); g_camZ = RF(c + 0x658); } }
+  SplitCamNow(&g_camX, &g_camZ);
   // the models' ox / oz are gate (old-frame) values: compare them with the camera in the same frame (a one-way slide's
   // camera already moved by the step, unless the run left it unshifted)
   if (r.nDirs == 1 && !r.camSkip) { g_camX -= r.d[0][0]; g_camZ -= r.d[0][1]; }
   g_sc.rChunks = 0; g_sc.rMis = 0; g_sc.viewLate = 0; g_sc.viewNear = -1;
+  g_sc.viewFrames = g_sc.viewStale = g_sc.viewMaxStale = g_sc.viewUntested = g_sc.viewAhead = 0; g_sc.viewDrawn = false;
+  g_sc.born = 0; g_sc.bornFx = g_sc.bornFog = 0;
+  // I-022-145: a late start (no commit frame) with the S commit's gate list: a model not in it was placed since, in the new
+  // frame (script tail, EA streaming): kept as born (never written, a rollback moves it back by the step), as SplitRelist
+  if (g_gateMN >= 0)
+    for (int i = 0; i < nV; i++) {
+      const Item* g = (const Item*)bsearch(&v[i], g_gateM, (size_t)g_gateMN, sizeof(Item), ByPtr);
+      if (!g || g->id != v[i].id) { v[i].a = kModelBorn; g_sc.born++; }
+    }
   g_sc.rInView = SplitOrder(v, nV);
   r.items[PS_V] = v; r.n[PS_V] = nV; g_sc.rModels = nV;
   r.dir = r.step = r.cursor = 0; r.done = 0; r.abortWhy = NULL;
   const double tu = g_now();
-  for (int d = 0; !r.load && d < r.nDirs; d++) if (SplitUhR(r, d) < 0) return -1;
+  g_uhGateUse = g_gateMN >= 0;   // effects and fog: only the ones listed at the S commit (UhGateTake)
+  for (int d = 0; !r.load && d < r.nDirs; d++) if (SplitUhR(r, d) < 0) { g_uhGateUse = 0; return -1; }
+  g_uhGateUse = 0; g_sc.bornFx = g_uhBornFx; g_sc.bornFog = g_uhBornFog;
   g_sc.uhMs = g_now() - tu;
   return 1;
 }
@@ -207,12 +242,14 @@ static int SplitBegin(RunState& r) {
 // fog, on the main thread (pass V has a slice, MainOnlyPending). Main thread only: an S job on the sim thread (the
 // frozen-main fallback) leaves it to the R-set as before (no frame is drawn meanwhile).
 static bool g_rPre;   // the R-set started in the commit frame (SplitStep continues it)
+// g_rPreLive (rebase.cpp): commit frame written, R-set not yet handed over (S verify window): the hook runs SplitViewTick
 static void SplitCommitFrame() {
   RunState& r = g_r;
-  if (!g_commitR || !g_isMain() || r.nDirs != 1) return;
+  if (!g_commitR || r.nDirs != 1) return;
+  if (g_commitR == 2 || !g_isMain()) { SplitGateTake(); return; }   // I-022-145: late start, born kept apart there
   const double t = g_now();
   const int b = SplitBegin(r);
-  if (b == 0) { Log("split R: commit frame: model lists of unexpected shape; the R-set walks them at its start (late)"); return; }
+  if (b == 0) { Log("split R: commit frame: model lists of unexpected shape; the R-set walks them at its start (late)"); SplitGateTake(); return; }
   g_sc.rMs = t; g_sc.f0 = g_frame();
   SplitKeepList();   // g_items[3] owns the list: a failed S verify rolls it back, FreeRun frees it
   g_rPre = true; g_sc.uhLate = 0;
@@ -228,6 +265,61 @@ static void SplitCommitFrame() {
   for (r.step = 0; PassAt(0, r.step) != PS_V; r.step++) {}
   r.dir = 0; r.cursor = nIn;
   g_sc.cModels = nIn; g_sc.rChunks = 1; g_sc.cMs = g_sc.rFirstMs = g_now() - t;
+  g_sc.viewDrawn = true; g_rPreLive = true;   // the commit frame draws next; the hook watches it until the R-set starts
+}
+// §8.8.29 "No stale model at draw" (case 2, built 2026-12-04): main thread, frame-begin hook, before Renderer_BeginFrame,
+// every frame while a one-way R-set is unfinished (from the commit frame on, the S verify window included). The frustum
+// there is the last drawn frame's (rebuilt by FrameDb_ConsumeAndInterpolate 0x693780 after the hook [verified, §8.8.36]),
+// in the new frame once the S job's frame drew.
+// Detector: every gate model in the window still at its gate value is drawn at that (stale) place: tested there against
+// that frustum, the count is what the last frame showed stale (line per frame; must be 0).
+// Catch-up: every unmoved model whose stale place or moved place (gate + step) is in that frustum with a radius widened by
+// kViewTurn of its camera distance (the turn the coming frame can add), and the rest of SplitOrder's in-view part, is
+// written now, ahead of its chunk (absolute target: a later write is the same value). No frustum because the view
+// functions' bytes differ: the rest is written now (never drawn stale); no frustum because there is no camera: nothing is
+// drawn [inferred], nothing to do.
+static const float kViewTurn = 0.27f;   // tan 15 degrees: per-frame camera turn the catch-up covers [inferred; live: detector 0]
+static bool g_viewCatch = true;         // self-check contrast only (false = detector alone)
+static void SplitViewTick(RunState& r) {
+  if (r.nDirs != 1 || r.dir != 0 || r.step > PS_V || (r.step < PS_V && r.cursor)) return;
+  r.step = PS_V;   // dir 0: step = pass; a late start's Slice would skip the passes before V (passMask)
+  Item* v = r.items[PS_V]; const int n = r.n[PS_V];
+  const DWORD f = n ? g_viewF() : 0;
+  if (g_sc.viewDrawn) {
+    int stale = 0, un = 0;
+    for (int i = 0; i < n; i++) {
+      const Item& it = v[i];
+      if (it.a == kModelBorn || !In(r.win[0], Flt(it.ox), Flt(it.oz)) || RD(it.p + 0xB0) != it.ox || RD(it.p + 0xB8) != it.oz) continue;
+      un++;
+      __declspec(align(16)) float s[4] = { Flt(it.ox), RF(it.p + 0xB4), Flt(it.oz), kViewR };
+      if (f && g_inView(f, s)) stale++;
+    }
+    g_sc.viewFrames++; g_sc.viewStale += stale; if (stale > g_sc.viewMaxStale) g_sc.viewMaxStale = stale; if (!f && un) g_sc.viewUntested++;
+    Log("split R view: frame %ld drawn with %d in-view models unmoved (unmoved %d, frustum %s)", g_frame() - 1, stale, un, f ? "yes" : "no");
+  }
+  if (!g_viewCatch || r.cursor >= n || (!f && g_viewOk != 0)) return;
+  int k = r.cursor > g_sc.rInView ? r.cursor : g_sc.rInView; if (k > n) k = n;
+  if (!f) k = n;
+  else {
+    float cx, cz;
+    if (!SplitCamNow(&cx, &cz)) { cx = g_camX + (r.camSkip ? 0.0f : r.d[0][0]); cz = g_camZ + (r.camSkip ? 0.0f : r.d[0][1]); }
+    for (int i = k; i < n; i++) {
+      const Item& it = v[i];
+      if (it.a == kModelBorn || !In(r.win[0], Flt(it.ox), Flt(it.oz))) continue;
+      const float x = Flt(it.ox), z = Flt(it.oz), x2 = Sh(x, r.d[0][0]), z2 = Sh(z, r.d[0][1]);
+      const float ax = x - cx, az = z - cz, bx = x2 - cx, bz = z2 - cz;
+      __declspec(align(16)) float s[4] = { x, RF(it.p + 0xB4), z, kViewR + kViewTurn * sqrtf(ax * ax + az * az) };
+      bool in = g_inView(f, s);
+      if (!in) { s[0] = x2; s[2] = z2; s[3] = kViewR + kViewTurn * sqrtf(bx * bx + bz * bz); in = g_inView(f, s); }
+      if (in) { const Item t = v[i]; v[i] = v[k]; v[k++] = t; }
+    }
+  }
+  if (k <= r.cursor) return;
+  Stats& st = r.st[0][PS_V]; const double ps = g_now();
+  g_modelWin = r.win[0]; g_modelBack = 0; r.wrote = 1;
+  for (int i = r.cursor; i < k; i++) { st.shifted += Apply(v[i], r.win[0], r.d[0][0], r.d[0][1]); st.items++; }
+  st.ms += g_now() - ps;
+  g_sc.viewAhead += k - r.cursor; r.cursor = k;
 }
 // one frame of R-set work, main thread only
 static void SplitStep() {
@@ -235,6 +327,7 @@ static void SplitStep() {
   const double t = g_now();
   if (g_rq == 1) {
     if (InterlockedCompareExchange(&g_rq, 2, 1) != 1) return;   // HoldFallback: the gate took it back (trigger 5)
+    g_rPreLive = false;
     if (g_rPre) {   // started in the commit frame: the list again as at this start (R-9's step and EA ran since)
       const int ch = SplitRelist(true);
       if (ch < 0 && g_rWait) { SplitFallbackEnd(3); return; }
@@ -245,6 +338,10 @@ static void SplitStep() {
       g_sc.rMs = t; g_sc.f0 = g_frame();
       g_sc.uhLate = r.nDirs == 1 && !r.load && (g_uhFx || g_uhScene);   // effects + fog after the commit frame
       const int b = SplitBegin(r);
+      if (r.nDirs == 1 && g_gateTried)
+        Log("split R: late start: born since the S commit: models %d, effects %ld, fog records %ld (placed in the new frame, never shifted)%s",
+            g_sc.born, g_sc.bornFx, g_sc.bornFog, g_gateMN < 0 ? "; no gate model list: models cannot be told" : "");
+      g_sc.gateList = g_gateMN >= 0; SplitGateFree();
       if (b == 0 && g_rWait) { SplitFallbackEnd(3); return; }   // nothing written yet
       if (b == 0) { r.items[PS_V] = NULL; SplitEnd("split R lists of unexpected shape"); return; }
       if (b < 0) { SplitEnd(r.abortWhy); return; }   // unknown shape: damaged
@@ -253,8 +350,9 @@ static void SplitStep() {
   }
   // models: budget per frame (the first frame also has the camera, so the models nearest it land with it)
   const int d0 = r.dir, c0 = r.cursor;
+  SplitViewTick(r);   // in-view unmoved models of the coming frame first (no budget), after the detector
   const int done = Slice((double)g_splitBudgetMs);
-  g_sc.rChunks++;
+  g_sc.rChunks++; g_sc.viewDrawn = true;
   // each direction's range of this chunk, minus what a later direction of the same chunk wrote again (from 0)
   int covered = 0;
   for (int k = (r.dir < r.nDirs ? r.dir : r.nDirs - 1); k >= d0; k--) {
@@ -268,7 +366,7 @@ static void SplitStep() {
   if (r.nDirs == 1 && d0 == 0)
     for (int i = c0; i < (r.dir == 0 ? r.cursor : r.n[PS_V]); i++) {
       const Item& it = r.items[PS_V][i];
-      if (!In(r.win[0], Flt(it.ox), Flt(it.oz))) continue;
+      if (it.a == kModelBorn || !In(r.win[0], Flt(it.ox), Flt(it.oz))) continue;
       const float ax = Flt(it.ox) - g_camX, az = Flt(it.oz) - g_camZ, dd = sqrtf(ax * ax + az * az);
       if (g_sc.rFrustum || g_noBlack ? i >= g_sc.rInView : dd >= kViewM) continue;   // SplitOrder put the in-view models first
       g_sc.viewLate++;
@@ -291,7 +389,12 @@ static void StripTick();   // rebase-strip-bg.inl: [Rebase] StripBackground slic
 static void (*g_stripTick)() = StripTick;   // the self-check's fake strip slice (it makes a model before the R-set start)
 static void SplitTick() {
   if (g_sbPending == 1) g_stripTick();
-  if (!g_rq) return;
+  if (!g_rq) {
+    if (!g_rPreLive || !g_isMain()) return;
+    __try { const int c0 = g_r.cursor; SplitViewTick(g_r); if (g_r.cursor > c0) ModelCheck(0, c0, g_r.cursor); }
+    __except (Fault("split R view", GetExceptionInformation())) { g_rPreLive = false; g_rDamaged++; Log("RESULT FAIL split R view fault (damaged; do not save)"); }
+    return;
+  }
   if (!g_isMain()) { InterlockedIncrement(&g_rFromSim); return; }
   __try { SplitStep(); }
   __except (Fault("split R", GetExceptionInformation())) { InterlockedExchange(&g_rq, 0); g_rDamaged++; Log("RESULT FAIL split R fault (damaged; do not save)"); }
@@ -333,8 +436,9 @@ static int SplitDriveS() {
   if (!r.fault && !r.abortWhy) {
     r.dir = r.step = r.cursor = 0; InterlockedExchange(&r.done, 0);
     g_passMask = kSplitMainPasses; g_sliceMs = 0;
-    g_rPre = false; g_sc.cModels = 0; g_sc.cMs = 0; g_sc.uhLate = 0;
-    g_commitR = g_noBlack && !g_holdMain && r.nDirs == 1;   // §8.8.29 step 3: the R-set starts in this job (SplitCommitFrame)
+    g_rPre = false; g_rPreLive = false; g_sc.cModels = 0; g_sc.cMs = 0; g_sc.uhLate = 0; SplitGateFree();
+    // §8.8.29 step 3: 1 = the R-set starts in this job (SplitCommitFrame); 2 = late start, the job's end takes the gate list
+    g_commitR = r.nDirs != 1 ? 0 : g_noBlack && !g_holdMain ? 1 : 2;
     t = g_now(); d = Drive(); g_sc.sMainMs = g_now() - t;
     g_commitR = 0;
     g_sc.camFrame = g_lastFrame;   // the main thread's frame when it took the S job (pass L: the camera)
@@ -355,6 +459,8 @@ static const char kHolderClass[H_N + 1] = "SSSSRSSSSSSS";   // object shape lot 
 static DWORD FakeViewF() { return 0x1234; }
 static bool FakeInView(DWORD f, const float* s) { return f == 0x1234 && s[0] >= 300.0f && s[3] > 0.0f; }   // half-space x >= 300
 static bool FakeInSlab(DWORD f, const float* s) { return f == 0x1234 && s[0] >= 300.0f && s[0] <= 400.0f && s[3] > 0.0f; }
+static float g_fkLo, g_fkHi;   // §8.8.29 case 2: a view slab in x that moves per frame (camera turn); the sphere radius counts
+static bool FakeInSlabR(DWORD f, const float* s) { return f == 0x1234 && s[0] + s[3] >= g_fkLo && s[0] - s[3] <= g_fkHi; }
 // §8.8.29 step 3 + §8.8.38: the fake R-9 background slice (SplitTick runs it before the R-set start on the same hook) makes
 // one scene model in the fake SOM at its new-frame place, as a strip slice, park restore or page-in would
 static BYTE* g_fsModel; static DWORD g_fsSom;
@@ -408,6 +514,7 @@ static void SelfCheckSplit() {
   const Win w = { 0, 512, 0, 512 };
   auto plan = [&](int nDirs) { ResetRun(); g_r.nDirs = nDirs; g_r.oneWay = nDirs == 1; g_r.win[0] = w; g_r.d[0][0] = 64; g_r.d[0][1] = -32; g_r.win[1] = Moved(w, 64, -32); g_r.d[1][0] = -64; g_r.d[1][1] = 32; };
   auto reset = [&]() { for (int i = 0; i < NM; i++) { float* mat = (float*)(models + i * 0x220 + 0x80); mat[12] = gate[2 * i]; mat[14] = gate[2 * i + 1]; } };
+  const int vok0 = g_viewOk; DWORD (*vf0)() = g_viewF; g_viewOk = 1; g_viewF = []() -> DWORD { return 0; };   // no camera: chunks only
   for (int nDirs = 1; nDirs <= 2; nDirs++) {
     // serial: pass V through Slice in one go on the lists as the gate reads them
     plan(nDirs); int att = 0; Item* v = (Item*)calloc(NM + 1, sizeof(Item)); const int nV = EnumModels(A(som), v, NM, &att);
@@ -433,6 +540,7 @@ static void SelfCheckSplit() {
     RD(A(som) + 0x1188 + 4) = 0; RD(A(som) + 0x1188 + 8) = 0; g_uhScene = uhs; g_split = spl; UhFree(); _aligned_free(fog);
     reset();
   }
+  g_viewOk = vok0; g_viewF = vf0;
   { // §8.8.29 step 3 (NoBlackLayer): the commit frame. The S job's end writes effects, fog and every in-view model (view:
     // x >= 300 at gate or gate - step) and nothing else; the frame-begin chunks write the rest; the result equals the serial
     // pass V; 'Rd view' counts 0 late models and no late effects / fog. Without the commit frame the same run counts every
@@ -503,7 +611,73 @@ static void SelfCheckSplit() {
       for (int k = 1; k >= 0; k--) { const DWORD b = (DWORD)(9000 + k) % 0x409; RD(A(som) + 4 + 4 * b) = RD(A(bm + k * 0x220) + 8); }   // unlink (pushed at the heads)
       _aligned_free(bm); free(g_items[3]); g_items[3] = NULL; ResetRun(); reset();
     }
-    g_viewF = vf; g_inView = iv; g_noBlack = nb; g_holdMain = hm; g_uhScene = uhs; g_split = spl; g_rPre = false; g_sc = SplitCost();
+    // §8.8.29 case 2 (no stale model at draw): a camera turn between chunks. The view is an x slab (radius counted) that
+    // moves every frame. Each frame-begin hook sees the last drawn frame's slab; the frame after it draws with the next.
+    // Ground truth per drawn frame: gate models still at their gate value whose place is in that frame's slab. With the
+    // catch-up it is 0 in every frame (commit frame, S verify window, every chunk), the detector agrees and the result
+    // equals the serial pass V. Contrast (catch-up off): the turn shows stale models and the detector counts exactly them.
+    {
+      static const float slab[6][2] = { { 300, 400 }, { 240, 460 }, { 180, 300 }, { 230, 350 }, { 150, 260 }, { 170, 290 } };
+      g_inView = FakeInSlabR; g_uhScene = 0; g_noBlack = 1;
+      for (int pass = 0; pass < 2; pass++) {
+        g_viewCatch = pass == 0;
+        plan(1); g_sc = SplitCost(); g_rRetried = 0; g_rPre = false; free(g_items[3]); g_items[3] = (Item*)calloc(1, sizeof(Item)); g_r.items[PS_V] = g_items[3];
+        const LONG dm0 = g_rDamaged; int cur = 0, truth = 0, frames = 0;
+        auto hook = [&]() { g_fkLo = slab[cur][0]; g_fkHi = slab[cur][1]; };   // what the hook sees: the last drawn frame's
+        auto draw = [&]() { frames++; for (int i = 0; i < NM; i++) { const float x = gate[2 * i]; truth += x < 512.0f && gateAt(i) && x + kViewR >= slab[cur][0] && x - kViewR <= slab[cur][1]; } };
+        hook(); g_commitR = 1; SplitCommitFrame(); g_commitR = 0; draw();   // the commit frame
+        hook(); SplitTick(); cur = 1; draw();                                 // S verify window (R-set not handed over yet)
+        InterlockedExchange(&g_rq, 1); int ticks = 0;
+        while (g_rq && ticks < 2000) { hook(); SplitTick(); ticks++; if (cur < 5) cur++; if (g_rq) draw(); }
+        bool same = true; for (int i = 0; i < NM; i++) same &= movedAt(i);
+        Log("self-check view turn pass %d: drawn stale %d, detector %d, frames %d / %d, ahead %d, same %d, ticks %d", pass, truth, g_sc.viewStale, frames, g_sc.viewFrames, g_sc.viewAhead, (int)same, ticks);
+        if (pass == 0)
+          Chk(!g_rq && g_rDamaged == dm0 && same && truth == 0 && g_sc.viewStale == 0 && g_sc.viewFrames == frames && frames >= 2 && g_sc.viewAhead > 0,
+              "no stale model at draw: camera turn between chunks, every drawn frame shows 0 in-view unmoved models, result equals the serial pass V");
+        else
+          Chk(!g_rq && same && truth > 0 && g_sc.viewStale == truth && g_sc.viewFrames == frames,
+              "no stale model at draw: without the catch-up the turn shows stale models and the detector counts exactly them (contrast)");
+        free(g_items[3]); g_items[3] = NULL; ResetRun(); reset();
+      }
+      g_viewCatch = true;
+      // the view functions' bytes differ (no frustum ever): the rest is written in the first chunk, nothing drawn stale
+      const int vok = g_viewOk; DWORD (*vf1)() = g_viewF; g_viewOk = 0; g_viewF = []() -> DWORD { return 0; }; g_noBlack = 0;
+      plan(1); g_sc = SplitCost(); g_rRetried = 0; g_rPre = false; free(g_items[3]); g_items[3] = (Item*)calloc(1, sizeof(Item)); g_r.items[PS_V] = g_items[3];
+      g_commitR = 2; SplitCommitFrame(); g_commitR = 0;
+      InterlockedExchange(&g_rq, 1); int ticks = 0; while (g_rq && ticks < 2000) { SplitTick(); ticks++; }
+      bool same = true; for (int i = 0; i < NM; i++) same &= movedAt(i);
+      Chk(!g_rq && same && ticks == 1 && g_sc.rChunks == 1 && g_sc.viewAhead > 0, "no stale model at draw: no view functions = the rest written in the first chunk");
+      g_viewOk = vok; g_viewF = vf1; free(g_items[3]); g_items[3] = NULL; ResetRun(); reset();
+    }
+    // I-022-145 (case 3): late start (NoBlackLayer=0): the S job's end takes the gate list; a model and a fog record made
+    // after it (script tail, at their new-frame place) are never shifted; gate models and the gate fog record move once.
+    // Contrast: without the gate list (the old late start) both move a second time.
+    for (int pass = 0; pass < 2; pass++) {
+      g_noBlack = 0; g_viewF = FakeViewF; g_inView = FakeInView; g_viewCatch = true;
+      BYTE* fog = Z(0x80); BYTE* fog2 = Z(0x80); BYTE* bm = Z(0x220); DWORD fogBk = A(fog); UhFree(); g_uhScene = 1;
+      RD(A(som) + 0x1188 + 4) = A(&fogBk); RD(A(som) + 0x1188 + 8) = 1; RD(A(fog)) = 0x51; RF(A(fog) + 0x10) = 100.0f; RF(A(fog) + 0x18) = 200.0f;
+      plan(1); g_sc = SplitCost(); g_rRetried = 0; g_rPre = false; free(g_items[3]); g_items[3] = (Item*)calloc(1, sizeof(Item)); g_r.items[PS_V] = g_items[3];
+      const LONG dm0 = g_rDamaged;
+      g_commitR = pass == 0 ? 2 : 0; SplitCommitFrame(); g_commitR = 0;
+      { *(DWORD*)(bm + 0x10) = 9100; float* mat = (float*)(bm + 0x80); mat[0] = mat[5] = mat[10] = mat[15] = 1.0f; mat[12] = 150.0f; mat[14] = 300.0f; }
+      g_fsSom = A(som); g_fsModel = bm; FakeStripTick();   // script tail: a model at its new-frame place
+      RD(A(fog2)) = 0x52; RF(A(fog2) + 0x10) = 260.0f; RF(A(fog2) + 0x18) = 300.0f; RD(A(fog) + 0x40) = A(fog2);   // and a fog record
+      InterlockedExchange(&g_rq, 1); int ticks = 0; while (g_rq && ticks < 2000) { SplitTick(); ticks++; }
+      bool once = true; for (int i = 0; i < NM; i++) once &= movedAt(i);
+      const float* bmat = (const float*)(bm + 0x80);
+      const bool bornStill = bmat[12] == 150.0f && bmat[14] == 300.0f, fogBornStill = RF(A(fog2) + 0x10) == 260.0f && RF(A(fog2) + 0x18) == 300.0f;
+      const bool gateFog = RF(A(fog) + 0x10) == 164.0f && RF(A(fog) + 0x18) == 168.0f;
+      if (pass == 0)
+        Chk(!g_rq && g_rDamaged == dm0 && once && bornStill && fogBornStill && gateFog && g_sc.born == 1 && g_sc.bornFog == 1 && g_sc.gateList == 1,
+            "late path: models and fog records made after the S commit never shifted, gate ones once (gate list at the S job's end)");
+      else
+        Chk(!g_rq && once && gateFog && !bornStill && !fogBornStill && g_sc.gateList == 0,
+            "late path without the gate list: the born model and fog record move a second time (contrast)");
+      { const DWORD b = 9100u % 0x409; RD(A(som) + 4 + 4 * b) = RD(A(bm) + 8); }   // unlink (pushed at the head)
+      RD(A(som) + 0x1188 + 4) = 0; RD(A(som) + 0x1188 + 8) = 0; UhFree(); UhGateFree();
+      _aligned_free(fog); _aligned_free(fog2); _aligned_free(bm); free(g_items[3]); g_items[3] = NULL; ResetRun(); reset();
+    }
+    g_viewF = vf; g_inView = iv; g_noBlack = nb; g_holdMain = hm; g_uhScene = uhs; g_split = spl; g_rPre = false; g_rPreLive = false; g_viewCatch = true; g_sc = SplitCost();
   }
   g_now = nw; g_modelWrite = mw; g_isMain = im; g_frame = fr; g_rSomPP = sp; g_rCamPP = cp; g_splitBudgetMs = bud;
   g_rFromSim = rfs; g_rFromSim0 = rfs0;
