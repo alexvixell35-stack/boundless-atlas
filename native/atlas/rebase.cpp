@@ -108,7 +108,7 @@
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
 #include <malloc.h>
 
-#define RB_VERSION 21   // 21: G-687 pose roots shift in pass O, G-688 steering teleport notice after a one-way slide (docs/070); 20: Rd dirty pages (§8.8.46: GetWriteWatch union, icalls DirtyArm, DirtyRead, ObjSpan, StaticSpan, SimFrame; Window 25-27 RdDirty / RdLazy / RdIdle); 19: Rd statics behind type initializers (§8.8.45, icall StaticInit: the Mono init bit, read only, and the watch); 18: owner rule (§8.8.45: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
+#define RB_VERSION 22   // 22: locals of yielded script tasks (G-690, icall TaskLocals, [Rebase] TaskLocals); 21: G-687 pose roots shift in pass O, G-688 steering teleport notice after a one-way slide (docs/070); 20: Rd dirty pages (§8.8.46: GetWriteWatch union, icalls DirtyArm, DirtyRead, ObjSpan, StaticSpan, SimFrame; Window 25-27 RdDirty / RdLazy / RdIdle); 19: Rd statics behind type initializers (§8.8.45, icall StaticInit: the Mono init bit, read only, and the watch); 18: owner rule (§8.8.45: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
 extern const int g_verRb = RB_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -1430,6 +1430,7 @@ static int VerifyPar(int holderMask, int* slots) {
 
 #include "rebase-strip-step.inl"
 static int StripBgDetach(); static int StripBgReattach(); static void StripBgQuit();   // rebase-strip-bg.inl ([Rebase] StripBackground)
+static void VsQuit();   // rebase-wr.inl ([Rebase] VacatedScan, G-691)
 
 // ---- rollback: every snapshot value written back, then EA's follow-ups (a FAIL, a fault, a lock timeout, the ceiling) ----
 
@@ -1551,6 +1552,7 @@ static void SelfCheckStripPre();   // rebase-strip-pre.inl
 #include "rebase-uh-check.inl"
 static void SelfCheckWr();   // rebase-wr-check.inl (included with rebase-wr.inl before Session)
 static void SelfCheckSea();  // rebase-sea-check.inl
+static void SelfCheckTl();   // rebase-tl.inl
 static void SelfCheckSplit();   // rebase-split.inl
 static void SelfCheckHoldFallback();   // below SelfCheckDrive (needs the fake main thread)
 static void SelfCheckPageShift();   // rebase-pageshift.inl
@@ -2350,6 +2352,7 @@ static bool SelfCheck() {
     SelfCheckPageShift();
     SelfCheckStaticInit();
     SelfCheckRdDirty();
+    SelfCheckTl();
     g_seamTaken = c0; g_seamRestored = c1; g_seamDropped = c2; g_seamUndone = c3; }
 
   free(objItems); free(shItems); free(lItems); free(g_snap); g_snap = NULL; g_capSnap = 0;
@@ -3028,6 +3031,7 @@ static int DrainImpl(int op) {
     TtCounters("world quit");
     R9Counters("world quit");
     StripBgQuit();
+    VsQuit();
     R9DbDrop("world quit");
     TtReset("world quit");
     UhFrameClear("world quit"); UhCounters("world quit");
@@ -3075,6 +3079,7 @@ static int R9SplitShapes(RunState& r, const Win& win, float dx, float dz);   // 
 #include "rebase-wr-check.inl"
 #include "rebase-sea.inl"
 #include "rebase-sea-check.inl"
+#include "rebase-tl.inl"        // G-690 [Rebase] TaskLocals: locals of yielded script tasks (frame save / state free hooks, the §8.5 scan)
 #include "rebase-pageshift.inl"   // D-set: pages written before a slide come back in the window frame
 #include "rebase-rddirty.inl"   // [Rebase] RdDirty: GetWriteWatch union for the Rd late-holder pass (§8.8.46)
 
@@ -3104,6 +3109,7 @@ static Cost g_cost;
 static int Session(int dx, int dz, int oneWay) {
   if (AtlasRebaseStripWait("next slide") < 0) { Log("RESULT REFUSED strip-pending: the last run's background strip did not finish in %.0f ms (main thread not running frames)", kCeilingMs); return -6; }
   if (SplitWaitIdle() < 0) { Log("RESULT REFUSED split-r-pending: the last run's R-set did not finish in %.0f ms (main thread not running frames)", kCeilingMs); return -6; }
+  if (VsDrain() < 0) { Log("RESULT REFUSED vacated-scan-pending: the last slide's vacated-range scan slice did not end in %.0f ms (main thread stopped in it)", kCeilingMs); return -6; }
   GkFree();   // §8.8.32: erase records live for one run
   RunState& r = g_r; memset(&r, 0, sizeof r); r.lastAtomic = -1; g_mis = 0; g_nSnap = 0; r.oneWay = oneWay;
   memset(&g_sc, 0, sizeof g_sc); g_holdMs = 0;
@@ -3381,6 +3387,7 @@ static int Session(int dx, int dz, int oneWay) {
       RouteMarkChanged(rw);   // R is rotated: EA's next save must carry it
       Log("window: shift (%d, %d), epoch %ld, seam stash %d records (taken %ld, restored %ld, dropped %ld)", g_shift[0], g_shift[1], g_epoch, g_nSeam, g_seamTaken, g_seamRestored, g_seamDropped);
       if (armBg) StripBgArm(dx, dz);
+      if (g_vsOn) VsArm(dx, dz, cellOwner, wm, rn, win);   // G-691: after the strip and the R-set, on the frame-begin hook
     }
     {   // G-688: EA's teleport notice per steering agent whose object moved (one-way only: a round trip puts every position
         // back bit-exact, so the history is still valid and stays). Sim thread, at the gate, before the next field update.
@@ -3792,6 +3799,7 @@ static DWORD WINAPI Boot(LPVOID) {
   g_stripBuild = (int)GetPrivateProfileIntW(L"Rebase", L"StripBuild", 0, ini) == 1;
   g_stripBg = (int)GetPrivateProfileIntW(L"Rebase", L"StripBackground", 0, ini) == 1;
   g_stripPre = (int)GetPrivateProfileIntW(L"Rebase", L"StripPrebuild", 0, ini) == 1;
+  g_vsOn = (int)GetPrivateProfileIntW(L"Rebase", L"VacatedScan", 0, ini) == 1;
   g_spMax = (int)GetPrivateProfileIntW(L"Rebase", L"StripPrebuildMax", 2, ini); if (g_spMax < 1 || g_spMax > kSpCap) g_spMax = 2;
   g_spFrameMs = (int)GetPrivateProfileIntW(L"Rebase", L"StripFrameMs", 2, ini); if (g_spFrameMs < 1 || g_spFrameMs > 50) g_spFrameMs = 2;
   g_lotCells = (int)GetPrivateProfileIntW(L"Rebase", L"LotCells", 0, ini) == 1;
@@ -3876,6 +3884,7 @@ static DWORD WINAPI Boot(LPVOID) {
     UhBoot(ini, Readable);
     WrBoot(ini);
     SeaBoot(ini, Readable);
+    TlBoot(ini, Readable);
   }
   static const AtlasIcall kIcs[] = {
     { "Atlas.RebaseNative::Version", (const void*)IcVersion }, { "Atlas.RebaseNative::Log", (const void*)IcLog },
@@ -3890,14 +3899,16 @@ static DWORD WINAPI Boot(LPVOID) {
     { "Atlas.RebaseNative::StaticInit", (const void*)IcStaticInit },
     { "Atlas.RebaseNative::DirtyArm", (const void*)IcDirtyArm }, { "Atlas.RebaseNative::DirtyRead", (const void*)IcDirtyRead },
     { "Atlas.RebaseNative::ObjSpan", (const void*)IcObjSpan }, { "Atlas.RebaseNative::StaticSpan", (const void*)IcStaticSpan },
-    { "Atlas.RebaseNative::SimFrame", (const void*)IcSimFrame } };
+    { "Atlas.RebaseNative::SimFrame", (const void*)IcSimFrame }, { "Atlas.RebaseNative::TaskLocals", (const void*)IcTaskLocals } };
   const int nIc = (int)(sizeof kIcs / sizeof kIcs[0]);
   if (!AtlasIcallsAdd(kIcGroupRebase, "rebase", kIcs, nIc)) { Log("SKIP internal calls not registered"); return 0; }
   g_enabled = 1;
   // split: the frame-begin hook; without it the S-set alone would leave the render copy behind, so SplitRender stays off
   // (a safety net for an unknown build: the exact bytes are checked)
   // StripBackground uses the same hook (its slices); without it the strip is built in the gate as before
-  const int frameHook = g_split || g_stripBg ? SplitHookInstall() : 0;
+  const int frameHook = g_split || g_stripBg || g_vsOn ? SplitHookInstall() : 0;
+  if (g_vsOn && !frameHook) { g_vsOn = 0; Log("ERROR VacatedScan: frame-begin site 0x%08lX not as expected: VacatedScan off", kFrameSite); }
+  Log("VacatedScan=%d (G-691, docs/022 §8.3: the vacated-range scan after each one-way slide, SliceMs=%d slices on the frame-begin hook, at most %d)", g_vsOn, g_sliceMs, g_vsMaxSlices);
   if (g_stripBg && !frameHook) { g_stripBg = 0; Log("ERROR StripBackground: frame-begin site 0x%08lX not as expected: StripBackground off (strip built in the gate)", kFrameSite); }
   // §8.8.38: EA height queries at pending strip cells answer from scratch records (call-site hooks; one compare when idle)
   if (g_stripBg && !ShInstall()) { g_stripBg = 0; Log("ERROR StripBackground: height-query call sites not hooked: StripBackground off (strip built in the gate)"); }
@@ -3963,6 +3974,8 @@ static void RbEventsClose(const HANDLE* h) {
   if (g_holdIn != h[2]) { CloseHandle(g_holdIn); g_holdIn = h[2]; }
 }
 static void RbScopeKeep(SelfCheckScope& sc) {
+  SC_KEEP(sc, g_tlOn); SC_KEEP(sc, g_tlComplete); SC_KEEP(sc, g_tlSet); SC_KEEP(sc, g_tlId); SC_KEEP(sc, g_tlCap); SC_KEEP(sc, g_tlN); SC_KEEP(sc, g_tlDel); SC_KEEP(sc, g_tlFull);   // G-690
+  SC_DRIVEN(sc, g_tlAdds); SC_DRIVEN(sc, g_tlDels); SC_DRIVEN(sc, g_tlScans); SC_DRIVEN(sc, g_tlHit); SC_DRIVEN(sc, g_tlHitN); SC_DRIVEN(sc, g_tlTasks); SC_DRIVEN(sc, g_tlFrames); SC_DRIVEN(sc, g_tlBad); SC_DRIVEN(sc, g_tlYielded);
   SC_KEEP(sc, g_split); SC_KEEP(sc, g_holdFb); SC_KEEP(sc, g_forceFb); SC_KEEP(sc, g_r9Pack); SC_KEEP(sc, g_r9Proven); SC_KEEP(sc, g_rFromSim);
   SC_KEEP(sc, g_rFromSim0); SC_KEEP(sc, g_verbose); SC_KEEP(sc, g_quiet); SC_KEEP(sc, g_inferred); SC_KEEP(sc, g_now); SC_KEEP(sc, g_reinsert);
   SC_KEEP(sc, g_lotMoved); SC_KEEP(sc, g_lockEnter); SC_KEEP(sc, g_lockLeave); SC_KEEP(sc, g_beforeL); SC_KEEP(sc, g_afterL); SC_KEEP(sc, g_frame);
@@ -4001,6 +4014,8 @@ static void RbScopeKeep(SelfCheckScope& sc) {
   SC_DRIVEN(sc, g_uhRoutePts); SC_DRIVEN(sc, g_uhRoutes); SC_DRIVEN(sc, g_uhRuns); SC_DRIVEN(sc, g_uhTrees); SC_DRIVEN(sc, g_uhWhy);
   SC_DRIVEN(sc, g_walks); SC_DRIVEN(sc, g_wrIdPlace); SC_DRIVEN(sc, g_wrIdTicks); SC_DRIVEN(sc, g_wrIdWitness); SC_DRIVEN(sc, g_wrRePonds);
   SC_DRIVEN(sc, g_wrReRoads); SC_DRIVEN(sc, g_wrReUndone);
+  SC_KEEP(sc, g_vsOn); SC_KEEP(sc, g_vsMaxSlices); SC_KEEP(sc, g_vsPending);
+  SC_DRIVEN(sc, g_vs); SC_DRIVEN(sc, g_vsD); SC_DRIVEN(sc, g_vsMs); SC_DRIVEN(sc, g_vsWorst); SC_DRIVEN(sc, g_vsRuns); SC_DRIVEN(sc, g_vsBad); SC_DRIVEN(sc, g_vsDropped);
   SC_DRIVEN(sc, g_pSt); SC_DRIVEN(sc, g_pCalls); SC_DRIVEN(sc, g_pInline); SC_DRIVEN(sc, g_dLastF); SC_DRIVEN(sc, g_dLastK); SC_DRIVEN(sc, g_dArm); SC_DRIVEN(sc, g_dBusy); SC_DRIVEN(sc, g_dFault);
   SC_DRIVEN(sc, g_slowT); SC_DRIVEN(sc, g_shCols); SC_DRIVEN(sc, g_shDesc); SC_DRIVEN(sc, g_shPend); SC_DRIVEN(sc, g_shTab); SC_DRIVEN(sc, g_sbPrepped); SC_DRIVEN(sc, g_det); SC_DRIVEN(sc, g_detN); SC_DRIVEN(sc, g_detCap);
   SC_DRIVEN(sc, g_detOut); SC_DRIVEN(sc, g_detBack); SC_DRIVEN(sc, g_detOom); SC_DRIVEN(sc, g_finishOnSim); SC_DRIVEN(sc, g_uhRtIn); SC_DRIVEN(sc, g_uhRtOut); SC_DRIVEN(sc, g_r9d10); SC_DRIVEN(sc, g_r9d14);

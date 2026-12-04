@@ -16,7 +16,9 @@
 //   shift   a world position: moved by the step after the native passes (exact by the binade rule, else refused)
 //   leave   not a world position (an offset, a UI point, a sentinel): left as it is
 //   derived recomputed from the native side after the slide by the caller (a cached inverse transform): left here
-//   refuse  a position the walk cannot move correctly (a dictionary key): refuses a slide
+//   rekey   a position used as a key of a dictionary or hash set (G-689): the collection is re-keyed in the slide tick
+//           (every entry taken out in enumeration order, its in-window key shifted, put back in the same order)
+//   refuse  a position the walk cannot move correctly (a key of a collection that is not an IDictionary or HashSet): refuses
 // A shift row may carry "unless <field>": a hit whose holder has that sibling field set (not its default value) is a
 // relative value (an effect parented to a slot) and is left, under its own row "<key> (<field> set)".
 // "shift <key> if <field>" is the inverse: shifted only while the holder's tag field is set; a hit whose tag is its
@@ -28,7 +30,7 @@
 // "<key> (world frame)". Family rule: a key not in the table whose field name ends in a direction, colour or rotation
 // word (Fwd, Forward, Direction, Dir, Normal, Color, Rotation, or the name Up) is leave; the row carries Family.
 // A key not in the table is unclassified and refuses a one-way slide; once classified it no longer blocks. A position
-// used as a dictionary or set key is always refuse (moving it breaks the hash). Household scope: a root the caller
+// used as a dictionary or set key is always rekey (moving it in place would break the hash), whatever the table says. Household scope: a root the caller
 // marks household (household, selected or unknown-scope Sim) and every static root count as household; a shift hit
 // whose value lies in the dropped column refuses the slide whatever its owner (it would leave the window).
 //
@@ -50,7 +52,7 @@ namespace Atlas
 {
     public sealed class RebaseWalk
     {
-        public enum Kind { Unclassified, Shift, Leave, Refuse, Derived }
+        public enum Kind { Unclassified, Shift, Leave, Refuse, Derived, Rekey }
         public delegate bool Scope(object root);   // true: household, selected or unknown scope
         public delegate void Tick();               // a slice ended: lets the caller yield
         // where a value lives: a field of H (H null: a static), element I of array H (F null), or field F of the struct at P
@@ -120,7 +122,7 @@ namespace Atlas
             public new bool Equals(object a, object b) { return ReferenceEquals(a, b); }
             public int GetHashCode(object o) { return RuntimeHelpers.GetHashCode(o); }
         }
-        struct Work { public object O, Root; public string Label; public bool Hh, Keyed, Pk; public int Depth; }   // Root: the census root (an object or a static's Type) it was first reached from (§8.8.48)
+        struct Work { public object O, Root, Coll; public string Label; public bool Hh, Keyed, Pk; public int Depth; }   // Root: the census root (an object or a static's Type) it was first reached from (§8.8.48); Coll: G-689
 
         // settings
         public float X0, X1, Z0, Z1;
@@ -148,6 +150,7 @@ namespace Atlas
         public Scope Parking;
         bool mPk;
         object mRoot;   // the root of the work being visited (§8.8.48 RdLazy)
+        object mColl;   // the dictionary or hash set whose inner arrays are being walked (G-689), else null
         // Registry (docs/022 §8.8.29, [Rebase] RdRegistry): Prune skips every field and array whose declared type cannot
         // lead to a position by type metadata (CanReach); the registry walk also skips such roots and static types
         public bool Prune;
@@ -162,7 +165,7 @@ namespace Atlas
         int TotalMs() { return (int)((Now() - mTotal0) / 1000); }
 
         static readonly Dictionary<Type, TypeInfo> sFields = new Dictionary<Type, TypeInfo>();
-        public static void Forget() { sFields.Clear(); sF.Clear(); }
+        public static void Forget() { sFields.Clear(); sF.Clear(); sSet.Clear(); }
         public static int CachedTypes { get { return sFields.Count; } }
 
         readonly Dictionary<object, object> mSeen = new Dictionary<object, object>(new RefEq());   // object -> the root it was first reached from
@@ -215,6 +218,7 @@ namespace Atlas
                 Drain();
             }
             if (staticTypes != null) foreach (Type t in staticTypes) { if (!Slice()) break; mRoot = t; bool read = Statics(t); mRoot = null; if (read && StaticSpanOf != null) IndexStatic(t); Drain(); }
+            Snap(Mode == 2);
             int last = SliceMs(); if (last > MaxSliceMs) MaxSliceMs = last;
             Ms = TotalMs();
         }
@@ -228,7 +232,7 @@ namespace Atlas
             if (mDepth + 1 > MaxDepth) { DepthCut++; return; }
             if (mSeen.Count >= MaxObjects) { Truncated = true; return; }
             mSeen[o] = mRoot;
-            Work w; w.O = o; w.Root = mRoot; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Pk = mPk; w.Depth = mDepth + 1;
+            Work w; w.O = o; w.Root = mRoot; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Pk = mPk; w.Coll = mColl; w.Depth = mDepth + 1;
             mQ.Enqueue(w);
         }
 
@@ -262,9 +266,9 @@ namespace Atlas
                 Objects++;
                 if (!Slice()) { mQ.Clear(); return; }
                 if (Span != null) IndexWork(w);
-                mDepth = w.Depth; mPk = w.Pk; mRoot = w.Root;
+                mDepth = w.Depth; mPk = w.Pk; mRoot = w.Root; mColl = w.Coll;
                 try { Visit(w); } catch (Exception) { Errors++; }
-                mDepth = -1; mPk = false; mRoot = null;
+                mDepth = -1; mPk = false; mRoot = null; mColl = null;
             }
         }
 
@@ -329,6 +333,8 @@ namespace Atlas
                 return;
             }
             TypeInfo ti = FieldsOf(t);
+            bool hashSet = ti.Inner && IsHashSet(t);   // a set's elements are its keys (its slot array is not named key)
+            mColl = !ti.Inner ? null : (hashSet || o is System.Collections.IDictionary) ? o : w.Coll;
             string innerKey = ti.Inner ? (w.Label ?? t.FullName) + "[]" : null;
             if (Prune && ti.Reach == null) { bool[] re = new bool[ti.F.Length]; for (int i = 0; i < re.Length; i++) re[i] = CanReach(ti.F[i].FieldType); ti.Reach = re; }
             for (int i = 0; i < ti.F.Length; i++)
@@ -337,7 +343,7 @@ namespace Atlas
                 Fields++;
                 object v = ti.F[i].GetValue(o);
                 if (v == null) continue;
-                Value(v, At(o, ti.F[i], 0, null), ti.Inner ? innerKey : ti.Key[i], w.Hh, w.Keyed || (ti.Inner && ti.KeyName[i]), 0);
+                Value(v, At(o, ti.F[i], 0, null), ti.Inner ? innerKey : ti.Key[i], w.Hh, w.Keyed || (ti.Inner && (ti.KeyName[i] || hashSet)), 0);
             }
         }
 
@@ -431,7 +437,7 @@ namespace Atlas
             {
                 row = new Row(); row.Key = key; row.X = x; row.Z = z;
                 Kind k;
-                if (keyed) row.Kind = Kind.Refuse;
+                if (keyed) row.Kind = mColl != null ? Kind.Rekey : Kind.Refuse;
                 else if (fixedHit) row.Kind = Kind.Leave;
                 else if (Table.TryGetValue(key, out k)) row.Kind = k;
                 else if ((row.Family = Family(key)) != null) row.Kind = Kind.Leave;
@@ -443,8 +449,9 @@ namespace Atlas
             bool exact = Exact(x, Dx) && Exact(z, Dz);
             if (!exact) row.Inexact++;
             if (!In((float)(x + Dx), (float)(z + Dz))) { if (mPk) row.Parked++; else row.Dropped++; }
+            if (row.Kind == Kind.Rekey && keyed && mColl != null && !mColls.ContainsKey(mColl)) mColls[mColl] = null;   // snapshot at the end of Run
             if (Mode == 0) { if (Record && row.Kind == Kind.Shift && exact) { Rec r = new Rec(); r.L = l; r.X = x; r.Z = z; r.Pk = mPk; r.Hh = hh; r.Root = mRoot; mRec.Add(r); } return; }
-            if (row.Kind == Kind.Leave || row.Kind == Kind.Refuse || row.Kind == Kind.Derived) return;
+            if (row.Kind == Kind.Leave || row.Kind == Kind.Refuse || row.Kind == Kind.Derived || row.Kind == Kind.Rekey) return;
             if (!exact) { Skipped++; return; }
             Write(box, posF, p, fx, fz, l, (float)(x + Dx), (float)(z + Dz));
             // round trip: back by the step, then the bits must be the ones read
@@ -473,6 +480,7 @@ namespace Atlas
                 try { if (!Read(r, out box, out posF, out p, out fx, out fz)) return false; if (Bits((float)fx.GetValue(p)) != Bits(r.X) || Bits((float)fz.GetValue(p)) != Bits(r.Z)) return false; }
                 catch (Exception) { return false; }
             }
+            foreach (KeyValuePair<object, List<long>> c in mColls) { List<long> now = InKeys(c.Key); if (now == null || !Same(now, c.Value)) return false; }
             return true;
         }
 
@@ -489,6 +497,7 @@ namespace Atlas
                 catch (Exception) { Errors++; }
             }
             Moved += n;
+            foreach (object c in mColls.Keys) { int k = RekeyOne(c, Dx, Dz, null, null); if (k < 0) Errors++; else Rekeyed += k; }
             return n;
         }
 
@@ -513,6 +522,7 @@ namespace Atlas
                 catch (Exception) { Errors++; }
             }
             Moved += n;
+            RoundTripColls();
             return n;
         }
 
@@ -772,6 +782,163 @@ namespace Atlas
             return null;
         }
 
+        // ---- G-689 re-key: collections keyed by a position (docs/022 §8.2, docs/070 script-keyed) ----
+        // Each IDictionary or HashSet with an in-window position key found by the walk, with the in-window keys (x, z bits) in
+        // enumeration order as the census read them (null until Snap). Validate compares, Refresh re-reads, Apply re-keys.
+        readonly Dictionary<object, List<long>> mColls = new Dictionary<object, List<long>>(new RefEq());
+        public int Rekeyed;   // keys moved by Apply / RoundTrip
+        public int RekeyRecorded { get { int n = 0; foreach (List<long> l in mColls.Values) if (l != null) n += l.Count; return n; } }
+        public int RekeyCollections { get { return mColls.Count; } }
+
+        static bool KeyColl(object o) { return o is System.Collections.IDictionary || IsHashSet(o.GetType()); }
+        static readonly Dictionary<Type, bool> sSet = new Dictionary<Type, bool>();
+        static bool IsHashSet(Type t) { bool r; if (!sSet.TryGetValue(t, out r)) sSet[t] = r = t.IsGenericType && t.GetGenericTypeDefinition().FullName == "System.Collections.Generic.HashSet`1"; return r; }
+        static float Unbits(int b) { return BitConverter.ToSingle(BitConverter.GetBytes(b), 0); }
+        static long Pack(float x, float z) { return ((long)Bits(x) << 32) | (uint)Bits(z); }
+
+        // keys of a collection in enumeration order, with their values (a hash set: values null)
+        static void Entries(object c, List<object> ks, List<object> vs)
+        {
+            System.Collections.IDictionary d = c as System.Collections.IDictionary;
+            if (d != null) { System.Collections.IDictionaryEnumerator e = d.GetEnumerator(); while (e.MoveNext()) { ks.Add(e.Key); vs.Add(e.Value); } return; }
+            foreach (object k in (System.Collections.IEnumerable)c) { ks.Add(k); vs.Add(null); }
+        }
+        // x, z of a key position (a Vector3, or the pos row of a Matrix44); false: not a position
+        static bool KeyXZ(object k, out float x, out float z)
+        {
+            x = z = 0f;
+            if (k == null || !IsPos(k.GetType())) return false;
+            object p = k.GetType().FullName == "Sims3.SimIFace.Matrix44" ? F(k.GetType(), "pos").GetValue(k) : k;
+            FieldInfo fx = F(p.GetType(), "x"), fz = F(p.GetType(), "z");
+            if (fx == null || fz == null) return false;
+            x = (float)fx.GetValue(p); z = (float)fz.GetValue(p);
+            return true;
+        }
+        // a copy of the boxed key with x, z set (the stored key is never written in place: its bucket is from the old hash)
+        static object WithXZ(object k, float x, float z)
+        {
+            object nk = RuntimeHelpers.GetObjectValue(k);   // a new box of the same struct value
+            bool mat = k.GetType().FullName == "Sims3.SimIFace.Matrix44";
+            FieldInfo posF = mat ? F(k.GetType(), "pos") : null;
+            object p = mat ? posF.GetValue(nk) : nk;
+            F(p.GetType(), "x").SetValue(p, x); F(p.GetType(), "z").SetValue(p, z);
+            if (mat) posF.SetValue(nk, p);
+            return nk;
+        }
+        // the in-window position keys in enumeration order (packed x, z bits); null: the collection faulted
+        List<long> InKeys(object c)
+        {
+            try
+            {
+                List<object> ks = new List<object>(), vs = new List<object>(); Entries(c, ks, vs);
+                List<long> l = new List<long>(); float x, z;
+                foreach (object k in ks) if (KeyXZ(k, out x, out z) && In(x, z)) l.Add(Pack(x, z));
+                return l;
+            }
+            catch (Exception) { return null; }
+        }
+        static bool Same(List<long> a, List<long> b) { if (b == null || a.Count != b.Count) return false; for (int i = 0; i < a.Count; i++) if (a[i] != b[i]) return false; return true; }
+
+        // re-key one collection: the selected keys move by (dx, dz). Selected = in the window and exact by the step (only null),
+        // else the keys whose new bits are in only (the way back of a round trip). Every entry is taken out in enumeration
+        // order and put back in that order after Clear: a Dictionary refills its slots from 0 in Add order, so the entry
+        // order (FireFightingJob picks from Keys by index) is kept [verified: selftest on .NET Framework; Mono 2.x
+        // Dictionary has the same slot cursor reset in Clear, inferred]. Returns the keys moved, -1 when two keys collide
+        // after the shift (the collection is then put back as it was). moved: the new key bits (for the way back).
+        int RekeyOne(object c, float dx, float dz, Dictionary<long, bool> only, Dictionary<long, bool> moved)
+        {
+            List<object> ks = new List<object>(), vs = new List<object>();
+            try { Entries(c, ks, vs); } catch (Exception) { return -1; }
+            List<object> nk = new List<object>(ks); int n = 0; float x, z;
+            for (int i = 0; i < ks.Count; i++)
+            {
+                if (!KeyXZ(ks[i], out x, out z)) continue;
+                if (only != null ? !only.ContainsKey(Pack(x, z)) : !(In(x, z) && Exact(x, dx) && Exact(z, dz))) continue;
+                float nx = (float)(x + dx), nz = (float)(z + dz);
+                nk[i] = WithXZ(ks[i], nx, nz); n++;
+                if (moved != null) moved[Pack(nx, nz)] = true;
+            }
+            if (n == 0) return 0;
+            if (!Refill(c, nk, vs)) { Refill(c, ks, vs); return -1; }
+            return n;
+        }
+        static bool Refill(object c, List<object> ks, List<object> vs)
+        {
+            System.Collections.IDictionary d = c as System.Collections.IDictionary;
+            Type t = c.GetType();
+            MethodInfo add = d != null ? null : t.GetMethod("Add", new Type[] { t.GetGenericArguments()[0] });
+            if (d != null) d.Clear(); else t.GetMethod("Clear", Type.EmptyTypes).Invoke(c, null);
+            bool ok = true;
+            for (int i = 0; i < ks.Count; i++)
+            {
+                if (d != null) { if (d.Contains(ks[i])) ok = false; else d.Add(ks[i], vs[i]); }
+                else if (!(bool)add.Invoke(c, new object[] { ks[i] })) ok = false;
+            }
+            return ok;
+        }
+        // end of Run: snapshot new collections; a round trip walk (mode 2) moves each by the step and back at once
+        void Snap(bool roundTrip)
+        {
+            List<object> cs = new List<object>(mColls.Keys);
+            foreach (object c in cs) if (mColls[c] == null) mColls[c] = InKeys(c) ?? new List<long>();
+            if (roundTrip) RoundTripColls();
+        }
+        // every recorded collection: +d then -d; the whole key sequence must equal the one before, bit for bit
+        void RoundTripColls()
+        {
+            foreach (object c in new List<object>(mColls.Keys))
+            {
+                List<object> k0 = new List<object>(), v0 = new List<object>();
+                try { Entries(c, k0, v0); } catch (Exception) { Errors++; continue; }
+                Dictionary<long, bool> mv = new Dictionary<long, bool>();
+                int a = RekeyOne(c, Dx, Dz, null, mv);
+                if (a <= 0) { if (a < 0) Mismatches++; continue; }
+                int b = RekeyOne(c, -Dx, -Dz, mv, null);
+                List<object> k1 = new List<object>(), v1 = new List<object>(); Entries(c, k1, v1);
+                bool same = b == a && k1.Count == k0.Count;
+                for (int i = 0; same && i < k0.Count; i++) { float x0, z0, x1, z1; same = KeyXZ(k0[i], out x0, out z0) ? KeyXZ(k1[i], out x1, out z1) && Pack(x0, z0) == Pack(x1, z1) : Equals(k0[i], k1[i]); same &= ReferenceEquals(v0[i], v1[i]) || Equals(v0[i], v1[i]); }
+                if (same) Rekeyed += a;
+                else { Mismatches++; Refill(c, k0, v0); }
+            }
+        }
+
+        // Route.AddDestinationLocationCallbacks (SimIFace Route.cs 286, static): keys are 20 m cells, (int)(v * 0.05f) for x
+        // and z, (int)y, not positions, so the walk's window test never sees them [verified]. No game script calls the
+        // Vector3 overload of AddAddDestinationCallback (Steam 1.67 decompile) [verified], so in a vanilla game it is null;
+        // a mod can fill it. Re-key: the 20 m of cell c in the window move to [20c + d, 20c + 20 + d), which is one cell when
+        // d is a multiple of 20 (exact) and else covers two: both get the cell's callbacks (widened by up to 20 m, counted).
+        // A target reached from two source cells gets the union of their invocation lists, each delegate once.
+        // shortcut: widening on a non-multiple-of-20 step; exact only with the original location, which EA does not keep.
+        public static int RekeyCells(System.Collections.IDictionary d, float x0, float x1, float z0, float z1, int dx, int dz, out int widened)
+        {
+            widened = 0;
+            if (d == null || d.Count == 0) return 0;
+            List<object> ks = new List<object>(), vs = new List<object>(); Entries(d, ks, vs);
+            List<object> nk = new List<object>(), nv = new List<object>(); int n = 0;
+            for (int i = 0; i < ks.Count; i++)
+            {
+                float cx, cz; if (!KeyXZ(ks[i], out cx, out cz)) { Put(nk, nv, ks[i], vs[i]); continue; }
+                if (!(cx * 20f >= x0 && cx * 20f < x1 && cz * 20f >= z0 && cz * 20f < z1)) { Put(nk, nv, ks[i], vs[i]); continue; }
+                int ax = (int)Math.Floor((cx * 20f + dx) / 20f), bx = (int)Math.Floor((cx * 20f + 19.999f + dx) / 20f);
+                int az = (int)Math.Floor((cz * 20f + dz) / 20f), bz = (int)Math.Floor((cz * 20f + 19.999f + dz) / 20f);
+                if (bx != ax || bz != az) widened++;
+                for (int tx = ax; tx <= bx; tx++) for (int tz = az; tz <= bz; tz++) Put(nk, nv, WithXZ(ks[i], tx, tz), vs[i]);
+                n++;
+            }
+            d.Clear();
+            for (int i = 0; i < nk.Count; i++) d[nk[i]] = nv[i];
+            return n;
+        }
+        static void Put(List<object> ks, List<object> vs, object k, object v)
+        {
+            int at = ks.IndexOf(k);   // boxed Vector3 Equals: field by field
+            if (at < 0) { ks.Add(k); vs.Add(v); return; }
+            Delegate a = vs[at] as Delegate, b = v as Delegate;
+            if (a == null || b == null) return;   // shortcut: a non-delegate value reached from two cells keeps the first
+            foreach (Delegate x in b.GetInvocationList()) if (Array.IndexOf(a.GetInvocationList(), x) < 0) a = Delegate.Combine(a, x);
+            vs[at] = a;
+        }
+
         // ---- verdict ----
 
         public int Count(Kind k) { int n = 0; foreach (Row r in Rows.Values) if (r.Kind == k) n += r.Hits; return n; }
@@ -787,7 +954,7 @@ namespace Atlas
             if (rf > 0) return "refuse-class script positions: " + rf + " hits in " + Keys(Kind.Refuse) + " fields";
             if (UnreadFields > 0) return "statics behind type initializers not read: " + UnreadFields + " fields in " + UnreadTypes + " types";
             int dropped = 0, inexact = 0, hh = 0;
-            foreach (Row r in Rows.Values) if (r.Kind == Kind.Shift) { dropped += r.Dropped; inexact += r.Inexact; if (r.Dropped > 0) hh += r.Household; }
+            foreach (Row r in Rows.Values) if (r.Kind == Kind.Shift || r.Kind == Kind.Rekey) { dropped += r.Dropped; inexact += r.Inexact; if (r.Dropped > 0) hh += r.Household; }
             if (dropped > 0) return "shift positions in the dropped column: " + dropped + " (household scope " + hh + ")";
             if (inexact > 0) return "shift positions not exact by the step: " + inexact;
             return null;
@@ -838,6 +1005,20 @@ namespace Atlas
                 r.X = x; r.Z = z;
                 if (!(Exact(x, Dx) && Exact(z, Dz))) { if (mLate == null) mLate = "shift position not exact by the step after the census: (" + x + ", " + z + ")"; continue; }
                 if (!In((float)(x + Dx), (float)(z + Dz)) && !r.Pk && mLate == null) mLate = "shift position moved into the dropped column after the census: (" + x + ", " + z + ")";
+            }
+            // G-689: the in-window keys of each recorded collection as they are now; a new key must be exact and stay in the window
+            List<object> cs = new List<object>(mColls.Keys);
+            foreach (object c in cs)
+            {
+                List<long> now = InKeys(c);
+                if (now == null) { mColls.Remove(c); GoneHolders++; continue; }
+                foreach (long b in now)
+                {
+                    float x = Unbits((int)(b >> 32)), z = Unbits((int)b);
+                    if (!(Exact(x, Dx) && Exact(z, Dz))) { if (mLate == null) mLate = "rekey position not exact by the step after the census: (" + x + ", " + z + ")"; }
+                    else if (!In((float)(x + Dx), (float)(z + Dz)) && mLate == null) mLate = "rekey position moved into the dropped column after the census: (" + x + ", " + z + ")";
+                }
+                mColls[c] = now;
             }
         }
         // ---- late holders (docs/022 §8.8.47, [Rebase] RdDirty): the census indexes every visited object by the pages of its
@@ -1137,7 +1318,7 @@ namespace Atlas
                 + " types), fields " + Fields + ", in the window " + InWindow + " (shift " + Count(Kind.Shift) + ", leave " + Count(Kind.Leave) + ", derived " + Count(Kind.Derived) + ", refuse " + Count(Kind.Refuse)
                 + ", unclassified " + Count(Kind.Unclassified) + " in " + Keys(Kind.Unclassified) + " fields), moved " + Moved + ", skipped " + Skipped + ", mismatches " + Mismatches
                 + ", errors " + Errors + (DepthCut > 0 ? ", depth cut " + DepthCut : "") + (Truncated ? ", TRUNCATED" : "") + ", " + Ms + " ms in " + Slices + " slices (max " + MaxSliceMs + " ms)"
-                + (Record ? ", recorded shift holders " + mRec.Count : "");
+                + (Record ? ", recorded shift holders " + mRec.Count : "") + ", rekey " + Count(Kind.Rekey) + " keys in " + mColls.Count + " collections, re-keyed " + Rekeyed;
         }
 
         // the census rows, most hits first

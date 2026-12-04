@@ -15,6 +15,9 @@ namespace Fake
     public class Holder { public Vector3 mPos; public Vector3 mFar; public Holder mNext; public List<Vector3> mPath = new List<Vector3>(); public Vector3[] mArr; public Wrap mWrap; public object mBoxed; public Action mDone; public Matrix44 mMat; }
     public struct Wrap { public int mId; public Vector3 mAt; }
     public class Keyed { public Dictionary<Vector3, int> mByPos = new Dictionary<Vector3, int>(); }
+    public class Fire { public Dictionary<Vector3, Vector3> mPossible = new Dictionary<Vector3, Vector3>(); }
+    public class Routable { public Dictionary<Vector3, bool> mCache = new Dictionary<Vector3, bool>(); }
+    public class SetHolder { public HashSet<Vector3> mSet = new HashSet<Vector3>(); }
     public class NoInit { public static Holder sHolder; public static Vector3 sPoint; }
     public class WithInit { public static Vector3 sPoint = new Vector3(5, 0, 5); public static Holder sHolder = new Holder(); }
     public struct Guid { public ulong mValue; }
@@ -52,6 +55,102 @@ static class RebaseWalkTest
 {
     static int sChecks, sFails;
     static void Chk(bool ok, string what) { sChecks++; if (!ok) { sFails++; Console.WriteLine("FAIL " + what); } }
+
+    // G-690: the hub's wait on yielded script tasks (TaskLocalsCore): ceilings per scope, runs of hits, the whole-wait cap
+    static void TaskLocals()
+    {
+        long s = 1000000L; Atlas.TaskLocalsCore c = new Atlas.TaskLocalsCore(0);
+        uint[] st = { 0x100, 0x200 }; int[] sc = { Atlas.TaskLocalsCore.kHousehold, Atlas.TaskLocalsCore.kNpc }; bool[] nw = new bool[2];
+        Chk(c.Step(st, sc, 2, 0, nw) == null && nw[0] && nw[1], "task locals: first scan waits, both tasks new");
+        Chk(c.Step(st, sc, 2, s, nw) == null && !nw[0] && !nw[1], "task locals: 1 s later still waiting, nothing new to log");
+        string v = c.Step(st, sc, 2, 2 * s, nw);
+        Chk(v != null && v.Contains("0x00000200") && v.Contains("npc"), "task locals: npc task vetoes at 2 s (" + v + ")");
+        c = new Atlas.TaskLocalsCore(0);
+        uint[] h = { 0x100 }; int[] hs = { Atlas.TaskLocalsCore.kHousehold }; bool[] hn = new bool[1];
+        Chk(c.Step(h, hs, 1, 0, hn) == null && c.Step(h, hs, 1, 9 * s, hn) == null, "task locals: household task waits up to 10 s");
+        v = c.Step(h, hs, 1, 10 * s, hn);
+        Chk(v != null && v.Contains("household"), "task locals: household task vetoes at 10 s");
+        c = new Atlas.TaskLocalsCore(0);
+        Chk(c.Step(st, sc, 2, 0, nw) == null && c.Step(st, sc, 0, s, nw) == null && c.Step(st, sc, 2, 2 * s, nw) == null && nw[1], "task locals: a task that stepped past starts a new run (new, timer from 0)");
+        c = new Atlas.TaskLocalsCore(0);
+        Chk(c.Step(h, hs, 1, 0, hn) == null, "task locals: whole wait starts");
+        uint[] h2 = { 0x300 };
+        for (int i = 1; i < 10; i++) c.Step(i % 2 == 0 ? h : h2, hs, 1, i * s, hn);
+        v = c.Step(h2, hs, 1, 10 * s, hn);
+        Chk(v != null && v.StartsWith("no clean scan"), "task locals: tasks taking turns: the whole wait vetoes at 10 s (" + v + ")");
+        string line = Atlas.TaskLocalsCore.WaitLine(0x0ABC1230, 0x00000000DEADBEEFUL, "household", 2, "Run", 0x1C, 100.5f, 5f, 200.25f, 3);
+        Chk(line == "hub: waiting: task locals: task 0x0ABC1230 owner 0x00000000DEADBEEF scope household, frame depth 2, method Run, cell +0x1C, values (100.5, 5, 200.25), hits 3; checked again every tick",
+            "task locals: wait line (" + line + ")");
+        Chk(new System.Text.RegularExpressions.Regex(@"hub: waiting: task locals: task 0x[0-9A-F]{8} owner 0x[0-9A-F]{16} scope (household|npc|unknown), frame depth \d+, method \S+, cell \+0x[0-9A-F]+, values \(").IsMatch(line), "task locals: wait line regex");
+    }
+
+    // G-689: position-keyed collections are re-keyed in the slide tick, exactly, keeping entry order
+    static Sims3.SimIFace.Vector3 V(float x, float z) { return new Sims3.SimIFace.Vector3(x, 1.5f, z); }
+    static string Order<TV>(Dictionary<Sims3.SimIFace.Vector3, TV> d) { string s = ""; foreach (KeyValuePair<Sims3.SimIFace.Vector3, TV> e in d) s += e.Key.x + "," + e.Key.z + "=" + e.Value + ";"; return s; }
+    static void Rekey()
+    {
+        // FireFightingJob.mPossiblePlacementPositions-like: Dictionary<Vector3, Vector3>, a removed entry leaves a hole that the next Add refills
+        Fake.Fire fire = new Fake.Fire();
+        fire.mPossible[V(100, 100)] = V(0.5f, 0); fire.mPossible[V(200, 300)] = V(1, 0); fire.mPossible[V(300, 300)] = V(0, 1);
+        fire.mPossible[V(5000, 5000)] = V(0, -1);   // outside the window: left
+        fire.mPossible.Remove(V(200, 300)); fire.mPossible[V(400.25f, 120)] = V(-1, 0);
+        string before = Order(fire.mPossible);
+        // Sim.IsPointSafelyRoutable.mRoutableCache-like: Dictionary<Vector3, bool> held by a nested class; HashSet<Vector3>
+        Fake.Routable rc = new Fake.Routable(); rc.mCache[V(150, 150)] = false; rc.mCache[V(160, 150)] = false;
+        Fake.SetHolder hs = new Fake.SetHolder(); hs.mSet.Add(V(500, 500)); hs.mSet.Add(V(10, 10));
+        object[] roots = { fire, rc, hs };
+        Atlas.RebaseWalk pre = New(0, 32); pre.Record = true;
+        foreach (string key in new string[] { "Fake.Fire.mPossible[]", "Fake.Routable.mCache[]", "Fake.SetHolder.mSet[]" }) pre.Table[key] = Atlas.RebaseWalk.Kind.Leave;
+        pre.Run(roots, null, null);
+        Chk(pre.Count(Atlas.RebaseWalk.Kind.Rekey) == 6 && pre.RekeyCollections == 3 && pre.RekeyRecorded == 6 && pre.Count(Atlas.RebaseWalk.Kind.Refuse) == 0,
+            "rekey: 6 in-window keys in 3 collections (dictionary, nested cache, hash set), none refuse (" + pre.Line() + ")");
+        Chk(pre.Block() == null, "rekey: a position-keyed collection does not block a one-way slide (" + pre.Block() + ")");
+        Chk(Order(fire.mPossible) == before, "rekey: the census writes nothing");
+        Chk(pre.Validate(), "rekey: validate passes on an unchanged heap");
+        pre.Apply();
+        string want = before.Replace("100,100=", "132,100=").Replace("300,300=", "332,300=").Replace("400.25,120=", "432.25,120=");
+        Chk(pre.Rekeyed == 6 && pre.Errors == 0 && Order(fire.mPossible) == want, "rekey: keys moved by the step, values and entry order kept, hole order too (" + Order(fire.mPossible) + ")");
+        Chk(fire.mPossible.ContainsKey(V(132, 100)) && !fire.mPossible.ContainsKey(V(100, 100)) && fire.mPossible[V(432.25f, 120)].x == -1 && fire.mPossible.ContainsKey(V(5000, 5000)),
+            "rekey: the new key hashes and finds its value, the old key is gone, the outside key stays");
+        Chk(rc.mCache.ContainsKey(V(182, 150)) && rc.mCache.ContainsKey(V(192, 150)) && rc.mCache.Count == 2, "rekey: the nested routable cache is re-keyed, not cleared (its count limit stays as vanilla)");
+        Chk(hs.mSet.Contains(V(532, 500)) && !hs.mSet.Contains(V(500, 500)) && hs.mSet.Contains(V(10, 10)), "rekey: a HashSet element is re-keyed; a key outside the window stays");
+
+        // round trip (mode 2): +d and back at once, every key bit for bit, same order
+        before = Order(fire.mPossible);
+        Atlas.RebaseWalk t = New(2, 32); t.Run(roots, null, null);
+        Chk(t.Rekeyed == 6 && t.Mismatches == 0 && Order(fire.mPossible) == before && rc.mCache.ContainsKey(V(182, 150)), "rekey: round trip bit-exact, order kept (" + t.Line() + ")");
+
+        // the heap changed after the census: Validate fails; Delta's Refresh takes the new key set
+        Atlas.RebaseWalk ch = New(0, 32); ch.Record = true; ch.KeepRoots = true; ch.Run(roots, null, null);
+        rc.mCache[V(170, 150)] = false;
+        Chk(!ch.Validate(), "rekey: a key added after the census fails Validate");
+        ch.Delta(new List<object>(roots), null, -1);
+        Chk(ch.Block() == null && ch.RekeyRecorded == 7 && ch.Validate(), "rekey: Delta re-reads the collection (7 keys now)");
+        rc.mCache[V(2040, 150)] = false;
+        ch.Delta(new List<object>(roots), null, -1);
+        Chk(ch.Block() != null && ch.Block().Contains("dropped column"), "rekey: a key added into the dropped column after the census blocks (" + ch.Block() + ")");
+        rc.mCache.Remove(V(2040, 150)); rc.mCache.Remove(V(170, 150));
+
+        // a key shifted onto an existing key outside the window: put back as it was, an error (never a silent merge)
+        Fake.Routable col = new Fake.Routable(); col.mCache[V(2040, 150)] = true; col.mCache[V(2072, 150)] = false;
+        Atlas.RebaseWalk cw = New(0, 32); cw.Record = true; cw.Run(new object[] { col }, null, null);
+        cw.Apply();
+        Chk(cw.Errors == 1 && col.mCache[V(2040, 150)] && !col.mCache[V(2072, 150)] && col.mCache.Count == 2, "rekey: a collision after the shift restores the collection and counts an error");
+
+        // Route.AddDestinationLocationCallbacks-like: 20 m cell keys, a step that is a multiple of 20 moves each cell once;
+        // another step covers two cells per axis (widened); a target from two sources has each delegate once
+        Dictionary<Sims3.SimIFace.Vector3, Action> cells = new Dictionary<Sims3.SimIFace.Vector3, Action>();
+        int calls = 0; Action cb = delegate { calls++; };
+        cells[new Sims3.SimIFace.Vector3(10, 0, 10)] = cb; cells[new Sims3.SimIFace.Vector3(11, 0, 10)] = cb; cells[new Sims3.SimIFace.Vector3(500, 0, 10)] = cb;
+        int wid; int n = Atlas.RebaseWalk.RekeyCells(cells, 64, 2048, 64, 2048, 40, 0, out wid);
+        Chk(n == 2 && wid == 0 && cells.ContainsKey(new Sims3.SimIFace.Vector3(12, 0, 10)) && cells.ContainsKey(new Sims3.SimIFace.Vector3(13, 0, 10)) && cells.ContainsKey(new Sims3.SimIFace.Vector3(500, 0, 10)) && cells.Count == 3,
+            "rekey cells: a step of 40 m moves each in-window cell by 2, exact; a cell outside the window stays");
+        n = Atlas.RebaseWalk.RekeyCells(cells, 64, 2048, 64, 2048, 32, 0, out wid);
+        cells[new Sims3.SimIFace.Vector3(14, 0, 10)]();
+        Chk(n == 2 && wid == 2 && cells.ContainsKey(new Sims3.SimIFace.Vector3(15, 0, 10)) && cells.Count == 4 && calls == 1,
+            "rekey cells: a 32 m step covers two cells each (widened 2), the shared cell calls its delegate once");
+        Chk(Atlas.RebaseWalk.RekeyCells(null, 64, 2048, 64, 2048, 32, 0, out wid) == 0, "rekey cells: null (vanilla) is a no-op");
+    }
 
     static Atlas.RebaseWalk New(int mode, int dx)
     {
@@ -721,7 +820,7 @@ static class RebaseWalkTest
         Chk(closure, "walk: a closure's captured position through the delegate target");
         Chk(R.ContainsKey("Fake.Holder.mMat") && R["Fake.Holder.mMat"].Hits == 1, "walk: the pos row of a Matrix44");
         Atlas.RebaseWalk.Row keyRow = null; foreach (Atlas.RebaseWalk.Row r in R.Values) if (r.Key.StartsWith("Fake.Keyed.mByPos")) keyRow = r;
-        Chk(keyRow != null && keyRow.Kind == Atlas.RebaseWalk.Kind.Refuse, "walk: a dictionary key position is refuse");
+        Chk(keyRow != null && keyRow.Kind == Atlas.RebaseWalk.Kind.Rekey, "walk: a dictionary key position is rekey (G-689)");
         Chk(R.ContainsKey("Fake.NoInit.sPoint") && w.UnreadFields == 2 && w.UnreadTypes == 1, "walk: statics read without an initializer, unread with one");
         Chk(R["Fake.Holder.mPos"].Dropped == 1 && R["Fake.Holder.mPos"].Household >= 1, "walk: dropped column and household scope counted");
         Chk(a.mPos.x == 100 && b.mPos.x == 2040, "walk: the dry run writes nothing");
@@ -835,6 +934,8 @@ static class RebaseWalkTest
         Chk(u1.Block() == null && u1.Validate() && u1.Apply() == 1 && e1.mPos.x == 132 && e2.mPos.x == 110 && lot.mInv.pos.x == 120, "one-way: only the unparented effect moves; derived and parented do not block");
 
         Sentinels();
+        Rekey();
+        TaskLocals();
         Registry();
         StaticInits();
         LateHolders();
