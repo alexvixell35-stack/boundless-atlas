@@ -15,7 +15,8 @@
 //              so the grid needs nothing), then +0 / +4 x, z (ints), +0x10 / +0x14 centre (floats), +0x20 / +0x28 the
 //              frame the kd-trees +0x30 / +0x34 are local to (0xC6CA0C subtracts it), and the +0x38 shape's copy +0x10
 //              / +0x18 (that shape is not in the physics world, 0xC2A840)
-//   TD +0x08   height map: must be absent (load mode TD+0x1C = 1); a live map (edit modes, EA's leak) refuses
+//   TD +0x08   height map: must be absent (load mode TD+0x1C = 1); EA's live-play leak is unloaded first (G-693,
+//              TtHeightsBeforeSlide); a map still live past that (edit modes, keep-loaded) refuses (logged ceiling)
 //   TD +0x64   type map (when TD+0xA8): dword per 4 m block at +0x94, uniform byte per block at +0x74, stride +0x6C;
 //              the 16-byte pool needs nothing
 //   TD +0x0C   blend map (vtable 0x1076334): dword per 16 m tile (tw +0x10, th +0x14) in every layer of the three
@@ -154,6 +155,77 @@ static DWORD TtHash() {
   return h;
 }
 
+// ---- G-693 (docs/022 §8.8.51): EA's height map left loaded in live play, unloaded the way EA's Buy exit does ----
+// EA's bulldoze 0xB04AF0 loads the map (0xC63840, keep 0) and marks the terrain dirty (0xC645F0: WM+0x46 = 1); nothing
+// unloads it until the next Buy / blueprint exit [verified, capstone, Steam 1.67]. Before a whole-cell step, on the sim
+// thread and before the main-thread hold, the slide runs what managed code runs there: World.BuildRoutingData
+// (0x78AE40 -> 0xC6BCC0: returns at once unless WM+0x46, else EA's save-time terrain commit) and then
+// World.UnloadHeightMapRelatedData(false) (0x787060 -> 0xC638E0: a no-op while keep-loaded WM+0x152; else the job
+// 0xC62BF0 posted with mask 1 and waited for, 0x59A350 / 0x59A500, which frees the optimizer copy and the map, TD+0x1C = 1).
+// Height-field shapes (vtable 0x107690C) keep a raw pointer into the samples (docs/044 §9.6; at EA's own Buy exit that is
+// a use-after-free). When any is in the cells or descriptors and HeightShapeGuard is not parking, the map's vtable is
+// swapped for one whose destructor parks it here; the parked map is freed by EA's destructor 0xAA87E0 once no cell or
+// descriptor holds a height-field shape. Edit modes / keep-loaded are left to the gate (logged ceiling).
+static const DWORD kHfShapeVt = 0x0107690C, kMapVt = 0x01064068, kMapDtor = 0x00AA87E0;
+static bool (*g_eaUnload)(DWORD wm);          // NULL = entry bytes differ (the gate's ceiling then stands)
+static void (*g_eaRouteData)();
+static bool (*g_hsGuardOn)();                 // heightpager.cpp: HeightShapeGuard parks maps itself
+static void (*g_mapDtor)(DWORD m);
+static bool EaUnload(DWORD wm) { return ((bool(__fastcall*)(P, P, DWORD))(DWORD_PTR)0x00C638E0)((P)(DWORD_PTR)wm, 0, 0); }
+static void EaRouteData() { ((void(__cdecl*)())(DWORD_PTR)0x0078AE40)(); }
+static void EaMapDtor(DWORD m) { ((void(__fastcall*)(P, P, DWORD))(DWORD_PTR)kMapDtor)((P)(DWORD_PTR)m, 0, 1); }
+static const int kHmParkMax = 8;
+static DWORD g_hmPark[kHmParkMax], g_hmParkVt[kHmParkMax]; static int g_nHmPark;
+static DWORD g_hmArmed, g_hmArmedVt;          // the map whose vtable is swapped (one at a time)
+static DWORD g_hmWm;                        // the world of the last pre-step (the quit sweep's)
+static LONG g_hmUnloads, g_hmCommits, g_hmParked, g_hmFreed, g_hmCeil;
+static void* __fastcall HmParkDtor(DWORD m, DWORD, DWORD) {   // runs in EA's unload job (main thread; the sim thread waits)
+  RD(m) = g_hmArmedVt; g_hmArmed = 0;
+  if (g_nHmPark < kHmParkMax) { g_hmPark[g_nHmPark] = m; g_hmParkVt[g_nHmPark++] = g_hmArmedVt; g_hmParked++; return (void*)(DWORD_PTR)m; }
+  g_mapDtor(m); return (void*)(DWORD_PTR)m;   // list full: EA's own delete (vanilla behaviour)
+}
+static DWORD g_hmParkVtbl[1] = { (DWORD)(DWORD_PTR)HmParkDtor };
+static int TtHfShapes(DWORD wm) {             // height-field shapes in the cells (+0x70) and descriptors (+0x38)
+  const DWORD owner = RD(wm + 0x58), td = RD(wm + 0x54); int k = 0;
+  if (owner && Readable(owner, 0xC8)) { const int nc = TtVecN(owner + 0xB0, 4);
+    for (int i = 0; i < nc; i++) { DWORD c = RD(RD(owner + 0xB0) + 4 * i), s = c && Readable(c, 0x74) ? RD(c + 0x70) : 0; if (s && Readable(s, 4) && RD(s) == kHfShapeVt) k++; } }
+  if (td && Readable(td, 0xD4)) { const int nd = TtVecN(td + 0xAC, 0x70);
+    for (int i = 0; i < nd; i++) { DWORD s = RD(RD(td + 0xAC) + 0x70 * i + 0x38); if (s && Readable(s, 4) && RD(s) == kHfShapeVt) k++; } }
+  return k;
+}
+// parked maps go once no height-field shape is left in this world (a parked map of a quit world: its cells are gone)
+static void TtParkSweep(DWORD wm, const char* why) {
+  if (!g_nHmPark || !wm || TtHfShapes(wm)) return;
+  for (int i = 0; i < g_nHmPark; i++) { g_mapDtor(g_hmPark[i]); g_hmFreed++; }
+  Log("R-8 heights: %d parked height map(s) freed at %s (no height-field shape left)", g_nHmPark, why); g_nHmPark = 0;
+}
+// 0 = no map live, or unloaded; 1 = still live (the gate's ceiling refuses, logged here)
+static int TtHeightsBeforeSlide(DWORD wm, int dx, int dz) {
+  if (!g_terrainSlide || !wm || (!dx && !dz) || dx % 256 || dz % 256) return 0;
+  g_hmWm = wm; TtParkSweep(wm, "slide");
+  const DWORD td = RD(wm + 0x54);
+  if (!td || !Readable(td, 0x24) || (!RD(td + 8) && *(volatile BYTE*)(DWORD_PTR)(td + 0x1C) == 1)) return 0;
+  const BYTE keep = *(volatile BYTE*)(DWORD_PTR)(wm + 0x152), edit = *(volatile BYTE*)(DWORD_PTR)(wm + 0x1B4);
+  if (keep || edit || !g_eaUnload) {
+    g_hmCeil++; Log("R-8 heights: height map live and not unloaded (%s); the gate refuses r8-heights-live", !g_eaUnload ? "unload entry bytes differ" : keep ? "keep-loaded WM+0x152 (Edit Town)" : "edit mode WM+0x1B4");
+    return 1;
+  }
+  const double t0 = g_now ? g_now() : 0;
+  const BYTE dirty = *(volatile BYTE*)(DWORD_PTR)(wm + 0x46);
+  if (dirty && g_eaRouteData) { g_eaRouteData(); g_hmCommits++; }
+  const DWORD m = RD(td + 8); const int hf = TtHfShapes(wm);
+  const bool park = m && hf && !(g_hsGuardOn && g_hsGuardOn());
+  if (park) { g_hmArmedVt = RD(m); g_hmArmed = m; RD(m) = (DWORD)(DWORD_PTR)g_hmParkVtbl; }
+  const bool ok = g_eaUnload(wm);
+  if (g_hmArmed) { RD(g_hmArmed) = g_hmArmedVt; g_hmArmed = 0; }   // the job did not drop it: EA's vtable back
+  const bool live = RD(td + 8) || *(volatile BYTE*)(DWORD_PTR)(td + 0x1C) != 1;
+  if (!live) g_hmUnloads++;
+  Log("R-8 heights: EA's unload before the slide (%s): terrain dirty %d%s, height-field shapes %d (%s), %.0f ms, map %s", ok ? "ok" : "job failed",
+      dirty, dirty ? (g_eaRouteData ? " committed by EA's BuildRoutingData" : " (no commit: entry bytes differ)") : "", hf,
+      !hf ? "none" : park ? "map parked until they go" : "HeightShapeGuard parks it", (g_now ? g_now() : 0) - t0, live ? "still live: the gate refuses" : "unloaded");
+  return live ? 1 : 0;
+}
+
 // ---- the gate: shapes checked before anything is written; 0 = go (active or not), < 0 = refused ----
 static int TtCmp(const void* a, const void* b) { DWORD x = *(const DWORD*)a, y = *(const DWORD*)b; return x < y ? -1 : x > y; }
 static bool TtIn(const DWORD* s, int n, DWORD p) { return n > 0 && bsearch(&p, s, n, 4, TtCmp) != NULL; }
@@ -266,4 +338,6 @@ static void TtCounters(const char* when) {
 static void TtReset(const char* why) {
   if (g_ttShift[0] || g_ttShift[1]) Log("R-8: terrain shift (%d, %d) reset at %s", g_ttShift[0], g_ttShift[1], why);
   g_ttShift[0] = g_ttShift[1] = 0; g_ttActive = 0;
+  if (g_hmUnloads || g_hmCeil) Log("R-8 heights counters at %s: unloads %ld, commits %ld, parked %ld, freed %ld, ceiling %ld, still parked %d", why, g_hmUnloads, g_hmCommits, g_hmParked, g_hmFreed, g_hmCeil, g_nHmPark);
+  TtParkSweep(g_hmWm, why); g_hmWm = 0;   // the script's world quit runs before EA's teardown: shapes still there keep it parked
 }

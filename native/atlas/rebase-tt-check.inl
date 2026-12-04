@@ -68,6 +68,22 @@ static void TtFakeModelWrite(DWORD m, const float* m16) { memcpy((void*)(DWORD_P
 static int TtGateW(TtFake& f, int dx, int dz, const Win& w, const Item* P = NULL, int nP = 0, const Item* V = NULL, int nV = 0, bool g = true) {
   return TtGate(A32(f.owner), A32(f.wm), g ? A32(f.G) : 0, dx, dz, w, P, nP, V, nV);
 }
+// G-693 fakes: EA's unload job (0xC62BF0: the map's virtual destructor, TD+0x08 = 0, +0x1C = 1), BuildRoutingData
+// (clears WM+0x46), a height map whose destructor counts, the HeightShapeGuard answer
+static int g_fkOrder, g_fkUnloads, g_fkCommitAt, g_fkMapFreed; static bool g_fkGuard;
+static void* __fastcall FkMapDtor(DWORD m, DWORD, DWORD) { g_fkMapFreed++; RD(m) = 0xDEAD; return (void*)(DWORD_PTR)m; }
+static DWORD g_fkMapVt[1] = { (DWORD)(DWORD_PTR)FkMapDtor };
+static bool FkUnload(DWORD wm) {
+  g_fkUnloads++; g_fkOrder++;
+  if (*(BYTE*)(DWORD_PTR)(wm + 0x152)) return true;
+  const DWORD td = RD(wm + 0x54), m = RD(td + 8);
+  if (m) { ((void*(__fastcall*)(DWORD, DWORD, DWORD))(DWORD_PTR)RD(RD(m)))(m, 0, 1); RD(td + 8) = 0; }
+  *(BYTE*)(DWORD_PTR)(td + 0x1C) = 1; return true;
+}
+static DWORD g_fkWm;
+static void FkRouteData() { g_fkCommitAt = ++g_fkOrder; *(BYTE*)(DWORD_PTR)(g_fkWm + 0x46) = 0; }
+static void FkMapDtorCall(DWORD m) { FkMapDtor(m, 0, 1); }
+static bool FkGuard() { return g_fkGuard; }
 static void SelfCheckTt() {
   const int savedInf = g_inferred, savedTs = g_terrainSlide, sq = g_quiet; void (*savedMw)(DWORD, const float*) = g_modelWrite;
   g_inferred = 1; g_terrainSlide = 1; g_modelWrite = TtFakeModelWrite; g_quiet = 1;
@@ -89,6 +105,37 @@ static void SelfCheckTt() {
     Item sp; sp.p = 0x1000; Chk(TtGateW(a, 256, 0, w, &sp, 1) == 0 && g_ttActive, "r8 gate: a cell shape in pass P's list passes"); RD(ci[5].p + 0x70) = s; }
   { Item vm; vm.p = RD(ci[2].p + 0x6C); Chk(TtGateW(a, 256, 0, w, NULL, 0, &vm, 1) == -1 && !strcmp(g_ttWhy, "r8-cell-model-shape"), "r8 gate: a cell model also in pass V refuses"); }
   Chk(TtGateW(a, 256, 0, w, NULL, 0, NULL, 0, false) == -1 && !strcmp(g_ttWhy, "r8-needs-gridkeys"), "r8 gate: no G (GridKeys=0) refuses");
+  // G-693: a live height map (EA's bulldoze leak) is unloaded by EA's own path before the gate; never a refusal
+  { bool (*u0)(DWORD) = g_eaUnload; void (*r0)() = g_eaRouteData; bool (*g0)() = g_hsGuardOn; void (*d0)(DWORD) = g_mapDtor;
+    g_eaUnload = FkUnload; g_eaRouteData = FkRouteData; g_hsGuardOn = FkGuard; g_mapDtor = FkMapDtorCall; g_fkGuard = false;
+    BYTE* wm = (BYTE*)TtZ(0x200); BYTE* map = (BYTE*)TtZ(0x48); BYTE* hf = (BYTE*)TtZ(0xA0);
+    const DWORD W = A32(wm), td = A32(a.td), M = A32(map); g_fkWm = W;
+    RD(W + 0x54) = td; RD(W + 0x58) = A32(a.owner); RD(W + 0x5C) = RD(A32(a.wm) + 0x5C); RD(A32(hf)) = kHfShapeVt;
+    const LONG p0 = g_hmParked, f0 = g_hmFreed;
+    #define HM_LOAD() (RD(M) = A32(g_fkMapVt), RD(td + 8) = M, *(BYTE*)(DWORD_PTR)(td + 0x1C) = 0)
+    g_fkUnloads = 0; Chk(TtHeightsBeforeSlide(W, 256, 0) == 0 && g_fkUnloads == 0, "g693: no map loaded: nothing called");
+    HM_LOAD(); g_fkMapFreed = 0;
+    Chk(TtHeightsBeforeSlide(W, 32, 0) == 0 && g_fkUnloads == 0 && RD(td + 8) == M, "g693: a 32 m step (no R-8) leaves the map");
+    Chk(TtHeightsBeforeSlide(W, 256, 0) == 0 && g_fkUnloads == 1 && !RD(td + 8) && g_fkMapFreed == 1 && g_nHmPark == 0, "g693: clean terrain, no height-field shape: EA's unload frees the map");
+    Chk(TtGate(A32(a.owner), W, A32(a.G), 256, 0, w, NULL, 0, NULL, 0) == 0 && g_ttActive, "g693: the gate then passes (R-8 active)");
+    HM_LOAD(); g_fkMapFreed = 0; g_fkOrder = 0; *(BYTE*)(DWORD_PTR)(W + 0x46) = 1;
+    Chk(TtHeightsBeforeSlide(W, 0, -256) == 0 && g_fkCommitAt == 1 && g_fkOrder == 2 && !*(BYTE*)(DWORD_PTR)(W + 0x46) && g_fkMapFreed == 1, "g693: dirty terrain: EA's BuildRoutingData commits before the unload");
+    HM_LOAD(); g_fkMapFreed = 0; RD(ci[6].p + 0x70) = A32(hf);
+    Chk(TtHeightsBeforeSlide(W, 256, 0) == 0 && !RD(td + 8) && g_fkMapFreed == 0 && g_nHmPark == 1 && g_hmPark[0] == M && RD(M) == A32(g_fkMapVt) && g_hmParked == p0 + 1,
+        "g693: a height-field shape in a cell: the map is parked (not freed), EA's vtable back, TD+0x08 cleared");
+    TtParkSweep(W, "check"); Chk(g_nHmPark == 1 && g_fkMapFreed == 0, "g693: parked while the shape is there");
+    RD(ci[6].p + 0x70) = 0; { DWORD ds = RD(A32(a.desc) + 0x70 * 3 + 0x38); RD(A32(a.desc) + 0x70 * 3 + 0x38) = A32(hf);
+      TtParkSweep(W, "check"); Chk(g_nHmPark == 1 && g_fkMapFreed == 0, "g693: a descriptor height-field shape keeps it parked too"); RD(A32(a.desc) + 0x70 * 3 + 0x38) = ds; }
+    TtParkSweep(W, "check"); Chk(g_nHmPark == 0 && g_fkMapFreed == 1 && g_hmFreed == f0 + 1, "g693: freed by EA's destructor once no height-field shape is left");
+    HM_LOAD(); g_fkMapFreed = 0; RD(ci[6].p + 0x70) = A32(hf); g_fkGuard = true;
+    Chk(TtHeightsBeforeSlide(W, 256, 0) == 0 && g_fkMapFreed == 1 && g_nHmPark == 0, "g693: HeightShapeGuard on: the guard's drop, not ours"); g_fkGuard = false; RD(ci[6].p + 0x70) = 0;
+    HM_LOAD(); g_fkMapFreed = 0; g_fkUnloads = 0; *(BYTE*)(DWORD_PTR)(W + 0x152) = 1;
+    Chk(TtHeightsBeforeSlide(W, 256, 0) == 1 && g_fkUnloads == 0 && TtGate(A32(a.owner), W, A32(a.G), 256, 0, w, NULL, 0, NULL, 0) == -1 && !strcmp(g_ttWhy, "r8-heights-live"),
+        "g693: keep-loaded (Edit Town): left to the gate's logged ceiling");
+    *(BYTE*)(DWORD_PTR)(W + 0x152) = 0; RD(td + 8) = 0; *(BYTE*)(DWORD_PTR)(td + 0x1C) = 1;
+    #undef HM_LOAD
+    g_eaUnload = u0; g_eaRouteData = r0; g_hsGuardOn = g0; g_mapDtor = d0; g_hmWm = 0;
+    _aligned_free(wm); _aligned_free(map); _aligned_free(hf); }
   { const int s0 = g_ttShift[0], s1 = g_ttShift[1]; memset(&g_tt, 0, sizeof g_tt);   // a gate refused before the owner was listed leaves g_tt empty: R-8 must not touch it (EA port crash at TtTables+0xC6); the round trips below gate again
     Chk(!g_ttActive && !TtTables(256.0f, 0.0f) && !TtGrid(A32(a.G), 32, 256.0f, 0.0f) && g_ttShift[0] == s0 && g_ttShift[1] == s1, "r8: tables and G on a refused gate (empty state) do nothing"); }
   // round trips: east, south, east and north; hash, cells and shift come back

@@ -279,6 +279,18 @@
         "slide"
       ]
     },
+    { "id": "height-map",
+      "kind": "EA's height map left loaded in live play (bulldoze leak, G-693): unloaded by EA's own path before a whole-cell slide, height-field shapes keep it parked",
+      "half": "native",
+      "literal": "R-8 heights: EA unload 0xC638E0 %s, BuildRoutingData 0x78AE40 %s",
+      "sample": "atlas:rebase R-8 heights: EA unload 0xC638E0 ok, BuildRoutingData 0x78AE40 ok (G-693: a live height map is unloaded before a whole-cell slide)",
+      "regex": "R-8 heights: EA unload 0xC638E0 ok",
+      "selfCheck": "g693: a height-field shape in a cell: the map is parked (not freed), EA's vtable back, TD+0x08 cleared",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
     { "id": "entered-strip",
       "kind": "Entered strip: terrain cells, meshes and shapes built for the new column (R-9)",
       "half": "native",

@@ -1637,7 +1637,7 @@ Census (offsets from the holder; [v] = read in the disassembly, [i] = inferred):
 | Type map | TD+0x64.. (stride +0x6C, uniform bytes +0x74, dword index +0x94; reader `0xC2A1F0`) | both grids rotated by d/4 | [v] |
 | Blend (paint) map | TD+0x0C (vt `0x1076334`), layer vectors +0x1C/+0x2C/+0x3C, one entry per 16 m tile (`0xC21AE0`) | every layer table rotated by d/16; refused while the paint pager holds the map (it keys entries by address and index) | [v] |
 | Dirty rect | owner +0x148..+0x154 {x0, z0, x1, z1} (merge `0x5240D0`) | + d when not empty | [v] |
-| Height map | TD+0x08 | null in live play (mode byte TD+0x1C = 1); the gate refuses `r8-heights-live` otherwise | [v] |
+| Height map | TD+0x08 | null in live play (mode byte TD+0x1C = 1); a map left live (EA's bulldoze leak) is unloaded by EA's own path first (§8.8.52); the gate refuses `r8-heights-live` only past that (logged ceiling) | [v] |
 | G cells and layers | routing world +0x8C: u16 grid +0x1C (W = (maxX-minX)/4 + 1 with one padding column), layer grids +0x7A0 | rotated by d/4 under the routing lock in pass Rt | [v] |
 | G payload trees | A +0x2C, B +0x48, C +0x64 (cell indices), body seeds +0x39C | cell indices + dC; tree B chunk key + chunk delta | [v] layout, value meaning [i] |
 | G footprint polygons | tree D +0x7D0, 16-byte points | + d (only with `InferredSlots=1`) | [i] |
@@ -5137,6 +5137,47 @@ slack; already-new and rewritten values are left. Mutation proofs (each reverted
 sensitive (one run during the mutation work read 5.7 ms and failed; the rerun passed). Built with no stub since the
 native half merged (rebase 20; real icall guard passes).
 
+### 8.8.52 G-693: EA's live height map unloaded by EA's own path before a whole-cell slide (branch `feature/r8-heights-unload-1204`, 2026-12-04; built, self-checked offline, no game run)
+
+Fix 2 of §8.8.50 (orchestrator's pick). `RB_VERSION` 28. No new switch: it runs under `[Rebase] TerrainSlide=1`, only for a
+whole-cell step and only while TD+0x08 is set or TD+0x1C is not 1 (live play normally has no map, so this returns to the
+vanilla state).
+
+**Path [verified, capstone on the Steam 1.67 copy].** `World_UnloadHeightMapRelatedDataImpl` `0x787060` is
+`0xC638E0([0x11ECBC4], arg)`. With arg 0, `0xC638E0` returns at once while keep-loaded WM+0x152 is set; otherwise it posts
+the job `0xC62BF0` with mask 1 (main thread, `job+0x20` = 1) through `0x59A350` and waits in `0x59A500` (synchronous). The
+job enters through the render device hand-off `0x6E33F0` (re-posted through `0x59A870` when it cannot), frees the optimizer
+copy (`0xC24190`) and drops the map (`0xC29BC0`: the map's virtual destructor, TD+0x08 = 0, +0x1C = 1, +0x1D = 0, +0x20 = 0),
+then `0x6E2120`. The bulldoze `0xB04AF0` loads with keep 0 and then marks the terrain dirty: `0xC645F0` writes WM+0x46 = 1.
+`World_BuildRoutingDataImpl` `0x78AE40` is `0xC6BCC0([0x11ECBC4], ...)`, which returns at once unless WM+0x46 (EA's save-time
+terrain commit otherwise; it leaves an already loaded map loaded, §360 §2 in s3).
+
+**Order and thread.** `TtHeightsBeforeSlide` runs in the gate on the sim thread (the slide's own thread, the one managed
+Buy exit calls the unload from), before `RebuildBeforeSlide` and before the HoldMain hold: the unload waits for a main-thread
+job, so it must not run with the main thread held. Steps: (1) WM+0x46 set: EA's `BuildRoutingData` first, so the bulldoze's
+terrain edit is committed exactly as the next save would; (2) EA's unload with arg 0; (3) the gate then reads TD as in a
+world that never had the leak.
+
+**Height-field shapes (docs/044 §9.6).** Shapes of vtable `0x107690C` keep a raw pointer into the samples; EA's own Buy exit
+frees the map under them. When any is in the cells (+0x70) or descriptors (+0x38) and `[Terrain] HeightShapeGuard` is not on,
+the map's vtable is swapped (one dword) for one whose destructor parks the object; EA's vtable goes back in the same call.
+Parked maps (at most 8; a ninth gets EA's own delete) are freed by EA's destructor `0xAA87E0` at the first slide or world
+quit that finds no height-field shape left. With the guard on, the guard parks the map itself. The shapes move with their
+cells and keep reading the samples of their own cell, so the slide stays exact for them. Shapes cloned into other holders
+(other callers of vtable slot 2) are [inferred] absent; the guard is the full fix for those.
+
+**Ceiling (logged, never silent).** Keep-loaded (Edit Town), an edit mode (WM+0x1B4), entry bytes that differ, or a job that
+leaves the map: `R-8 heights: height map live and not unloaded (...)` and the gate's `r8-heights-live` stays.
+
+**Which job step loaded it** (`atlas-kc-park-npc`): [inferred] `make_household` (empty-lot move-in places lot contents,
+the managed path to `World_BulldozeLotImpl`); `switch_household` and `make_sim` place no lot. Not traced live; the next run's
+`R-8 heights: EA's unload before the slide` line with the step log settles it.
+
+Self-check (11 checks, rebase total PASS 1036/1036 after the rebase): no map, a 32 m step, clean unload then the gate passes, dirty terrain
+committed before the unload, a cell and a descriptor height-field shape keep the map parked, freed once none is left, the
+guard's drop, keep-loaded left to the ceiling. Mutation (never park): FAIL 4. Household rule: terrain is world data; no Sim
+state is read or written.
+
 ### 8.8.50 Pond lookup nodes follow their pond; R-8 heights-live cause (branch `feature/slide-pond-r8-1204`, 2026-12-04; G-692 built, self-checked offline, no game run; G-693 cause only)
 
 **G-692, `dropped-column-occupied: 2 items, first pond lookup node` (s3 `atlas-knowncases-rerun2-1204`, jobs
@@ -5161,8 +5202,8 @@ callers are `World_LoadHeightMapRelatedDataImpl` (`0x787040`, Edit Town only), t
 and the save / routing-data commit `0xC6BCC0`; the only unload is `0xC638E0` (Buy / blueprint exit, Edit Town exit, the
 save that loaded it, lot operation `0xACE4A0`). Bulldoze passes keep = 0 and posts no unload, so the map stays live
 until the next Buy-mode exit (EA's leak, s3 360 §4). Which step of the job loaded it (`make_household` empty lot
-move-in, `switch_household`, `make_sim`) is [inferred: not traced live]. Open: G-693 (docs/030) with the two exact
-fixes (rotate the height map and the optimizer copy with the tables and re-point height-field shapes +0x90, or run
+move-in, `switch_household`, `make_sim`) is [inferred: not traced live]. Fixed in §8.8.52 (fix 2). The two exact
+fixes considered (rotate the height map and the optimizer copy with the tables and re-point height-field shapes +0x90, or run
 EA's own unload before the gate when EA would allow it).
 
 ### 8.8.51 Rd: 78 unclassified keys, constant and offset rules, leaf skip (branch `bugfix/rd-unclassified-fields-1204`, 2026-12-04; built, self-checked offline, no game run)
