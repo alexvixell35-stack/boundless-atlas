@@ -30,15 +30,51 @@ namespace Atlas
 
         // One page-out decision over every routing Sim's class (and, for `through`, whether a plan around the marked lot
         // succeeded). null = page it out; else the deferral reason.
-        public static string Decide(int[] cls, bool[] aroundOk)
+        // markLive: the lot's route mark is in EA's route manager now. A through route (Sim or vehicle) never pages out
+        // without it: a refused mark defers like no way around (the deferral's kMaxDeferMs cap, then the safety net).
+        public static string Decide(int[] cls, bool[] aroundOk, bool markLive)
         {
             for (int i = 0; i < cls.Length; i++)
             {
                 if (cls[i] == kTarget) return "a route targets the lot";
                 if (cls[i] == kUnknown) return "a routing Sim's route is not known (unknown state)";
+                if (cls[i] == kThrough && !markLive) return "a route goes through the lot and its mark is not live";
                 if (cls[i] == kThrough && !aroundOk[i]) return "the lot is the only way through for a route";
             }
             return null;
+        }
+
+        // The mark's shape: the lot's 4 corners as a point ring in angle order round their centre (EA's footprints are
+        // point rings). rx / rz: the ring; returns false when the corners are not 4.
+        public static bool Ring(float[] xs, float[] zs, out float[] rx, out float[] rz)
+        {
+            rx = rz = null;
+            if (xs == null || zs == null || xs.Length != 4 || zs.Length != 4) return false;
+            float cx = (xs[0] + xs[1] + xs[2] + xs[3]) / 4f, cz = (zs[0] + zs[1] + zs[2] + zs[3]) / 4f;
+            int[] o = { 0, 1, 2, 3 };
+            double[] a = new double[4];
+            for (int i = 0; i < 4; i++) a[i] = System.Math.Atan2(zs[i] - cz, xs[i] - cx);
+            System.Array.Sort(a, o);
+            rx = new float[4]; rz = new float[4];
+            for (int i = 0; i < 4; i++) { rx[i] = xs[o[i]]; rz[i] = zs[o[i]]; }
+            return true;
+        }
+
+        // Where the mark's owner object stands: EA's route manager takes a footprint only for an object with a footprint
+        // component (a hidden DynamicSlot, as EA's DynamicRegionBase does; a Lot's own id is refused). The owner stands
+        // just outside the lot, so it is never in the lot's object vector (P1's census, page file and drop stay exact).
+        // Candidates: each corner pushed kOwnerOutM outward along the centre -> corner diagonal; the caller takes the
+        // first one that is on no lot.
+        public const float kOwnerOutM = 1.5f;
+        public static void OwnerCandidates(float[] xs, float[] zs, float[] ox, float[] oz)
+        {
+            float cx = (xs[0] + xs[1] + xs[2] + xs[3]) / 4f, cz = (zs[0] + zs[1] + zs[2] + zs[3]) / 4f;
+            for (int i = 0; i < 4; i++)
+            {
+                float dx = xs[i] - cx, dz = zs[i] - cz, len = (float)System.Math.Sqrt(dx * dx + dz * dz);
+                if (len < 0.01f) { dx = 1f; dz = 0f; len = 1f; }
+                ox[i] = xs[i] + dx / len * kOwnerOutM; oz[i] = zs[i] + dz / len * kOwnerOutM;
+            }
         }
 
         // The marked set follows the wanted set (P1's page while written or dropped, born lots still empty), minus lots a

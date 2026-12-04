@@ -44,18 +44,56 @@ static class RouteAwareTest
     static void Decisions()
     {
         int T = RouteAwareCore.kThrough, G = RouteAwareCore.kTarget, N = RouteAwareCore.kNone, U = RouteAwareCore.kUnknown;
-        Chk(RouteAwareCore.Decide(new int[0], new bool[0]) == null, "no routes: page");
-        Chk(RouteAwareCore.Decide(new int[] { N, N }, new bool[] { true, true }) == null, "only unrelated routes: page");
-        Chk(RouteAwareCore.Decide(new int[] { N, T }, new bool[] { true, true }) == null, "through with a way around: page (the Sim goes around)");
-        Chk(RouteAwareCore.Decide(new int[] { T }, new bool[] { false }) != null, "through with no way around: defer");
-        Chk(RouteAwareCore.Decide(new int[] { N, G }, new bool[] { true, true }) != null, "a route targets the lot: defer");
-        Chk(RouteAwareCore.Decide(new int[] { U }, new bool[] { true }) != null, "unknown route state: defer (safety net)");
+        Chk(RouteAwareCore.Decide(new int[0], new bool[0], true) == null, "no routes: page");
+        Chk(RouteAwareCore.Decide(new int[] { N, N }, new bool[] { true, true }, true) == null, "only unrelated routes: page");
+        Chk(RouteAwareCore.Decide(new int[] { N, T }, new bool[] { true, true }, true) == null, "through with a way around: page (the Sim goes around)");
+        Chk(RouteAwareCore.Decide(new int[] { T }, new bool[] { false }, true) != null, "through with no way around: defer");
+        Chk(RouteAwareCore.Decide(new int[] { N, G }, new bool[] { true, true }, true) != null, "a route targets the lot: defer");
+        Chk(RouteAwareCore.Decide(new int[] { U }, new bool[] { true }, true) != null, "unknown route state: defer (safety net)");
         // household Sims (Rodney 2026-12-04): a non-destination lot is routed around like an NPC's; the decision takes no
         // scope, so a household through route with a way around pages and one with none defers, the same as an NPC's
         int hhThroughAround = Cls(50, 110, 170, 110, false);
-        Chk(RouteAwareCore.Decide(new int[] { hhThroughAround }, new bool[] { true }) == null, "household Sim passing through a non-destination lot: goes around, lot pages");
-        Chk(RouteAwareCore.Decide(new int[] { hhThroughAround }, new bool[] { false }) != null, "household Sim with no way around: defer, never stranded");
-        Chk(RouteAwareCore.Decide(new int[] { Cls(50, 110, 110, 110, false) }, new bool[] { true }) != null, "household Sim heading to the lot: never paged out while it heads there");
+        Chk(RouteAwareCore.Decide(new int[] { hhThroughAround }, new bool[] { true }, true) == null, "household Sim passing through a non-destination lot: goes around, lot pages");
+        Chk(RouteAwareCore.Decide(new int[] { hhThroughAround }, new bool[] { false }, true) != null, "household Sim with no way around: defer, never stranded");
+        Chk(RouteAwareCore.Decide(new int[] { Cls(50, 110, 110, 110, false) }, new bool[] { true }, true) != null, "household Sim heading to the lot: never paged out while it heads there");
+        // the mark is refused (EA's route manager said no, or no owner point): a through route never pages out
+        Chk(RouteAwareCore.Decide(new int[] { T }, new bool[] { true }, false) != null, "mark refused, through route: page-out deferred");
+        Chk(RouteAwareCore.Decide(new int[] { N, T }, new bool[] { true, true }, false).IndexOf("mark is not live") >= 0, "mark refused: the deferral names the mark");
+        Chk(RouteAwareCore.Decide(new int[] { N, N }, new bool[] { true, true }, false) == null, "mark refused, no through route: page");
+        Chk(RouteAwareCore.Decide(new int[] { hhThroughAround }, new bool[] { true }, false) != null, "household through route, mark refused: deferred, never paged under it");
+        // household destination always wins, whatever the mark did (job atlas-p1-ra-hh-target, 2026-12-04)
+        int hhTarget = Cls(50, 110, 110, 110, false);
+        Chk(RouteAwareCore.Decide(new int[] { hhTarget }, new bool[] { true }, false) == "a route targets the lot", "household Sim heading to the lot, mark refused: deferred as target");
+        Chk(RouteAwareCore.Decide(new int[] { hhTarget }, new bool[] { true }, true) == "a route targets the lot", "household Sim heading to the lot, mark live: still deferred as target");
+        Chk(RouteAwareCore.Decide(new int[] { RouteAwareCore.kThrough, hhTarget }, new bool[] { true, true }, true) == "a route targets the lot", "a through route never hides a household target");
+    }
+
+    static void Shape()
+    {
+        // corners in any order (a lot's Corners come in its own order): the ring is the 4 corners in angle order
+        float[] xs = { 120f, 100f, 100f, 120f }, zs = { 120f, 100f, 120f, 100f }, rx, rz;
+        Chk(RouteAwareCore.Ring(xs, zs, out rx, out rz) && rx.Length == 4, "ring of 4 points");
+        double area = 0; bool corners = true;
+        for (int i = 0; i < 4; i++)
+        {
+            int j = (i + 1) % 4; area += rx[i] * rz[j] - rx[j] * rz[i];
+            bool hit = false; for (int k = 0; k < 4; k++) if (xs[k] == rx[i] && zs[k] == rz[i]) hit = true;
+            corners &= hit;
+        }
+        Chk(corners, "ring points are exactly the lot's corners");
+        Chk(Math.Abs(Math.Abs(area / 2) - 400) < 0.01, "ring is simple (not a bow tie): area of the 20 x 20 lot");
+        Chk(area > 0, "ring winds one way (angle order)");
+        // a rotated lot (45 degrees)
+        float[] rxs = { 110f, 124.142f, 110f, 95.858f }, rzs = { 95.858f, 110f, 124.142f, 110f };
+        Chk(RouteAwareCore.Ring(rzs, rxs, out rx, out rz), "rotated lot ring");
+        Chk(!RouteAwareCore.Ring(new float[3], new float[3], out rx, out rz), "not 4 corners: no ring");
+        // owner points: every candidate is off the lot, about kOwnerOutM from its corner
+        float[] ox = new float[4], oz = new float[4];
+        RouteAwareCore.OwnerCandidates(Xs, Zs, ox, oz);
+        bool off = true;
+        for (int i = 0; i < 4; i++) off &= LotFootprint.RectDist(Xs, Zs, ox[i], oz[i]) > 0.5f;
+        Chk(off, "the mark's owner stands off the lot (never in its object vector)");
+        Chk(Math.Abs(Math.Sqrt((ox[0] - Xs[0]) * (ox[0] - Xs[0]) + (oz[0] - Zs[0]) * (oz[0] - Zs[0])) - RouteAwareCore.kOwnerOutM) < 0.01, "owner kOwnerOutM from its corner");
     }
 
     static void Marks()
@@ -117,7 +155,7 @@ static class RouteAwareTest
 
     static int Main()
     {
-        Classification(); Decisions(); Marks(); Deferral();
+        Classification(); Decisions(); Shape(); Marks(); Deferral();
         Console.WriteLine((fail == 0 ? "PASS" : "FAIL") + " routeaware self-check: " + (n - fail) + "/" + n);
         return fail == 0 ? 0 : 1;
     }
