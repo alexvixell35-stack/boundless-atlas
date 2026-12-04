@@ -3845,6 +3845,7 @@ static void RbScopeKeep(SelfCheckScope& sc) {
   SC_KEEP(sc, g_ev); SC_KEEP(sc, g_holdKick); SC_KEEP(sc, g_holdIn); SC_KEEP(sc, g_seamTaken);
   SC_KEEP(sc, g_seamRestored); SC_KEEP(sc, g_seamDropped); SC_KEEP(sc, g_seamUndone); SC_KEEP(sc, g_snap); SC_KEEP(sc, g_nSnap);
   SC_KEEP(sc, g_capSnap); SC_KEEP(sc, g_siW); SC_KEEP(sc, g_siN); SC_KEEP(sc, g_siCap); SC_KEEP(sc, g_siDom);
+  SC_KEEP(sc, g_rddHook); SC_KEEP(sc, g_gwwOwn); SC_KEEP(sc, g_gwwExe); SC_DRIVEN(sc, g_rdWrN); SC_DRIVEN(sc, g_rddArmed);   // §8.8.46 RdDirty check
   SC_DRIVEN(sc, g_camX); SC_DRIVEN(sc, g_camZ); SC_DRIVEN(sc, g_dCalls); SC_DRIVEN(sc, g_dSt); SC_DRIVEN(sc, g_dUn); SC_DRIVEN(sc, g_execCode);
   SC_DRIVEN(sc, g_gkBack); SC_DRIVEN(sc, g_gkErased); SC_DRIVEN(sc, g_gsHeldN); SC_DRIVEN(sc, g_gsHeldPathRefused); SC_DRIVEN(sc, g_gsLooseMoved);
   SC_DRIVEN(sc, g_gsPaths); SC_DRIVEN(sc, g_gsQuietN); SC_DRIVEN(sc, g_gsR9Bad); SC_DRIVEN(sc, g_gsR9Direct); SC_DRIVEN(sc, g_gsR9Refused);
