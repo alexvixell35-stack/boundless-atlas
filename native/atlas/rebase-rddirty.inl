@@ -26,6 +26,9 @@ static const int kRddBases = 1024;
 static volatile LONG g_rddBase[kRddBases], g_rddBaseN;   // allocation bases callers passed (append-only, deduped)
 static int g_rddRegions;               // write-watch regions the last arm / read found
 static double g_rddScanMs;             // the last region pass
+// Self-check scope (pages [lo, hi), hi 0 = whole address space): the in-game self-check runs while game threads write the
+// Mono heap (MEM_WRITE_WATCH), so a whole-space union grows between two reads; the check reads only its own block.
+static DWORD g_rddScopeLo, g_rddScopeHi;
 
 static void RddOr(DWORD page) { InterlockedOr(&g_rdBits[page >> 5], (LONG)(1u << (page & 31))); }
 static void RddNoteBase(PVOID base) {
@@ -132,7 +135,9 @@ static int RddPass(bool read) {
   for (DWORD_PTR a = (DWORD_PTR)si.lpMinimumApplicationAddress; a < (DWORD_PTR)si.lpMaximumApplicationAddress; ) {
     MEMORY_BASIC_INFORMATION mi;
     if (!VirtualQuery((PVOID)a, &mi, sizeof mi) || !mi.RegionSize) break;
-    if (mi.State == MEM_COMMIT && mi.Type == MEM_PRIVATE && !(mi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
+    const DWORD pb = (DWORD)(DWORD_PTR)mi.BaseAddress >> 12, pe = pb + (DWORD)(mi.RegionSize >> 12);
+    const bool inScope = !g_rddScopeHi || (pe > g_rddScopeLo && pb < g_rddScopeHi);
+    if (inScope && mi.State == MEM_COMMIT && mi.Type == MEM_PRIVATE && !(mi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
       bool w;
       if (read) w = RddReadRange((DWORD)(DWORD_PTR)mi.BaseAddress, (DWORD)mi.RegionSize);
       else { ULONG_PTR c = 1; ULONG g; w = !g_gwwOwn(0, mi.BaseAddress, 4096, probe, &c, &g); }
@@ -165,7 +170,9 @@ static int RddRead(BYTE* pages) {
   int n = 0;
   for (int w = 0; w < (int)(sizeof g_rdBits / 4); w++) {
     DWORD v = (DWORD)g_rdBits[w];
-    while (v) { unsigned long b; BitScanForward(&b, v); v &= v - 1; if (n < cap) out[n] = w * 32 + (int)b; n++; }
+    while (v) { unsigned long b; BitScanForward(&b, v); v &= v - 1; const DWORD pg = (DWORD)w * 32 + b;
+      if (g_rddScopeHi && (pg < g_rddScopeLo || pg >= g_rddScopeHi)) continue;
+      if (n < cap) out[n] = (int)pg; n++; }
   }
   return n;
 }
@@ -235,6 +242,34 @@ static int RddOsDirty(BYTE* blk, DWORD n, DWORD page) {   // 1 if the OS still h
   for (ULONG_PTR i = 0; i < c; i++) if ((DWORD)(DWORD_PTR)a[i] >> 12 == page) return 1;
   return 0;
 }
+// Concurrent writer for the self-check: its own MEM_WRITE_WATCH block, written by another thread until stopped; Step
+// waits until it has dirtied a page it never wrote before (deterministic: a whole-space read sees one more page).
+struct RddWriter { BYTE* blk; HANDLE th, go, done; volatile LONG stop; DWORD next; };
+static const DWORD kRddWrPages = 256;
+static DWORD WINAPI RddWriterMain(LPVOID p) {
+  RddWriter* w = (RddWriter*)p;
+  while (!w->stop) {
+    const bool step = WaitForSingleObject(w->go, 0) == WAIT_OBJECT_0;
+    w->blk[(w->next % kRddWrPages) * 4096] = 1;   // free-running: page `next` again (already dirty), or a fresh one on a step
+    if (step) { w->blk[(++w->next % kRddWrPages) * 4096] = 1; SetEvent(w->done); }
+    SwitchToThread();
+  }
+  return 0;
+}
+static bool RddWriterStart(RddWriter* w) {
+  memset(w, 0, sizeof *w);
+  w->blk = (BYTE*)VirtualAlloc(NULL, kRddWrPages * 4096, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+  w->go = CreateEventW(NULL, FALSE, FALSE, NULL); w->done = CreateEventW(NULL, FALSE, FALSE, NULL);
+  w->th = w->blk && w->go && w->done ? CreateThread(NULL, 0, RddWriterMain, w, 0, NULL) : NULL;
+  if (w->th) return true;
+  if (w->go) CloseHandle(w->go); if (w->done) CloseHandle(w->done); if (w->blk) VirtualFree(w->blk, 0, MEM_RELEASE);
+  return false;
+}
+static void RddWriterStep(RddWriter* w) { SetEvent(w->go); WaitForSingleObject(w->done, 5000); }
+static void RddWriterStop(RddWriter* w) {
+  InterlockedExchange(&w->stop, 1); WaitForSingleObject(w->th, 5000);
+  CloseHandle(w->th); CloseHandle(w->go); CloseHandle(w->done); VirtualFree(w->blk, 0, MEM_RELEASE);
+}
 static bool RddHas(const int* p, int n, DWORD page) { for (int i = 0; i < n; i++) if ((DWORD)p[i] == page) return true; return false; }
 static void SelfCheckRdDirty() {
   // IAT walk by name: our own module imports GetWriteWatch (RddReadRange), its slot holds kernel32's export
@@ -250,6 +285,11 @@ static void SelfCheckRdDirty() {
   if (!blk) { g_gwwOwn = own0; return; }
   const DWORD p0 = (DWORD)(DWORD_PTR)blk >> 12;
   PVOID addrs[64]; ULONG_PTR c; ULONG g;
+  // other threads write other write-watch memory the whole time (as the game's Mono heap does in-game): the reads stay
+  // exact because the check is scoped to its own block
+  RddWriter wr; const bool wrOn = RddWriterStart(&wr);
+  Chk(wrOn, "RdDirty: concurrent writer thread on its own write-watch block");
+  g_rddScopeLo = p0; g_rddScopeHi = p0 + N / 4096;
   g_gwwExe = g_gwwOwn; g_rddHook = 1;   // the fake GC calls HkGwwExe as TS3W's IAT slot would
   // before arm: page 5 written and reset by the GC (not reported), page 6 written, not reset (reported: superset)
   blk[5 * 4096] = 1; c = 64; HkGwwExe(WRITE_WATCH_FLAG_RESET, blk, N, addrs, &c, &g);
@@ -269,6 +309,7 @@ static void SelfCheckRdDirty() {
   Chk(RddHas(pg, n < K ? n : K, p0 + 6), "RdDirty: a page written before arm and not reset since is reported (superset by design)");
   Chk(RddOsDirty(blk, N, p0 + 2) == 1, "RdDirty: DirtyRead never resets (B still dirty in the OS)");
   { bool asc = true; for (int i = 1; i < n && i < K; i++) asc &= pg[i] > pg[i - 1]; Chk(asc, "RdDirty: pages ascending"); }
+  if (wrOn) RddWriterStep(&wr);   // the writer dirties a fresh page of its own block between the two reads
   Chk(RddRead(NULL) == n, "RdDirty: a count-only read gives the same total");
   { bool noted = false; for (LONG i = 0; i < g_rddBaseN && i < kRddBases; i++) noted |= (DWORD)g_rddBase[i] == (DWORD)(DWORD_PTR)blk; Chk(noted, "RdDirty: the caller's base is listed"); }
   Chk(RddArm(0) == 0 && RddRead(arr) == -1, "RdDirty: disarm, then a read answers -1");
@@ -280,6 +321,8 @@ static void SelfCheckRdDirty() {
   g_rddHook = -1; Chk(RddArm(1) == -1 && RddRead(NULL) == -1, "RdDirty: no hook -> -1");
   g_rddHook = -2; Chk(RddArm(1) == -2, "RdDirty: unmapped -> -2");
   g_rddHook = hook0; g_gwwExe = NULL;
+  g_rddScopeLo = g_rddScopeHi = 0;
+  if (wrOn) RddWriterStop(&wr);
   VirtualFree(blk, 0, MEM_RELEASE);
   g_rdWrN = 0;   // as the next region pass: the freed block's range leaves the watch table (its address may be reused unwatched)
   // a page span is (first << 32) | last

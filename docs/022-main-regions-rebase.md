@@ -4991,6 +4991,16 @@ rebuilt at every pass and cleared at disarm: a freed watch block reused unwatche
 hit this) is caught at the next pass, not before [inferred harmless in game: Boehm does not release heap sections].
 Build: `native/atlas/out/atlas.asi` sha256 3936ab712aec226a95cca2064c6f5aab5fa33aa69aed4451ac0744192c164896 (not staged).
 
+**In-game self-check fix (native rebase 26, 2026-12-04).** On the combined build (rebase 24) the in-game self-check failed
+`RdDirty: a count-only read gives the same total` (1 of 1020) and rebase stood down, while rundll32 passed 1020/1020.
+Cause [inferred, reproduced offline]: DirtyRead's pass reads every MEM_WRITE_WATCH region of the process; in the game,
+other threads keep writing the Mono heap (write-watch, §8.8.46) between the self-check's two reads, so the union grows
+(by design: it is monotonic while armed, and `Rebase.DirtyRead` already re-reads when the count outgrows its array). The
+logic is exact; the check assumed a quiet process. Fix: the self-check scopes the pass and the read to its own block
+(`g_rddScopeLo/Hi`, 0 outside the self-check) and runs a writer thread on a second write-watch block that dirties a fresh
+page between the two reads. Mutation proof: scope removed -> the exact in-game failure in rundll32 (1021 checks, 1
+failed); with the fix 1021/1021, three runs.
+
 Unproven: game run (hook live, region pass cost on a 1-2 GB heap, regions found), Boehm uncollectable static blocks in
 write-watched sections [inferred], ts3native_simframe (export being added on s3 `bugfix/simframe-export-1204`).
 ### 8.8.47 Rd late holders (dirty pages) and idle slack (managed) (branch `feature/rd-gaps-1204`, 2026-12-04; offline only, no game run)
