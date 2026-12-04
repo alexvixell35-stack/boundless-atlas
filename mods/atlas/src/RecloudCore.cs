@@ -108,6 +108,23 @@ namespace Atlas
 
         public static bool Hysteresis(float inM, float outM) { return inM > 0f && outM >= inM; }
 
+        // Several lots out (PagedLots.Park / Resume). One pages in per tick: a household reason first, then the
+        // camera, then a save or a test; among equals the one out longest (the earlier index).
+        public static int InRank(int why) { return why == kStay ? int.MaxValue : why <= kInApproach ? 0 : why == kInCamera ? 1 : 2; }
+
+        // index of the lot to page in now, -1 = all stay
+        public static int First(IList<int> whys)
+        {
+            int best = -1;
+            for (int i = 0; i < whys.Count; i++)
+                if (whys[i] != kStay && (best < 0 || InRank(whys[i]) < InRank(whys[best]))) best = i;
+            return best;
+        }
+
+        // may one more lot go out: the first always, a further one only under the cap and while no rebase can run (a
+        // slide reads one dropped lot)
+        public static bool MayAdd(int outNow, int max, bool rebaseOn) { return outNow <= 0 || (outNow < max && !rebaseOn); }
+
         // a P1 result line ("p1: RESULT PASS ...", "REFUSED ...", with or without the prefix): anything else is a fail
         public const int kPass = 0, kRefused = 1, kFail = 2;
         public static int Classify(string result)

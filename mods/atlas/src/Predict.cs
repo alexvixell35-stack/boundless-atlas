@@ -56,6 +56,19 @@ namespace Atlas
         static readonly Dictionary<ulong, bool> sWarmed = new Dictionary<ulong, bool>();
         static PredictCore.Pick sHead;
         static bool sStarted, sWasDemoting, sTickHeld;
+
+        // M-1 track recorder ([Stream] Record=1, tests only; docs/050 §5.3, G-640): the planner's own viewers and lots as
+        // atlas:track lines, changes only, for `node tools/predict-replay.ts --log atlas.log`. Positions and small viewer
+        // ids only. Off: no line, nothing kept. Needs Predict=1 (the planner collects the viewers).
+        const float kRecLotS = 0.5f;   // loader seconds per lot in the lot rows: the replay's ordinary lot [design, M-2 calibrates]
+        static readonly PredictCore.Recorder sRec = new PredictCore.Recorder();
+        static bool sRecording;
+        static long sRecNowMs;
+        static void Record(PredictCore.Viewer v, ulong head)
+        {
+            string row = sRecording ? sRec.Row(v, head, sRecNowMs) : null;
+            if (row != null) Say("atlas:track " + row);
+        }
         static int sHeadroom = -1;
         static ulong sHeadroomUs, sSummaryUs, sCamUs;
         static float sCamX, sCamZ;
@@ -174,6 +187,7 @@ namespace Atlas
             InteractionInstance h = q != null ? q.GetHeadInteraction() : null;
             if (h != null) head = LotOf(h.Target);
             sPlanner.View(v, head);
+            Record(v, head);
             if (routeEnd != 0 && born.ContainsKey(routeEnd)) sPlanner.Want(v.Id, routeEnd, PredictCore.Eta(v.Remaining, v.Speed));
             if (q != null)
             {
@@ -220,6 +234,10 @@ namespace Atlas
             int n = Native.BornCount();
             for (int i = 0; i < n; i++) born[Native.BornId(i)] = true;
             sHead = null;
+            sRecNowMs = (long)(Native.Micros() / 1000);
+            bool rec = Native.StreamCfg(16) == 1;   // [Stream] Record (an older atlas.asi answers -1)
+            if (rec && !sRecording) Say("atlas:track start version " + PredictCore.kVersion + " MoveM=" + sRec.MoveM + " MaxRows=" + sRec.MaxRows + " (rows: tools/selftest/predict/Replay.cs; replay: node tools/predict-replay.ts --log atlas.log)");
+            sRecording = rec;
             try
             {
                 sPlanner.Begin();
@@ -237,12 +255,22 @@ namespace Atlas
                 }
                 List<ulong> gone = new List<ulong>();
                 foreach (ulong oid in sViewerIds.Keys()) if (!seen.ContainsKey(oid)) gone.Add(oid);
-                foreach (ulong oid in gone) { int vid; if (sViewerIds.Remove(oid, out vid)) sPlanner.Forget(vid); }
+                foreach (ulong oid in gone)
+                {
+                    int vid;
+                    if (!sViewerIds.Remove(oid, out vid)) continue;
+                    sPlanner.Forget(vid);
+                    string g = sRecording ? sRec.GoneRow(vid, sRecNowMs) : null;
+                    if (g != null) Say("atlas:track-gone " + g);
+                }
                 AddCamera();
                 foreach (ulong id in born.Keys)
                 {
                     Lot l = PagedLots.Find(id);
-                    if (l != null) sPlanner.Add(id, l.Position.x, l.Position.z);
+                    if (l == null) continue;
+                    sPlanner.Add(id, l.Position.x, l.Position.z);
+                    string lr = sRecording ? sRec.LotRow(id, l.Position.x, l.Position.z, kRecLotS) : null;
+                    if (lr != null) Say("atlas:track-lot " + lr);
                 }
                 List<PredictCore.Pick> plan = sPlanner.Plan(reach, reach, Native.StreamCfg(2));
                 sPlans++;
@@ -278,6 +306,7 @@ namespace Atlas
             float lx = t.x - e.x, lz = t.z - e.z, ln = (float)Math.Sqrt(lx * lx + lz * lz);
             if (ln > 0.5f) { c.ViewX = lx / ln; c.ViewZ = lz / ln; }
             sPlanner.View(c, 0);
+            Record(c, 0);
         }
 
         // Born.Tick found no reactive reason: the planner's head lot, if the budget and the retention gate allow it
@@ -329,6 +358,8 @@ namespace Atlas
         {
             if (!sStarted) return;
             try { Summary(true); } catch (Exception) { }
+            if (sRecording) Say("atlas:track end rows=" + sRec.Rows + " lots=" + sRec.LotRows + " gone=" + sRec.GoneRows + " unchanged=" + sRec.Unchanged + " capped=" + sRec.Capped);
+            sRec.Clear(); sRecording = false;
             sPlanner.Clear(); sViewerIds.Clear(); sWarmed.Clear(); sLim.Clear(); sHead = null;
             sHeadroom = -1; sHeadroomUs = sSummaryUs = sCamUs = 0; sWasDemoting = false; sRetain.Demoting = false;
             sPlans = sReactive = sSpeculative = sDeferredMem = sDeferredBudget = sHurries = sCancelled = sFaults = sPromoted = 0;

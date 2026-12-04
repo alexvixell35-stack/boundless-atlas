@@ -294,6 +294,106 @@ static class Replay
     }
     static float F(string s) { return float.Parse(s, Inv); }
     static string S(float v) { return v.ToString("0.###", Inv); }
+
+    // A recorded atlas.log ([Stream] Record=1, PredictCore.Recorder): "atlas:track <row>" holds a viewer's changes only,
+    // "atlas:track-lot <id,x,z,seconds>" a lot, "atlas:track-gone <t,id>" a viewer that left, "atlas:track start" a new
+    // world (the rows before it are dropped: the last session of the log is replayed). The seconds between two rows of a
+    // viewer are filled with the earlier row, up to its gone row or the last second any row names.
+    static List<Row> ParseLog(IEnumerable<string> lines, List<LotDef> lots)
+    {
+        Dictionary<int, List<Row>> by = new Dictionary<int, List<Row>>();
+        int lastT = 0;
+        foreach (string line in lines)
+        {
+            int i;
+            if (line.IndexOf("atlas:track start", StringComparison.Ordinal) >= 0) { by.Clear(); lots.Clear(); lastT = 0; continue; }
+            if ((i = line.IndexOf("atlas:track-lot ", StringComparison.Ordinal)) >= 0)
+            {
+                string[] f = line.Substring(i + 16).Trim().Split(',');
+                LotDef l = new LotDef(); l.Id = ulong.Parse(f[0], NumberStyles.HexNumber, Inv); l.X = F(f[1]); l.Z = F(f[2]); l.Cost = F(f[3]);
+                lots.Add(l);
+            }
+            else if ((i = line.IndexOf("atlas:track-gone ", StringComparison.Ordinal)) >= 0)
+            {
+                string[] f = line.Substring(i + 17).Trim().Split(',');
+                int t = int.Parse(f[0], Inv), id = int.Parse(f[1], Inv);
+                lastT = Math.Max(lastT, t - 1);
+                // a marker row ends the fill of the row before it; a viewer that comes back later adds rows after it
+                List<Row> run;
+                if (by.TryGetValue(id, out run)) { Row end = new Row(); end.Id = id; end.T = t; end.Kind = -1; run.Add(end); }
+            }
+            else if ((i = line.IndexOf("atlas:track ", StringComparison.Ordinal)) >= 0)
+            {
+                string[] f = line.Substring(i + 12).Trim().Split(',');
+                if (f.Length < 15) throw new FormatException("track row needs 15 fields: " + line);
+                Row r = new Row();
+                r.T = int.Parse(f[0], Inv); r.Id = int.Parse(f[1], Inv); r.Kind = int.Parse(f[2], Inv); r.X = F(f[3]); r.Z = F(f[4]); r.Routing = f[5] == "1";
+                r.DestX = F(f[6]); r.DestZ = F(f[7]); r.Remaining = F(f[8]); r.Speed = F(f[9]); r.Vx = F(f[10]); r.Vz = F(f[11]); r.ViewX = F(f[12]); r.ViewZ = F(f[13]);
+                r.Head = ulong.Parse(f[14], NumberStyles.HexNumber, Inv);
+                List<Row> run;
+                if (!by.TryGetValue(r.Id, out run)) by[r.Id] = run = new List<Row>();
+                run.Add(r); lastT = Math.Max(lastT, r.T);
+            }
+        }
+        List<Row> rows = new List<Row>();
+        foreach (List<Row> run in by.Values)
+            for (int k = 0; k < run.Count; k++)
+            {
+                Row r = run[k];
+                if (r.Kind < 0) continue;                                    // a gone marker ends the row before it
+                int until = k + 1 < run.Count ? run[k + 1].T : lastT + 1;   // exclusive
+                for (int t = r.T; t < until; t++)
+                {
+                    Row c = new Row();
+                    c.T = t; c.Id = r.Id; c.Kind = r.Kind; c.X = r.X; c.Z = r.Z; c.Routing = r.Routing; c.DestX = r.DestX; c.DestZ = r.DestZ; c.Remaining = r.Remaining; c.Speed = r.Speed;
+                    c.Vx = r.Vx; c.Vz = r.Vz; c.ViewX = r.ViewX; c.ViewZ = r.ViewZ; c.Head = r.Head;
+                    rows.Add(c);
+                }
+            }
+        rows.Sort(delegate(Row a, Row b) { return a.T != b.T ? a.T.CompareTo(b.T) : a.Id.CompareTo(b.Id); });
+        return rows;
+    }
+
+    // --check: scenario rows through the recorder into log lines and back; every second of every viewer must come back
+    // within MoveM of where it was, with its route state and head lot.
+    static string RecorderRoundTrip(List<Row> rows, List<LotDef> town)
+    {
+        if (rows.Count == 0 || rows[0].T != 0) return "the scenario does not start at second 0";
+        PredictCore.Recorder rec = new PredictCore.Recorder();
+        rec.MaxRows = int.MaxValue;
+        List<string> log = new List<string>();
+        log.Add("[12:00:00] atlas:stream something else");
+        log.Add("[12:00:00] atlas:track 0,99,1,5,5,0,0,0,0,0,0,0,0,0,0");   // an earlier session: dropped at the start line
+        log.Add("[12:00:01] atlas:track start version 1");
+        foreach (LotDef l in town) { string lr = rec.LotRow(l.Id, l.X, l.Z, l.Cost); if (lr != null) log.Add("[t] atlas:track-lot " + lr); }
+        int last = 0;
+        Dictionary<int, bool> ids = new Dictionary<int, bool>();
+        foreach (Row r in rows)
+        {
+            PredictCore.Viewer v = new PredictCore.Viewer();
+            v.Id = r.Id; v.Kind = r.Kind; v.X = r.X; v.Z = r.Z; v.Routing = r.Routing; v.DestX = r.DestX; v.DestZ = r.DestZ; v.Remaining = r.Remaining; v.Speed = r.Speed;
+            v.Vx = r.Vx; v.Vz = r.Vz; v.ViewX = r.ViewX; v.ViewZ = r.ViewZ;
+            string line = rec.Row(v, r.Head, r.T * 1000L);
+            if (line != null) log.Add("[t] atlas:track " + line);
+            last = Math.Max(last, r.T); ids[r.Id] = true;
+        }
+        foreach (int id in ids.Keys) { string g = rec.GoneRow(id, (last + 1) * 1000L); if (g != null) log.Add("[t] atlas:track-gone " + g); }
+        List<LotDef> lots = new List<LotDef>();
+        List<Row> back = ParseLog(log, lots);
+        if (lots.Count != town.Count) return "lots " + lots.Count + " of " + town.Count;
+        if (back.Count != rows.Count) return "rows " + back.Count + " of " + rows.Count + " (logged " + rec.Rows + ", unchanged " + rec.Unchanged + ")";
+        Dictionary<long, Row> at = new Dictionary<long, Row>();
+        foreach (Row b in back) at[((long)b.T << 32) | (uint)b.Id] = b;
+        foreach (Row r in rows)
+        {
+            Row b;
+            if (!at.TryGetValue(((long)r.T << 32) | (uint)r.Id, out b)) return "second " + r.T + " of viewer " + r.Id + " missing";
+            if (Math.Abs(b.X - r.X) >= rec.MoveM + 0.01f || Math.Abs(b.Z - r.Z) >= rec.MoveM + 0.01f || b.Routing != r.Routing || b.Head != r.Head || b.Kind != r.Kind)
+                return "second " + r.T + " of viewer " + r.Id + " differs";
+        }
+        return null;
+    }
+
     static void Dump(string dir, string name, List<Row> rows, List<LotDef> lots)
     {
         Directory.CreateDirectory(dir);
@@ -316,16 +416,29 @@ static class Replay
 
     static int Main(string[] args)
     {
-        string tracks = null, lotsFile = null, dump = null; float horizon = 30; bool check = false;
+        string tracks = null, lotsFile = null, dump = null, log = null; float horizon = 30; bool check = false;
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--tracks") tracks = args[++i];
+            else if (args[i] == "--log") log = args[++i];
             else if (args[i] == "--lots") lotsFile = args[++i];
             else if (args[i] == "--dump") dump = args[++i];
             else if (args[i] == "--horizon") horizon = F(args[++i]);
             else if (args[i] == "--check") check = true;
         }
         int fails = 0;
+        if (log != null)
+        {
+            // a recorded atlas.log ([Stream] Record=1): replayed, and with --dump also written as track and lot files
+            List<LotDef> lots = new List<LotDef>();
+            List<Row> rows = ParseLog(File.ReadAllLines(log), lots);
+            Console.WriteLine("recorded: " + rows.Count + " viewer-seconds, " + lots.Count + " lots from " + Path.GetFileName(log));
+            if (rows.Count == 0 || lots.Count == 0) { Console.WriteLine("FAIL no atlas:track rows or no atlas:track-lot rows in the log"); return 1; }
+            if (dump != null) Dump(dump, "recorded", rows, lots);
+            Print(Run("recorded", rows, lots, false, horizon), "reactive");
+            Print(Run("recorded", rows, lots, true, horizon), "predict");
+            return 0;
+        }
         if (tracks != null)
         {
             List<LotDef> lots = ReadLots(lotsFile);
@@ -348,6 +461,8 @@ static class Replay
             Result re = Run(name, rows, town, false, horizon), pr = Run(name, rows, town, true, horizon);
             Print(re, "reactive"); Print(pr, "predict");
             if (!check) continue;
+            string rt = RecorderRoundTrip(rows, town);
+            if (rt != null) { Console.WriteLine("FAIL " + name + ": recorder round trip: " + rt); fails++; }
             if (pr.HhMisses > re.HhMisses) { Console.WriteLine("FAIL " + name + ": predict has more household misses"); fails++; }
             if (pr.HhWaitS > re.HhWaitS) { Console.WriteLine("FAIL " + name + ": predict waits longer for household lots"); fails++; }
             if (name == "dense-drive" && !(pr.HhWaitS < re.HhWaitS)) { Console.WriteLine("FAIL dense-drive: predict does not cut the household wait"); fails++; }

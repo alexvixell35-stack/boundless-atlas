@@ -224,9 +224,10 @@ static class PageSetTest
         Chk(r.KeptLost && r.Unresolved, "no detach detected: contents die with the container, tokens unresolved");
 
         // ---- save gate (docs/071 order of work 1): only a dropped lot with no loader in flight refuses ----
-        Chk(PageSetCore.SaveRefused(2, false), "save gate: a dropped lot refuses the save");
-        Chk(!PageSetCore.SaveRefused(2, true), "save gate: loader A in flight passes (its drain finishes the lot)");
-        for (int st = 0; st <= 4; st++) if (st != 2) Chk(!PageSetCore.SaveRefused(st, false) && !PageSetCore.SaveRefused(st, true), "save gate: stage " + st + " passes");
+        Chk(PageSetCore.SaveRefused(2, false, 0), "save gate: a dropped lot refuses the save");
+        Chk(!PageSetCore.SaveRefused(2, true, 0), "save gate: loader A in flight passes (its drain finishes the lot)");
+        for (int st = 0; st <= 4; st++) if (st != 2) Chk(!PageSetCore.SaveRefused(st, false, 0) && !PageSetCore.SaveRefused(st, true, 0), "save gate: stage " + st + " passes");
+        for (int st = 0; st <= 4; st++) Chk(PageSetCore.SaveRefused(st, false, 1) && PageSetCore.SaveRefused(st, true, 3), "save gate: a parked lot refuses at stage " + st + ", loader A in flight or not");
 
         Console.WriteLine("pageset selftest: " + (fail == 0 ? "PASS" : "FAIL") + " (" + n + " checks, " + fail + " failed)");
         return fail == 0 ? 0 : 1;

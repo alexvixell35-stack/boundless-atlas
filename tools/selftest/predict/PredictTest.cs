@@ -180,6 +180,40 @@ static class PredictTest
         l.Clear();
         Check(l.Codes == 0 && l.Suppressed == 0, "limiter cleared");
 
+        // ---- M-1 track recorder (G-640) ----
+        PredictCore.Recorder rec = new PredictCore.Recorder();
+        PredictCore.Viewer rv = Route(3, PredictCore.kHousehold, 10.25f, 20.5f, 100f, 200f, 150.75f, 1.5f);
+        Check(rec.Row(rv, 0xAB, 5000) == "0,3,1,10.25,20.5,1,100,200,150.75,1.5,0,0,0,0,AB", "recorder: the first row is second 0 in the replay's format");
+        Check(rec.Row(rv, 0xAB, 5900) == null && rec.Unchanged == 0, "recorder: one row per viewer and second");
+        Check(rec.Row(rv, 0xAB, 6000) == null && rec.Unchanged == 1, "recorder: an unchanged viewer writes no row");
+        rv.X = 11.2f; Check(rec.Row(rv, 0xAB, 7000) == null, "recorder: a move under MoveM writes no row");
+        rv.X = 11.3f; Check(rec.Row(rv, 0xAB, 8000) == "3,3,1,11.3,20.5,1,100,200,150.75,1.5,0,0,0,0,AB", "recorder: a move of MoveM writes second 3");
+        rv.Z = 22f; Check(rec.Row(rv, 0xAB, 9000) != null, "recorder: a move on z writes a row");
+        Check(rec.Row(rv, 0xAC, 10000) != null, "recorder: a new head lot writes a row");
+        rv.DestX = 105f; Check(rec.Row(rv, 0xAC, 11000) != null, "recorder: a new route goal writes a row");
+        rv.DestZ = 207f; Check(rec.Row(rv, 0xAC, 12000) != null, "recorder: a new goal on z writes a row");
+        rv.Routing = false; Check(rec.Row(rv, 0xAC, 13000) != null, "recorder: the end of a route writes a row");
+        rv.DestX = 500f; Check(rec.Row(rv, 0xAC, 14000) == null, "recorder: the goal of a standing viewer is not compared");
+        PredictCore.Viewer nan = Sim(4, PredictCore.kHousehold, float.NaN, 1f);
+        Check(rec.Row(nan, 0, 14000) == null && rec.Viewers == 1, "recorder: an unreadable position writes no row");
+        Check(rec.LotRow(0x1F, 100.5f, 200f, 0.5f) == "1F,100.5,200,0.5" && rec.LotRow(0x1F, 100.5f, 200f, 0.5f) == null && rec.LotRows == 1, "recorder: a lot row once, in the lot file's format");
+        Check(rec.GoneRow(3, 15000) == "10,3" && rec.GoneRow(3, 16000) == null && rec.GoneRow(9, 16000) == null && rec.GoneRows == 1, "recorder: a gone row once, for a recorded viewer only");
+        Check(rec.Row(rv, 0xAC, 17000) != null, "recorder: a viewer that comes back writes a row again");
+        rec = new PredictCore.Recorder(); rec.MaxRows = 3;
+        PredictCore.Viewer cv = Sim(1, PredictCore.kCamera, 0f, 0f);
+        int wrote = 0;
+        for (int i = 0; i < 6; i++) { cv.X = i * 5f; if (rec.Row(cv, 0, i * 1000) != null) wrote++; }
+        Check(wrote == 3 && rec.Capped == 3 && rec.LotRow(1, 0f, 0f, 1f) == null && rec.Capped == 4, "recorder: rows and lot rows stop at MaxRows");
+        Check(rec.GoneRow(1, 9000) == "9,1", "recorder: a gone row is written past the cap");
+        rec.Clear();
+        Check(rec.Rows == 0 && rec.Viewers == 0 && rec.Capped == 0 && rec.Row(cv, 0, 50000) != null, "recorder: clear starts a new session");
+        rec.LotRow(7, 0f, 0f, 1f); rec.Clear();
+        Check(rec.LotRow(7, 0f, 0f, 1f) != null, "recorder: clear forgets the lots");
+        rec.Clear(); cv.X = 0f; rec.Row(cv, 0, 0); cv.X = 1f;
+        Check(rec.Row(cv, 0, 1000) != null, "recorder: a move of exactly MoveM writes a row");
+        rec.Clear(); cv.X = 0f;
+        Check(rec.Row(cv, 0, 70000).StartsWith("0,1,3,"), "recorder: clear restarts the seconds at 0");
+
         Console.WriteLine("predict core self-check: " + (sFails == 0 ? "PASS" : "FAIL") + " " + sChecks + " checks, " + sFails + " failed");
         return sFails == 0 ? 0 : 1;
     }

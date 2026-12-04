@@ -149,6 +149,18 @@ static class TilePageTest
         c.Close(new List<TilePageCore.Viewer>(), 64f, 1);
         Chk(TilePageCore.Active(c.Tiles[TilePageCore.Key(2600f, 2600f, T)], true) == TilePageCore.kUnknownScope, "census: one unplaced Sim or lot makes every tile unknown scope");
 
+        // ---- street cloud census (docs/071 claim 2): counted per tile, changes no rule ----
+        c = new TilePageCore.Census(T);
+        c.Lot(700f, 100f, TilePageCore.kLotLoaded);
+        long ks = TilePageCore.Key(700f, 100f, T), kf = TilePageCore.Key(5000f, 5000f, T);
+        c.Street(ks, 40); c.Street(ks, 2); c.Street(kf, 7); c.Street(TilePageCore.Key(9000f, 9000f, T), 0); c.Street(kf, -3);
+        c.Close(new List<TilePageCore.Viewer>(), 64f, 0);
+        int[] st = c.StreetCounts();
+        Chk(st[0] == 49 && st[1] == 2 && st[2] == 42, "street: 49 objects in 2 tiles, largest 42");
+        Chk(c.Tiles.Count == 2 && c.Tiles[kf].StreetObjects == 7, "street: a tile with only off-lot objects exists; an empty or negative count adds none");
+        Chk(TilePageCore.Active(c.Tiles[kf], false) == TilePageCore.kInactive && TilePageCore.NextOut(c.Tiles[kf], false, 0) == TilePageCore.kBlocked, "street: such a tile is inactive and waits for layer 3");
+        Chk(TilePageCore.NextOut(c.Tiles[ks], false, 0) == TilePageCore.kStepLots, "street: off-lot objects change no step of a tile with lots");
+
         // ---- idle timer ----
         TilePageCore.Idle idle = new TilePageCore.Idle();
         Chk(idle.Update(5, true, 1000) == 0 && idle.Update(5, true, 4000) == 3000, "idle time counts from the first inactive census");

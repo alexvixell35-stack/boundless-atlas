@@ -3,6 +3,8 @@
 // camera misses and imposter time per policy. Built-in synthetic scenarios (drive, dense-drive, walk-queue, camera-pan) unless
 // --tracks / --lots name recorded files (formats in tools/selftest/predict/Replay.cs).
 //   node tools/predict-replay.ts [--check] [--dump <dir>] [--horizon <s>] [--tracks t.csv --lots l.csv]
+//   node tools/predict-replay.ts --log <atlas.log> [--dump <dir>] [--horizon <s>]   a run recorded with [Stream] Record=1
+//        (atlas:track lines, the last world of the log); --dump also writes recorded-tracks.csv and recorded-lots.csv
 // --check: exit 1 unless predict never has more household misses or wait, cuts the household wait in dense-drive and
 // cuts the imposter time in every scenario. hh-wait and imposter are lot-seconds (one per needed lot not live per second).
 // Windows-only by nature: the .NET Framework C# compiler (TS3_CSC names another).

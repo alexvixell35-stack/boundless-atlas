@@ -47,4 +47,8 @@ runWithMutants('tilepage', join(import.meta.dirname, 'TilePageTest.cs'), 'TilePa
   ['if (!inactive) { mSince.Remove(key); return 0; }', 'if (!inactive) return 0;', 'active census does not reset the idle time'],
   ['foreach (long k in gone) mSince.Remove(k);', '', 'idle timer keeps tiles that left the census'],
   ['return idleMs >= idleNeedMs; }', 'return idleMs >= 0; }', 'no idle wait'],
+  ['if (n <= 0) return;', '', 'street: an empty count makes a tile'],
+  ['t.StreetObjects += n;', 't.StreetObjects = n;', 'street: a second count replaces the first'],
+  ['r[0] += t.StreetObjects; r[1]++; r[2] = Math.Max(r[2], t.StreetObjects);', 'r[0] += t.StreetObjects; r[1]++; r[2] = t.StreetObjects;', 'street: largest tile is the last tile'],
+  ['r[0] += t.StreetObjects; r[1]++; r[2] = Math.Max(r[2], t.StreetObjects);', 'r[0] += t.StreetObjects; r[2] = Math.Max(r[2], t.StreetObjects);', 'street: tiles not counted'],
 ]);

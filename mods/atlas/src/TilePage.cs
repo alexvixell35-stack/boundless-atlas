@@ -11,6 +11,7 @@
 // Household rule: read-only. Leaks: the idle timer keeps only tiles of the last census and is dropped at world quit.
 using System;
 using System.Collections.Generic;
+using Sims3.Gameplay.Abstracts;
 using Sims3.Gameplay.Actors;
 using Sims3.Gameplay.CAS;
 using Sims3.Gameplay.Core;
@@ -29,6 +30,10 @@ namespace Atlas
         static bool sStarted;
         static ulong sCensusUs, sSummaryUs;
         static int sCensuses, sFaults;
+        const int kStreetMs = 300000;
+        static readonly Dictionary<long, int> sStreet = new Dictionary<long, int>();   // tile key -> off-lot objects, last scan
+        static ulong sStreetUs;
+        static string sStreetNote = "";
 
         static void Say(string line) { PagedLots.Say(line); }
 
@@ -121,7 +126,15 @@ namespace Atlas
                 catch (Exception) { unplaced++; continue; }
                 c.Lot(p.x, p.z, state);
             }
+            bool scanned = nowUs >= sStreetUs;
+            if (scanned) { sStreetUs = nowUs + (ulong)kStreetMs * 1000; StreetScan(tileM); }
+            foreach (KeyValuePair<long, int> kv in sStreet) c.Street(kv.Key, kv.Value);
             c.Close(viewers, marginM, unplaced);
+            if (scanned)
+            {
+                int[] sc = c.StreetCounts();
+                Say("atlas:tile street objects=" + sc[0] + " tiles=" + sc[1] + " largest-tile=" + sc[2] + " scan-ms=" + ((Native.Micros() - nowUs) / 1000.0).ToString("F1") + " " + sStreetNote);
+            }
             sCensuses++;
             long nowMs = (long)(nowUs / 1000);
             int ready = 0, toCloud = 0, blocked = 0, lotsReady = 0;
@@ -144,10 +157,40 @@ namespace Atlas
             Say("atlas:tile census " + line + " viewers=" + viewers.Count + " unplaced=" + unplaced + " TileM=" + tileM + " censuses=" + sCensuses + " faults=" + sFaults);
         }
 
+        // Street cloud census (docs/071 claim 2: "not yet counted"): every object on the world lot that is not a Sim, per
+        // tile, with the five most common classes. Read-only. Every 5 min: the world lot holds thousands of objects.
+        static void StreetScan(float tileM)
+        {
+            sStreet.Clear();
+            Dictionary<string, int> classes = new Dictionary<string, int>();
+            int unread = 0;
+            Lot world = LotManager.GetWorldLot();
+            if (world == null) { sStreetNote = "no world lot"; return; }
+            foreach (GameObject o in Sims3.Gameplay.Queries.GetObjects<GameObject>(world))
+            {
+                if (o == null || o is Sim) continue;
+                try
+                {
+                    Vector3 p = o.Position;
+                    if (float.IsNaN(p.x) || float.IsNaN(p.z)) { unread++; continue; }
+                    long k = TilePageCore.Key(p.x, p.z, tileM);
+                    int n; sStreet.TryGetValue(k, out n); sStreet[k] = n + 1;
+                    string cls = o.GetType().Name;
+                    classes.TryGetValue(cls, out n); classes[cls] = n + 1;
+                }
+                catch (Exception) { unread++; }
+            }
+            List<KeyValuePair<string, int>> top = new List<KeyValuePair<string, int>>(classes);
+            top.Sort(delegate(KeyValuePair<string, int> a, KeyValuePair<string, int> b) { return a.Value != b.Value ? b.Value.CompareTo(a.Value) : string.CompareOrdinal(a.Key, b.Key); });
+            sStreetNote = "classes=" + classes.Count + " unread=" + unread + " top=";
+            for (int i = 0; i < top.Count && i < 5; i++) sStreetNote += (i == 0 ? "" : ",") + top[i].Key + ":" + top[i].Value;
+        }
+
         // from Born.WorldQuit
         public static void WorldQuit()
         {
-            if (sStarted) Say("atlas:tile world-quit censuses=" + sCensuses + " faults=" + sFaults + " idle-tiles=" + sIdle.Count);
+            if (sStarted) Say("atlas:tile world-quit censuses=" + sCensuses + " faults=" + sFaults + " idle-tiles=" + sIdle.Count + " street-tiles=" + sStreet.Count);
+            sStreet.Clear(); sStreetUs = 0; sStreetNote = "";
             sIdle.Clear(); sLim.Clear(); sCensusUs = sSummaryUs = 0; sCensuses = 0;
         }
     }

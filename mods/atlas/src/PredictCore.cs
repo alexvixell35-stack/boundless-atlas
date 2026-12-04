@@ -380,5 +380,72 @@ namespace Atlas
             public void Clear() { mN.Clear(); Suppressed = 0; }
             public int Codes { get { return mN.Count; } }
         }
+
+        // ---- M-1 track recorder (docs/050 §5.3, G-640): viewer tracks of real play in the replay's row format ----
+        // One row per viewer and second at most, and only when the viewer changed: it moved MoveM or more, or its route
+        // state, goal or head lot changed. The reader (tools/selftest/predict/Replay.cs, ParseLog) fills the seconds
+        // between two rows with the earlier row, up to the viewer's gone row. Rows carry positions and small viewer
+        // ids, never a Sim's name or object id.
+        static readonly System.Globalization.CultureInfo sInv = System.Globalization.CultureInfo.InvariantCulture;
+
+        // t,id,kind,x,z,routing,destX,destZ,remaining,speed,vx,vz,viewX,viewZ,headLot
+        public static string TrackRow(int t, Viewer v, ulong head)
+        {
+            return string.Format(sInv, "{0},{1},{2},{3:0.###},{4:0.###},{5},{6:0.###},{7:0.###},{8:0.###},{9:0.###},{10:0.###},{11:0.###},{12:0.###},{13:0.###},{14:X}",
+                t, v.Id, v.Kind, v.X, v.Z, v.Routing ? 1 : 0, v.DestX, v.DestZ, v.Remaining, v.Speed, v.Vx, v.Vz, v.ViewX, v.ViewZ, head);
+        }
+
+        public sealed class Recorder
+        {
+            public int MaxRows = 20000;   // per world, all row kinds but gone rows
+            public float MoveM = 1f;
+            public int Rows, Unchanged, Capped, LotRows, GoneRows;
+            sealed class Last { public int T; public float X, Z, DestX, DestZ; public bool Routing; public ulong Head; }
+            readonly Dictionary<int, Last> mLast = new Dictionary<int, Last>();
+            readonly Dictionary<ulong, bool> mLots = new Dictionary<ulong, bool>();
+            long mStartMs = -1;
+
+            public int Viewers { get { return mLast.Count; } }
+            public int Second(long nowMs) { if (mStartMs < 0) mStartMs = nowMs; return (int)((nowMs - mStartMs) / 1000); }
+
+            // the row to log for this viewer now; null = unchanged, a second row in one second, unreadable, or capped
+            public string Row(Viewer v, ulong head, long nowMs)
+            {
+                if (float.IsNaN(v.X) || float.IsNaN(v.Z)) return null;
+                int t = Second(nowMs);
+                Last l;
+                if (mLast.TryGetValue(v.Id, out l))
+                {
+                    if (t == l.T) return null;
+                    bool same = l.Routing == v.Routing && l.Head == head && Math.Abs(v.X - l.X) < MoveM && Math.Abs(v.Z - l.Z) < MoveM
+                        && (!v.Routing || (Math.Abs(v.DestX - l.DestX) < MoveM && Math.Abs(v.DestZ - l.DestZ) < MoveM));
+                    if (same) { Unchanged++; return null; }
+                }
+                if (Rows + LotRows >= MaxRows) { Capped++; return null; }
+                if (l == null) { l = new Last(); mLast[v.Id] = l; }
+                l.T = t; l.X = v.X; l.Z = v.Z; l.DestX = v.DestX; l.DestZ = v.DestZ; l.Routing = v.Routing; l.Head = head;
+                Rows++;
+                return TrackRow(t, v, head);
+            }
+
+            // a lot the planner may page in, once: id(hex),x,z,seconds of loader time
+            public string LotRow(ulong id, float x, float z, float seconds)
+            {
+                if (mLots.ContainsKey(id)) return null;
+                if (Rows + LotRows >= MaxRows) { Capped++; return null; }
+                mLots[id] = true; LotRows++;
+                return string.Format(sInv, "{0:X},{1:0.###},{2:0.###},{3:0.###}", id, x, z, seconds);
+            }
+
+            // a viewer that left: "t,id". Never capped: without it the reader would fill the viewer to the end of the log.
+            public string GoneRow(int id, long nowMs)
+            {
+                if (!mLast.Remove(id)) return null;
+                GoneRows++;
+                return Second(nowMs).ToString(sInv) + "," + id.ToString(sInv);
+            }
+
+            public void Clear() { mLast.Clear(); mLots.Clear(); mStartMs = -1; Rows = Unchanged = Capped = LotRows = GoneRows = 0; }
+        }
     }
 }

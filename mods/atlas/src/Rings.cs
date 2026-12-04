@@ -482,6 +482,13 @@ namespace Atlas
             try { RingsNative.SaveBlock(source, why); } catch (Exception) { }
         }
 
+        // PagedLots after a re-born (docs/071): the lot stays empty, so a rebuild owed from its paged time is dropped, not run
+        public static void DropOwed(ulong lotId)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRings)) return; // never call a missing internal call (icall-guard-check)
+            try { RingsNative.RegenOwed(lotId); } catch (Exception) { }
+        }
+
         // PagedLots after a page-in: a RegenImposter that was blocked while the lot was paged runs now, as EA's callers do it
         public static void RegenAfterPageIn(ulong lotId)
         {

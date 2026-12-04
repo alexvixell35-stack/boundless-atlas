@@ -98,6 +98,18 @@ static class RecloudTest
         Chk(RecloudCore.Classify("p1: RESULT REFUSED lot 0x1: a Sim is on the lot") == RecloudCore.kRefused && RecloudCore.Classify("REFUSED loadA -7") == RecloudCore.kRefused, "REFUSED");
         Chk(RecloudCore.Classify("p1: RESULT FAIL drop left 2 objects") == RecloudCore.kFail && RecloudCore.Classify(null) == RecloudCore.kFail && RecloudCore.Classify("") == RecloudCore.kFail && RecloudCore.Classify("p1: RESULT ") == RecloudCore.kFail, "anything else is a fail");
 
+        // several lots out: which pages in first, and whether one more may go out
+        Chk(RecloudCore.First(new int[] { RecloudCore.kStay, RecloudCore.kStay }) == -1 && RecloudCore.First(new int[0]) == -1, "all stay: nothing pages in");
+        Chk(RecloudCore.First(new int[] { RecloudCore.kStay, RecloudCore.kInSave, RecloudCore.kInCamera, RecloudCore.kInApproach }) == 3, "a household approach pages in before the camera and a save");
+        Chk(RecloudCore.First(new int[] { RecloudCore.kInTest, RecloudCore.kInCamera, RecloudCore.kStay }) == 1, "the camera before a test");
+        Chk(RecloudCore.First(new int[] { RecloudCore.kInSave, RecloudCore.kInSave, RecloudCore.kInTest }) == 0, "equal rank: the lot out longest first");
+        Chk(RecloudCore.First(new int[] { RecloudCore.kInCamera, RecloudCore.kInSims, RecloudCore.kInUnknown }) == 1, "a Sim on the lot and unknown scope rank as household, the earlier one first");
+        for (int w = RecloudCore.kInUnknown; w <= RecloudCore.kInApproach; w++) Chk(RecloudCore.InRank(w) == 0, "household-side reason " + RecloudCore.kIns[w] + " has the first rank");
+        Chk(RecloudCore.InRank(RecloudCore.kInCamera) == 1 && RecloudCore.InRank(RecloudCore.kInSave) == 2 && RecloudCore.InRank(RecloudCore.kInTest) == 2 && RecloudCore.InRank(RecloudCore.kStay) > 2, "camera, then save and test; stay never");
+        Chk(RecloudCore.MayAdd(0, 1, false) && RecloudCore.MayAdd(0, 1, true) && RecloudCore.MayAdd(0, 0, true), "the first lot may always go out");
+        Chk(!RecloudCore.MayAdd(1, 1, false) && RecloudCore.MayAdd(1, 2, false) && RecloudCore.MayAdd(3, 4, false) && !RecloudCore.MayAdd(4, 4, false), "a further lot only under the cap");
+        Chk(!RecloudCore.MayAdd(1, 4, true), "no second lot while a rebase can run");
+
         // session latch
         RecloudCore.Session s = new RecloudCore.Session();
         Chk(s.Result(RecloudCore.kStepOut, 1, "p1: RESULT PASS out", 0) && s.Outs == 0, "out pass: go on, not yet counted");

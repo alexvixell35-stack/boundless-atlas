@@ -313,6 +313,7 @@ namespace Atlas
                     Born.Tick();                               // paced on Native.Micros inside; Edit Town and build mode at once
                     Recloud.Tick();                            // [Stream] Recloud=1 (docs/071): once a second, off = returns at once
                     TilePage.Tick();                           // [Stream] TilePageOut=1 (docs/071): census every 5 s, off = returns at once
+                    ReBorn.Tick();                             // [Stream] ReBorn (docs/071): dirty lots once a second, off = returns at once
                     if (++n % 3 == 0)
                     {
                         int cmd = Native.Poll();
@@ -492,6 +493,7 @@ namespace Atlas
             if (AtlasNative.Has(AtlasNative.kP1)) try { if (Native.LoadAAbort() != 0) Say("atlas:loadA world-quit lot=0x" + sLot.ToString("X16") + " loader A was in flight; parked proxies released"); } catch (Exception) { }
             if (sStage == kWritten || sStage == kDropped) { Say("p1: world quit with a page out (stage " + sStage + "); the page is abandoned"); sStage = kNone; sLot = 0; }
             else if (sStage == kIn) sStage = kInReloaded;
+            if (sParked.Count != 0) { Say("p1: world quit with " + sParked.Count + " parked pages; they are abandoned"); sParked.Clear(); }
             // docs/031 §7: the statics map holds strong refs to the world's objects; rebuilt on the next page-out (BuildStatics)
             if (sStatics != null) Say("p1: world quit, statics map dropped (" + sStatics.Count + " entries)");
             try { RouteAware.WorldQuit(); } catch (Exception) { }
@@ -551,6 +553,7 @@ namespace Atlas
             string[] w = (text ?? "").Trim().Split(' ');
             if (w[0] == "born") { string b = Born.Command(w); Say(b); return b; }
             if (w[0] == "recloud") { string b = Recloud.Command(w); Say(b); return b; }
+            if (w[0] == "reborn") { string b = ReBorn.Command(w); Say(b); return b; }
             int cmd = Array.IndexOf(kWords, w[0]);
             ulong arg = 0;
             int pick = w.Length > 1 ? Array.IndexOf(kPicks, w[1]) : -1; // same, small, median, dense
@@ -901,6 +904,112 @@ namespace Atlas
             if (sStage != kWritten) return;
             Say("p1: written page of lot 0x" + sLot.ToString("X16") + " abandoned (drop refused, lot untouched)");
             sStage = kNone; sBefore = null; sKept = null; sKeptLayout = null;
+        }
+
+        // ---- several lots out (docs/071 re-cloud, Recloud.cs) ----
+        // The statics above describe one cycle. A dropped cycle can be parked: its census, kept contents, layout and
+        // page-out token references move into sParked and the probe is free for another page-out. Resume puts one
+        // back as the current cycle (stage dropped) and the native half makes its page the last page (PageOk, P1
+        // version 4), so 'in', 'loadA' and 'verify' run on it unchanged. Nothing is parked unless Recloud asks: the
+        // probe and its harness commands see one cycle as before.
+        // shortcut: a parked lot has no route-aware mark and no fog of its own (RouteAware, Fog and Rebase read the
+        // current cycle only); Recloud parks nothing while a rebase can run. Upgrade when those read IsOut.
+        sealed class Cycle
+        {
+            public List<string> Before; public List<Kept> Kept; public List<string> KeptLayout;
+            public Dictionary<ulong, string> TokenClass; public Dictionary<ulong, object> TokenObject, TokenDesc, TokenHousehold;
+        }
+        static readonly Dictionary<ulong, Cycle> sParked = new Dictionary<ulong, Cycle>();
+        internal static int ParkedCount { get { return sParked.Count; } }
+        internal static bool IsParked(ulong lot) { return sParked.ContainsKey(lot); }
+        // For callers that page several lots (the R-9 leaving strip in Rebase.cs, which asked DroppedLot() and refused a
+        // second lot): is this lot's page out and the lot empty, as the current cycle or a parked one
+        public static bool IsDropped(ulong lot) { return lot != 0 && ((sStage == kDropped && sLot == lot) || sParked.ContainsKey(lot)); }
+        public static List<ulong> DroppedLots()
+        {
+            List<ulong> r = new List<ulong>(sParked.Keys);
+            if (sStage == kDropped) r.Add(sLot);
+            return r;
+        }
+        // One lot out and set aside, so the next can follow: 'out', 'drop', then Park. The result line of the step that
+        // stopped it, or of the drop when all three passed. A refused drop leaves the lot untouched and no page pending.
+        public static string OutDropPark(ulong lot)
+        {
+            if (sStage == kDropped && !Park()) return "p1: RESULT REFUSED the dropped cycle of lot 0x" + sLot.ToString("X16") + " cannot be parked (atlas.asi older than P1 version 4, or a command is running)";
+            string r = Run(kCmdOut, lot);
+            if (!r.StartsWith("p1: RESULT PASS")) return r;
+            r = Run(kCmdDrop, 0);
+            if (!r.StartsWith("p1: RESULT PASS")) { AbandonWritten(); return r; }
+            Park();   // false on an older atlas.asi: the lot stays the current cycle, as before
+            return r;
+        }
+
+        internal static bool Park()
+        {
+            if (sStage != kDropped || sBusy || sQueued != null || sDamaged) return false;
+            if (!AtlasNative.Has(AtlasNative.kP1) || Native.Version() < 4) return false;   // older atlas.asi cannot select a page again
+            Cycle c = new Cycle();
+            c.Before = sBefore; c.Kept = sKept; c.KeptLayout = sKeptLayout;
+            c.TokenClass = sTokenClass; c.TokenObject = sTokenObject; c.TokenDesc = sTokenDesc; c.TokenHousehold = sTokenHousehold;
+            sParked[sLot] = c;
+            Say("p1: cycle of lot 0x" + sLot.ToString("X16") + " parked (" + sParked.Count + " parked)");
+            sStage = kNone; sBefore = null; sKept = null; sKeptLayout = null; sTokenClass = null; sTokenObject = null; sTokenDesc = null; sTokenHousehold = null;
+            return true;
+        }
+
+        // the result line of a probe step without its prefix: PASS, or REFUSED with the lot still parked
+        internal static string Resume(ulong lot)
+        {
+            Cycle c;
+            if (sStage == kWritten || sStage == kDropped) return "REFUSED a page of lot 0x" + sLot.ToString("X16") + " is out (stage " + sStage + ")";
+            if (sBusy || sQueued != null) return "REFUSED a command is running";
+            if (!sParked.TryGetValue(lot, out c)) return "REFUSED lot 0x" + lot.ToString("X16") + " is not parked";
+            if (!AtlasNative.Has(AtlasNative.kP1)) return "REFUSED " + AtlasNative.Missing(AtlasNative.kP1);   // never call a missing internal call (icall-guard-check)
+            int page = Native.PageOk(lot);   // makes the lot's page the last page again, then checks it in full
+            if (page != 0) return "REFUSED the page on disk is not good for lot 0x" + lot.ToString("X16") + " (" + page + "); the lot stays parked";
+            sParked.Remove(lot);
+            sLot = lot; sStage = kDropped; sBefore = c.Before; sKept = c.Kept; sKeptLayout = c.KeptLayout;
+            sTokenClass = c.TokenClass; sTokenObject = c.TokenObject; sTokenDesc = c.TokenDesc; sTokenHousehold = c.TokenHousehold;
+            Say("p1: cycle of lot 0x" + lot.ToString("X16") + " resumed (" + sParked.Count + " parked)");
+            return "PASS resume";
+        }
+
+        // ---- re-born (docs/071, ReBorn.cs) ----
+        // null = the dropped cycle of this lot (current or parked) can be given up now
+        internal static string GiveUpRefusal(ulong lot)
+        {
+            if (!IsDropped(lot)) return "the lot is not dropped";
+            if (sBusy || sQueued != null) return "a command is running";
+            return sDamaged ? "the P1 session is damaged" : null;
+        }
+
+        // The lot is born's again (BornMark op 5 passed): its cycle is given up; the page stays on disk until 'clean'.
+        // The kept contents would be a second copy of what the world file rebuilds, so they are destroyed. Rings and the
+        // store are told the lot is no longer P1's, as after a page-in, and an imposter rebuild owed from its paged time is
+        // dropped (the lot stays empty). Returns the kept objects destroyed, -1 = the lot was not dropped; objects and
+        // census = the lot's object count and class census at page-out (as Born.ClassCensus).
+        internal static int GiveUp(ulong lot, out int objects, out uint census)
+        {
+            List<Kept> kept; List<string> before; Cycle c;
+            objects = 0; census = 0;
+            if (sStage == kDropped && sLot == lot)
+            {
+                kept = sKept; before = sBefore;
+                sStage = kNone; sBefore = null; sKept = null; sKeptLayout = null; sTokenClass = null; sTokenObject = null; sTokenDesc = null; sTokenHousehold = null;
+            }
+            else if (sParked.TryGetValue(lot, out c)) { kept = c.Kept; before = c.Before; sParked.Remove(lot); }
+            else return -1;
+            objects = before == null ? 0 : before.Count;
+            List<string> classes = new List<string>();
+            if (before != null) foreach (string l in before) classes.Add(l.Substring(17));
+            classes.Sort(string.CompareOrdinal);
+            census = Hash(classes);
+            int n = 0, all = kept == null ? 0 : kept.Count;
+            if (kept != null) foreach (Kept k in kept) try { if (!k.Item.HasBeenDestroyed) { k.Item.Destroy(); n++; } } catch (Exception) { }
+            if (AtlasNative.Has(AtlasNative.kP1)) try { Native.Imposter(lot, 3); } catch (Exception) { }   // never call a missing internal call (icall-guard-check)
+            Rings.DropOwed(lot);
+            Say("p1: cycle of lot 0x" + lot.ToString("X16") + " given up to born (re-born): kept contents destroyed " + n + " of " + all + ", " + sParked.Count + " parked");
+            return n;
         }
 
         internal static Lot Find(ulong id)
@@ -1459,14 +1568,18 @@ namespace Atlas
         // Save gate "p1-dropped" (docs/071 order of work 1, the save data-loss fix): the page of a dropped lot is session
         // data and the only copy of the lot's objects; EA would write the lot empty. Refused until the lot is paged in.
         // Loader A in flight passes: its drain finishes the lot before EA writes. An unreadable loader state refuses.
+        // With [Stream] ReBorn (docs/071) a clean born-marked lot is first handed back to born, whose manifest writes it
+        // as world-file state; a dirty lot stays out and refuses as before.
         static uint DropGate(string kind, LoadSaveFileInfo info, bool travelling)
         {
-            if (sStage != kDropped) return 0;
+            if (sStage != kDropped && sParked.Count == 0) return 0;
             bool inFlight = false;
-            if (AtlasNative.Has(AtlasNative.kP1)) try { inFlight = Native.LoadAStatus() != 0; } catch (Exception) { }
-            if (!PageSetCore.SaveRefused(sStage, inFlight)) return 0;
+            if (sStage == kDropped && AtlasNative.Has(AtlasNative.kP1)) try { inFlight = Native.LoadAStatus() != 0; } catch (Exception) { }
+            if (ReBorn.On())
+                foreach (ulong lot in DroppedLots()) ReBorn.Do(lot, kind, inFlight && lot == sLot);
+            if (!PageSetCore.SaveRefused(sStage, inFlight, sParked.Count)) return 0;
             sDropRefused++;
-            Say("p1: save-refused kind=" + kind + " lot=0x" + sLot.ToString("X16") + " is dropped: its page is the only copy of its objects (run 'in' or 'loadA', then save)");
+            Say("p1: save-refused kind=" + kind + " lot=0x" + (sStage == kDropped ? sLot : DroppedLots()[0]).ToString("X16") + " is dropped: its page is the only copy of its objects (run 'in' or 'loadA', then save)" + (sParked.Count == 0 ? "" : "; " + sParked.Count + " more lots parked"));
             if (kind == "save") AtlasNative.Notice("Boundless Atlas stopped this save: a lot is paged out and would be saved empty. Save again in a moment.");
             return SaveBracket.kRefuseCode;
         }
@@ -1743,6 +1856,7 @@ namespace Atlas
         {
             if (!AtlasNative.Has(AtlasNative.kP1)) return "REFUSED " + AtlasNative.Missing(AtlasNative.kP1); // never call a missing internal call (icall-guard-check)
             if (sStage == kWritten || sStage == kDropped) return "REFUSED a page is out (stage " + sStage + "): its file may be the only copy of the lot's objects";
+            if (sParked.Count != 0) return "REFUSED " + sParked.Count + " pages are parked: each file is the only copy of its lot's objects";
             int n = Native.Clean();
             if (n < 0) return "REFUSED native clean " + n;
             sStage = kNone; sLot = 0; sBefore = null; sKept = null; sKeptLayout = null;
