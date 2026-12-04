@@ -50,6 +50,7 @@ static const AtlasSitePair kAtlasEa169[] = {
     {0x0076B37F, 0x0076C26F, 5},  // rebase: clock 0x11CDD48
     {0x00784F74, 0x00786144, 4},  // rings: regen call 0x784F74
     {0x0078ABD3, 0x0078BD53, 4},  // mw: IsObjectOnScreen plane test call (hook)
+    {0x00792140, 0x00000000, 0},  // entered: post-load event
     {0x007CFC00, 0x007D09A0, 5},  // p1: new id
     {0x007D3C30, 0x00000000, 0},  // p1: aReaderCtor
     {0x007D3C60, 0x00000000, 0},  // p1: aReaderDtor
@@ -98,6 +99,7 @@ static const AtlasSitePair kAtlasEa169[] = {
     {0x00971629, 0x00000000, 0},  // rebase: camera target +0x770
     {0x00973B62, 0x00000000, 0},  // rebase: camera controller vtable
     {0x00980D50, 0x00000000, 0},  // mw: camera visibility helper entry (hook)
+    {0x00AAA080, 0x00000000, 0},  // entered: layer add (vtable +0x44, shape)
     {0x00AB5130, 0x00000000, 0},  // p1: log text
     {0x00AB854F, 0x00AB71BF, 4},  // rebase: lot origin +0x190
     {0x00AB8CF0, 0x00AB7960, 4},  // rebase: aLotMoved
@@ -107,11 +109,18 @@ static const AtlasSitePair kAtlasEa169[] = {
     {0x00AC1130, 0x00AC07B0, 2},  // loader-a+p1: aLotToScene
     {0x00AC3680, 0x00AC2DD0, 4},  // rings: aMarkDirty
     {0x00AC368A, 0x00AC2DDA, 4},  // rings: stub asm immediate (push)
+    {0x00AC68D0, 0x00000000, 0},  // entered: lot record reader
+    {0x00ACE0D0, 0x00000000, 0},  // entered: lot object layer (shape)
+    {0x00ACF170, 0x00000000, 0},  // entered: lot finish-load (shape)
+    {0x00ACF520, 0x00000000, 0},  // entered: lot load (shape)
+    {0x00ACF727, 0x00000000, 0},  // entered: record reader call (hook)
+    {0x00ACF9D0, 0x00000000, 0},  // entered: lot load entry (vtable +0x18, shape)
     {0x00AD9C00, 0x00000000, 0},  // rings: aImpFree
     {0x00AD9F80, 0x00000000, 0},  // rings: aShow
     {0x00AD9F86, 0x00000000, 0},  // rings: stub asm immediate (push)
     {0x00AEB35A, 0x00000000, 0},  // rings: show call 0xAEB35A
     {0x00AEB35F, 0x00000000, 0},  // rings: stub asm immediate (cmp)
+    {0x00AFF070, 0x00000000, 0},  // entered: run-time lot layer
     {0x00C12E7E, 0x00000000, 0},  // rings: fog near store 0xC12E7E
     {0x00C12E85, 0x00000000, 0},  // rings: fog far store 0xC12E85
     {0x00C1335F, 0x00000000, 0},  // rings: fog near read 0xC1335F
@@ -125,6 +134,8 @@ static const AtlasSitePair kAtlasEa169[] = {
     {0x00C23C75, 0x00000000, 0},  // w8192: g_paintFail1
     {0x00C23F4A, 0x00000000, 0},  // w8192: reader 2 index
     {0x00C23FD1, 0x00000000, 0},  // w8192: g_paintFail2
+    {0x00C64420, 0x00000000, 0},  // entered: node factory
+    {0x00C65A20, 0x00000000, 0},  // entered: node remove
     {0x00C686CB, 0x00C67A4B, 4},  // rebase: lot list WM+0x9C / +0xA0
     {0x00C68779, 0x00C67AF9, 4},  // rebase: world origin z WM+0xB8
     {0x00C6888F, 0x00C67C0F, 4},  // rebase: lot index dirty WM+0x1CC

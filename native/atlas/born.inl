@@ -168,6 +168,7 @@ static bool BornStat(const wchar_t* path, u64* size, u64* time) {
   return true;
 }
 static DWORD __fastcall BornThunk(P lot, P, DWORD ctx, DWORD table, DWORD set, BYTE* flag) {
+  if (g_entLot && (DWORD)(DWORD_PTR)lot == g_entLot) { if (flag) *flag = 0; g_entSeen |= 2; return 1; }   // entered.inl (G-695): the shell in flight stays empty and is no born entry
   InterlockedIncrement(&bc.calls);
   u64 id = 0; int why = 9; wchar_t src[MAX_PATH];
   __try { why = BornWhy(World(), (DWORD)(DWORD_PTR)lot, set, &id, src); }
@@ -524,6 +525,7 @@ static int BornAgain(u64 id, bool commit) {
 static BornLot g_mark[kBornMax]; static int g_markN; static wchar_t g_markFor[MAX_PATH];
 static int BornMarkImpl(int op, u64 id, DWORD count, DWORD census, DWORD worth) {
   if (op == 5) return BornAgain(id, count != 0);
+  if (op == 6) return EntRun();   // entered.inl (G-695): plan or probe the lots of the regions the window touches
   if (op == 3) {
     if (!id || BornFind(g_set, g_setN, id) < 0) return -6;   // only an empty born lot of this session
     g_bornFailLot = id; g_bornFail = (int)count;
@@ -576,6 +578,7 @@ static int BornSelfCheck() {
   SelfCheckScope sc("born");   // the set, skip list and test hooks are live state (selfscope.h); g_set / g_skip bodies are dead past their counts
   SC_KEEP(sc, g_setN); SC_KEEP(sc, g_skipN); SC_KEEP(sc, g_bornReq); SC_KEEP(sc, g_bornHeldN); SC_KEEP(sc, g_bornFail); SC_KEEP(sc, g_bornFailLot); SC_KEEP(sc, g_bornSrcSize); SC_KEEP(sc, g_bornSrcTime); SC_KEEP(sc, bc);
   SC_DRIVEN(sc, g_skipFor); SC_DRIVEN(sc, g_bornSrc);   // path buffers: cleared by [0], the tail bytes differ
+  SC_KEEP(sc, g_entLot); SC_KEEP(sc, g_entD); SC_KEEP(sc, g_entSeen);   // entered.inl: the shell in flight
   int c0 = g_checks, f0 = g_fails; g_firstFail = NULL;
   BornLot l[4];
   const char* txt = "# x\n00000000004f3a21 214 0a0b0c0d 5120\r\nzz\n0000000000000007 3\n\n";
@@ -651,6 +654,7 @@ static int BornSelfCheck() {
     Chk(BornAgainWhy(sk, 2, st, 1, 0x71, true, true, 3) == -6 && BornAgainWhy(sk, 2, st, 1, 0x71, true, true, -1) == -6 && BornAgainWhy(sk, 2, st, kBornMax, 0x71, true, true, 0) == -5,
         "born again: not a lot with objects, a lot not found, or a full set"); }
   const char* fl = "0000000000000009 4 0000000a 7 1\n"; Chk(BornParseList(fl, strlen(fl), l, 4) == 1 && l[0].flags == kBornForeign && l[0].worth == 7, "born: foreign flag read");
+  EntSelfCheck();   // entered.inl: the record seam and the thunk's shell rule
   { const int lk = sc.Finish(); Chk(!lk, sc.first ? sc.first : "born self-check leaves live state as the ini set it"); }
   int checks = g_checks - c0, fails = g_fails - f0;
   Log("atlas:born self-check: %s (%d checks, %d failed)", fails ? "FAIL" : "PASS", checks, fails);
@@ -659,10 +663,12 @@ static int BornSelfCheck() {
 #pragma comment(linker, "/EXPORT:AtlasBornSelfCheck=_AtlasBornSelfCheck@16")
 extern "C" void CALLBACK AtlasBornSelfCheck(HWND, HINSTANCE, LPSTR, int) { BornSelfCheck(); }
 
+static bool g_bornSelfOk;
 static bool BornInit(const wchar_t* ini) {
   g_born = (int)GetPrivateProfileIntW(L"PagedLots", L"BornPaged", 0, ini);
   g_bornVerbose = (int)GetPrivateProfileIntW(L"PagedLots", L"Verbose", 0, ini) ? 1 : 0;
   int self = BornSelfCheck();
+  g_bornSelfOk = self != 0;   // entered.inl stands down with it
   if (!self && g_born == 1) Log("atlas:born SKIP self-check failed (first: %s)", g_firstFail);
   const char* why = g_born != 1 ? "off" : !self ? "SKIP self-check failed" : NULL;
   if (!why) { why = BornSwap(kBornSlot, aLotLoad, (DWORD)(DWORD_PTR)BornThunk); g_bornLive = !why; }

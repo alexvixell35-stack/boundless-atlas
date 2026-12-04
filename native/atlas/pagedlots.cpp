@@ -32,7 +32,7 @@
 #include "atlas_icall.h"
 #include "selfscope.h"
 
-#define P1_VERSION 5 // 2: loader A commands (loadera.inl); 3: LoadABudget, P1DecodeAhead (docs/022 §8.8.29 step 7); 4: PageOk selects a noted page (several pages out, docs/071); 5: BornMark op 5 (re-born, docs/071)
+#define P1_VERSION 6 // 6: BornMark op 6, the entered-lots plan and probe (entered.inl, docs/036 §13); 2: loader A commands (loadera.inl); 3: LoadABudget, P1DecodeAhead (docs/022 §8.8.29 step 7); 4: PageOk selects a noted page (several pages out, docs/071); 5: BornMark op 5 (re-born, docs/071)
 extern const int g_verP1 = P1_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -615,6 +615,9 @@ static void LoaderABefore();
 static void LoaderAAfter(DWORD lot);
 // born paged (born.inl, docs/036): the lot of the born page-in in flight; In and loader A's W1 then take the world file as the page
 static u64 g_bornReq;
+// entered.inl (G-695): the lot shell in flight (sim thread): the lot, its shift, the steps seen (1 record seam, 2 object layer left empty)
+static DWORD g_entLot; static int g_entD[2], g_entSeen;
+static void EntSelfCheck(); static int EntRun();
 static bool BornPage(PageHeader* h, wchar_t* page);
 static DWORD __fastcall BornThunk(P lot, P, DWORD ctx, DWORD table, DWORD set, BYTE* flag);
 
@@ -879,6 +882,8 @@ bool AtlasLotBornEmpty(u64 id) { return id != g_bornReq && BornFind(g_set, g_set
 bool AtlasBornBusy() { return g_bornReq != 0; }
 #include "streamreader.inl" // our own script stream reader, native half (docs/035)
 #include "predict.inl"      // predictive streaming read-ahead and [Stream] switches (docs/050 PS-4)
+#include "entercore.h"      // pure part of the entered-column lot shells (docs/036 §13, G-695)
+#include "entered.inl"      // [Rebase] EnteredLots: plan and one-shell probe for lots of a region the window slid into
 
 static int __cdecl IcVersion() { return P1_VERSION; }
 static int __cdecl IcFarM() { return g_farM; }
@@ -940,7 +945,7 @@ void AtlasPatchRegister(const char* name, AtlasInstallFn fn);  // atlas.cpp
 static wchar_t g_laIni[MAX_PATH];
 static bool LoaderAInstall() { LoaderAInit(g_laIni); StreamReaderInit(g_laIni); return g_loaderA && g_laShape; } // the reader needs loader A (docs/035)
 // born paged (docs/036) through the same registry: the slot swap happens only when the registry releases it
-static bool BornInstall() { bool on = BornInit(g_laIni); PredictInit(g_laIni); return on; } // [Stream] needs born's state (docs/050)
+static bool BornInstall() { bool on = BornInit(g_laIni); PredictInit(g_laIni); EntInit(g_laIni); return on; } // [Stream] needs born's state (docs/050)
 
 static DWORD WINAPI Boot(LPVOID) {
   wchar_t ini[MAX_PATH]; _snwprintf(ini, MAX_PATH, L"%satlas.ini", g_dir); ini[MAX_PATH - 1] = 0;

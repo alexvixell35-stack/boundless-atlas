@@ -395,6 +395,7 @@ namespace Atlas
                         tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, re-keyed " + pre.Rekeyed + " of " + pre.RekeyRecorded + " keys in " + pre.RekeyCollections + " collections, " + cells + ", " + derived + ", " + PageInEntered(dx, dz) + ", " + RestoreParked(dx, dz) + ", " + (RestoreParkedObjects(dx, dz) ?? "parked objects: none");
                         if (moved != pre.Recorded || pre.Rekeyed != pre.RekeyRecorded || pre.Errors > 0 || bad > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", re-keyed " + pre.Rekeyed + " of " + pre.RekeyRecorded + ", errors " + pre.Errors + ", " + derived + " (native side already moved: session damaged)"); }
                         if (InitsInSlide(pre, dx, dz) > 0) r = 0;
+                        if (r == 1) tail += EnteredLots();   // G-695: only after a slide that passed whole
                     }
                 }
                 else
@@ -1102,6 +1103,16 @@ namespace Atlas
             Vector3 c = lot.Position;
             if (!InEnteredSlot(Box(), c.x, c.z, dx, dz)) return "entered column: paged-out lot 0x" + id.ToString("X16") + " is elsewhere";
             return "entered column: lot 0x" + id.ToString("X16") + " page-in deferred (column routing not rebuilt; page records world-absolute)";
+        }
+
+        // [Rebase] EnteredLots (G-695, docs/036 §13): the native half plans (1) or probes (2, 3) lot shells for the region
+        // files the window now touches; its lines are 'atlas:entered ...'. Switch off or an older atlas.asi: nothing said.
+        static string EnteredLots()
+        {
+            if (!AtlasNative.Has(AtlasNative.kBorn)) return "";
+            int r;
+            try { r = Native.Version() >= 6 ? Native.BornMark(6, 0, 0, 0, 0) : -1; } catch (Exception) { return ""; }
+            return r == -1 ? "" : r < 0 ? ", entered lots: refused (" + r + ")" : ", entered lots: " + r + " to make";
         }
 
         // ---- Rd: the script-held positions (P3: RebaseWalk, a bounded heap walk from the live objects and the statics) ----

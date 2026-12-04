@@ -42,6 +42,10 @@ static bool R9RegionPath(int rx, int rz, wchar_t* out) {
   out[MAX_PATH - 1] = 0;
   return true;
 }
+// pagedlots.cpp entered.inl (G-695): the side of a region, which is the side of the window, in metres: terrain cells x 256,
+// read at use; 0 = no slid terrain or not square (F16). And the region file of grid (rx, rz).
+int AtlasRebaseRegionM() { return g_ttActive && g_tt.cols > 0 && g_tt.cols == g_tt.rows ? g_tt.cols * 256 : 0; }
+bool AtlasRebaseRegionFile(int rx, int rz, wchar_t* out) { return g_r9Pack[0] && R9RegionPath(rx, rz, out); }
 static int R9GridFlag() { const DWORD wm = RD(0x011ECBC4);   // WorldManager (rebase.cpp kWorldMgrPP)
   return wm && !*(volatile BYTE*)(DWORD_PTR)(wm + 0x43); }
 // 1 loaded, 0 failed (logged)
