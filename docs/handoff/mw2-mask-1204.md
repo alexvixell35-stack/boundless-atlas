@@ -138,7 +138,7 @@ Run here at the code head `61ac761` with `S3M_ROOT` = an s3 checkout at `afda817
 
 | Gate | Result |
 |---|---|
-| native `nativetlasuild.cmd` (/W4 /WX) | built |
+| native `native/atlas/build.cmd` (/W4 /WX) | built |
 | managed `node tools/build-mod.ts` | built |
 | `tools/selftest/*` (25 with a `run.ts`, and `readable`) | all PASS; multiwindow 152 checks and 55 / 55 mutants, mwmask 41 and 33 / 33, rebasewalk 152, slidepark 54 and 13 / 13 |
 | `native/atlas/test-*` (8, `test-mwmask` new) | PASS (longroute 121 checks) |
