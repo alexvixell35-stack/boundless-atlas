@@ -2817,6 +2817,53 @@ Claims: I-022-108 a parked non-household Sim saved while parked loads as an off-
 [inferred; live check: park, save, load]. I-022-109 `Sim.Destroy` removes the native object before the next native
 dry run in the same tick [inferred; live check: the rerun job's precheck shows 0 dropped Sims after parking].
 
+### 8.8.30 G entries of the dropped column erased (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+Replaces the refusal `grid-keys-in-dropped-column` (-13) for the known case (§8.8.27 plan). Native only
+(`rebase-p3.inl` `GkCount` / `GkErase` / `GkReinsert`, gate and pass Rt in `rebase.cpp`). No new switch: it runs only in
+a one-way slide with `[Rebase] GridKeys=1` (G is not touched otherwise), which needs `[Rebase] Enable=1`.
+
+- **Precheck** counts the dropped column's entries per map and logs them: `precheck slide P3: ... in the dropped column
+  (erased in pass Rt): shoreline N, reverse shoreline N, blocked N`. It refuses -13 only when a map has an unexpected
+  shape: an in-order walk fails or a walk count differs from the map's size field (safety net).
+- **Pass Rt** (sim thread, route worker parked, routing lock `+0x918` held), before the G re-key: every dropped entry is
+  recorded (key and value bytes) and erased with EA's own primitives; then a read-back (no dropped entry left, every
+  size field down by its count). A failed read-back or no memory aborts the run (`ERROR pass Rt: G erase ...`); the
+  rollback restores. The `seam:` line ends with `G entries of the dropped column erased N`.
+- **Rollback**, after the keys are back in the old frame: every recorded entry is inserted again with its old key
+  (`rollback: G entries of the dropped column inserted again N of M`). After a PASS the records are dropped.
+- **Gap closed**: the reverse shoreline map G+0x48 holds the shoreline key at node +0x14; `GridApply` now moves it with
+  the chunk (as R-8's `TtGrid` already did when TerrainSlide=1; `GridApply` leaves it to R-8 then) and `GridHash` hashes it.
+
+EA primitives (Steam 1.67, capstone on the game copy, 2026-12-04; entry bytes are rows of the G site check, a mismatch
+turns GridKeys off):
+- shorelineMap G+0x2C: EASTL multimap, anchor +0x30 (root +0x38), size +0x40, allocator +0x44, 0x20-byte node, key u32
+  +0x10, value to +0x1F [verified]. No EA erase-one [verified, static RE agent]. Erase = `0x4E0E20(node, anchor)` cdecl
+  (unlink, rebalance), size -1, `0x4E3F70(node)` cdecl free [verified: the same sequence at 0x670673..0x67069B on another
+  EASTL map]. Insert = `0x4E3F90(0x20, allocator, 0, 0, 0xF98980, 0xE7)`, EA's walk (key < node: left +4, else right +0;
+  0x670340), `0x4E0C40(node, parent, anchor, side)` cdecl, size +1 (0x6703C0) [verified]. G+0x18 is the build's copy of
+  the size (0x6704EF) [verified]; the erase and insert move it with the size [inferred].
+- reverse map G+0x48: anchor +0x4C, size +0x5C, allocator +0x60, key u8 +0x10, shoreline key +0x14 (0x6703C8..0x670471)
+  [verified]. Erase and insert as above with the u8 key (0x6703E8) [verified layout; same primitives].
+- blockedNodeMap G+0x35C: erase one `0x66F320` thiscall (out iterator, node, bucket slot; unlinks, frees, size -1; ret
+  0xC); insert `0xB34440` thiscall (out iterator, pair {key, count dword}, dummy; unique insert, may rehash: bucket
+  pointers are read afresh per insert) [verified]. EA's bbox remove 0x66F6D0 skips missing keys [verified, static RE
+  agent], so a later EA footprint remove of an erased cell is harmless.
+
+Self-check (11 checks, fakes of every EA primitive through function pointers): maps built by the rollback's insert in
+EA's order, dropped counts per map, a size field off = shape refusal, 7 entries erased and recorded, nothing left and the
+size fields follow, the kept shoreline keys in order, re-key of the kept entries including the reverse map's +0x14, the
+rollback inserts every entry with its old key (G hash as at the gate), a failed read-back is an error with the records
+kept. Rebase self-check 755/755.
+
+Claims: I-022-110 erasing G entries on the sim thread inside the gate (route worker parked, routing lock held) races no
+EA reader [inferred; EA's own callers are the footprint paths 0x636BF0 / 0x62D9F0 on the sim thread, static RE agent].
+I-022-111 nothing else holds a pointer to an erased shoreline / reverse / blocked node across the slide (lot shorelines
+G+0x64 hold cells, not nodes) [inferred; live check: a one-way slide with shoreline in the dropped column, then routes
+along the new edge and a save]. I-022-112 a re-inserted entry of the shoreline multimap sits after its equal keys (EA's
+insert-equal order), so the order among equal keys may differ from before the slide; nothing depends on that order
+[inferred; only a rollback re-inserts].
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,

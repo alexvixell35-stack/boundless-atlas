@@ -605,6 +605,7 @@ struct RunState {
   int wrote, simSlices, rollingBack, rbMainWait; const char* abortWhy;
   // P3: seam compaction (one-way), bounds scan before / after, records restored; G re-key per direction; T5 hashes
   int seamRecs, seamRefs, seamBad0, seamBad, seamAlias, seamBack; DWORD G; int gridDone[2], gridShore, gridBlocked; volatile LONG rbDone, rbOk, rbFault;
+  int gkErased;             // §8.8.30: G entries of the dropped column erased in pass Rt
   int stripStep, stripOk;   // R-9: the strip step after Verify is the job of the next Drive (main thread only)
   int nPFull;               // R-9 (G-621): pass P with the leaving cells' shapes, which wait after the slice for the strip step
   int load;                 // window restore at load (rebase-wr.inl): world-file holders only; no effects, fog or camera hooks
@@ -661,7 +662,11 @@ static int RouteApply(RunState& r, float dx, float dz) {
       SeamScan(r.rt.R, r.rt.w, r.rt.h, &r.seamBad, &r.seamAlias);
       if (r.seamBad > r.seamBad0) rc = 2;
       else if (g_flood) g_flood(r.rt.R);
-      // G keys of the kept column move with it (no entry sits in the dropped column: refused at the precheck)
+      // §8.8.30: the dropped column's G entries erased (recorded for the rollback), then the kept ones move with it
+      if (rc == 1 && r.G) {
+        const int e = GkErase(r.G, r.rt.w, r.rt.h, dcx, dcz, (int)dx / 4, (int)dz / 4);
+        if (e >= 0) r.gkErased = e; else { rc = 3; Log("ERROR pass Rt: G erase of the dropped column %s (%d recorded for the rollback)", e == -1 ? "out of memory or map shape" : "read-back failed", g_nGk); }
+      }
       if (rc == 1 && r.G) { if (GridApply(r.G, r.rt.w, r.rt.h, dx, dz, &r.gridShore, &r.gridBlocked)) r.gridDone[0] = 1; else rc = 3; }
     } else if (rc == 1 && r.G && !r.oneWay) {
       if (GridApply(r.G, r.rt.w, r.rt.h, dx, dz, &r.gridShore, &r.gridBlocked)) r.gridDone[r.dir] = 1; else rc = 3;
@@ -732,7 +737,7 @@ static int Slice(double budgetMs) {
         if (ra == 2) { r.abortWhy = "seam-refs-unsafe"; Log("ERROR seam scan: %d bad references after the clear (%d before the slide), %d aliasing; not flooded", r.seamBad, r.seamBad0, r.seamAlias); return 0; }
         if (ra == 4) { r.abortWhy = g_uhWhy ? g_uhWhy : "uh"; Log("ERROR pass Rt dir %d: UH %s", r.dir, r.abortWhy); return 0; }
         if (ra == 3) { r.abortWhy = "rt-p3-memory-or-shape"; Log("ERROR pass Rt: seam stash out of memory or a G map of unexpected shape (dir %d)", r.dir); return 0; }
-        if (r.oneWay) Log("seam: %d records compacted (%d references into the dropped column stashed), %d restored, bounds scan bad %d (before %d), aliasing %d", r.seamRecs, r.seamRefs, r.seamBack, r.seamBad, r.seamBad0, r.seamAlias);
+        if (r.oneWay) Log("seam: %d records compacted (%d references into the dropped column stashed), %d restored, bounds scan bad %d (before %d), aliasing %d; G entries of the dropped column erased %d", r.seamRecs, r.seamRefs, r.seamBack, r.seamBad, r.seamBad0, r.seamAlias, r.gkErased);
         else if (r.G) Log("grid keys dir %d: shoreline keys %d, blocked nodes %d re-keyed", r.dir, r.gridShore, r.gridBlocked);
         st.items = 1; st.shifted = r.rt.R ? 1 : 0; r.cursor = 1;
       }
@@ -1058,6 +1063,7 @@ static int RollbackBody() {
       if (g_ttActive && !TtGridUndo(r.rt.w, r.d)) ok = 0;   // R-8 G before the P3 keys (the reverse of the run)
       if (!UhUndo()) ok = 0;
       for (int d = 1; d >= 0; d--) if (r.gridDone[d] && r.G) { int a, b; if (GridApply(r.G, r.rt.w, r.rt.h, -r.d[d][0], -r.d[d][1], &a, &b)) r.gridDone[d] = 0; else ok = 0; }
+      if (r.G && g_nGk) { const int n = g_nGk, b = GkReinsert(r.G); Log("rollback: G entries of the dropped column inserted again %d of %d", b < 0 ? n - g_nGk : b, n); if (b < 0) ok = 0; }   // §8.8.30, old keys
       if (r.oneWay && r.cleared) { if (g_flood) g_flood(r.rt.R); r.cleared = 0; }
       else if (r.rt.idxCopy && (int)((RD(r.rt.R + 0x1C) - RD(r.rt.R + 0x18)) / 4) == r.rt.idxN) memcpy((void*)(DWORD_PTR)RD(r.rt.R + 0x18), r.rt.idxCopy, (size_t)r.rt.idxN * 4);
       RouteAfterMove(r.rt, "rollback");
@@ -1871,6 +1877,15 @@ static const struct { DWORD a; BYTE n; BYTE b[14]; const char* what; } kShapeGri
   { 0x00D38B08, 14, { 0x8B, 0x30, 0x33, 0xD2, 0x57, 0x8B, 0x79, 0x08, 0x8B, 0xC6, 0xF7, 0xF7, 0x8B, 0x49 }, "blocked find: key mod count +0x364, buckets +0x360" },
   { 0x00D38B1F, 13, { 0x74, 0x0B, 0x3B, 0x30, 0x74, 0x2E, 0x8B, 0x40, 0x08, 0x85, 0xC0, 0x75, 0xF5 }, "blocked find: key +0, next +8" },
   { 0x0066FC44, 13, { 0x8B, 0x49, 0x04, 0x8B, 0x7E, 0x08, 0x0F, 0xAF, 0xC8, 0x03, 0x4C, 0x24, 0x0C }, "G cell index z * width (+4) + x" },
+  // §8.8.30: EA's primitives for the erase of the dropped column and the rollback's insert (entries, 2026-12-04)
+  { 0x004E0E20, 8, { 0x8B, 0x4C, 0x24, 0x04, 0x8B, 0x51, 0x04, 0x85 }, "rbtree erase (node, anchor) cdecl" },
+  { 0x004E0C40, 8, { 0x8B, 0x44, 0x24, 0x04, 0x8B, 0x4C, 0x24, 0x08 }, "rbtree insert (node, parent, anchor, side) cdecl" },
+  { 0x004E3F90, 8, { 0x8B, 0x44, 0x24, 0x0C, 0x8B, 0x4C, 0x24, 0x04 }, "EA alloc (size, allocator, ...) cdecl" },
+  { 0x004E3F70, 8, { 0x8B, 0x44, 0x24, 0x04, 0x85, 0xC0, 0x74, 0x0C }, "EA free (p) cdecl" },
+  { 0x0066F320, 8, { 0x8B, 0x54, 0x24, 0x08, 0x8B, 0x42, 0x08, 0x85 }, "blockedNodeMap erase (out it, node, slot) thiscall ret 0xC" },
+  { 0x00B34440, 8, { 0x8B, 0x44, 0x24, 0x08, 0x83, 0xEC, 0x08, 0x53 }, "blockedNodeMap insert (out it, pair, dummy) thiscall ret 0xC" },
+  { 0x006703B7, 5, { 0xE8, 0x84, 0x08, 0xE7, 0xFF }, "shoreline insert: call 0x4E0C40" },
+  { 0x006704E6, 12, { 0x8B, 0x46, 0x40, 0x8D, 0x8E, 0xA0, 0x07, 0x00, 0x00, 0x89, 0x46, 0x18 }, "shoreline size +0x40 copied to G+0x18" },
 };
 static int g_gridShape;
 static const int kShapeN = (int)(sizeof kShape / sizeof kShape[0]);
@@ -2260,6 +2275,7 @@ static Cost g_cost;
 // oneWay: 0 identity or round trip, 1 slide, 2 slide dry run (stops after the precheck)
 static int Session(int dx, int dz, int oneWay) {
   if (SplitWaitIdle() < 0) { Log("RESULT REFUSED split-r-pending: the last run's R-set did not finish in %.0f ms (main thread not running frames)", kCeilingMs); return -6; }
+  GkFree();   // §8.8.30: erase records live for one run
   RunState& r = g_r; memset(&r, 0, sizeof r); r.lastAtomic = -1; g_mis = 0; g_nSnap = 0; r.oneWay = oneWay;
   memset(&g_sc, 0, sizeof g_sc); g_holdMs = 0;
   const char* why = NULL;
@@ -2428,10 +2444,12 @@ static int Session(int dx, int dz, int oneWay) {
     }
     if (*(volatile BYTE*)(DWORD_PTR)(wm + 0x46)) { Log("RESULT REFUSED routing-rebuild-pending: WM+0x46 is set (EA rebuilds the whole routing graph at the next save, R-6); nothing written"); return -12; }
     SeamScan(R, w, h, &r.seamBad0, &r.seamAlias);
-    int gs = 0, gb = 0;
-    if (r.G) { ShoreWalk(r.G, 0, w, h, dx / 32, dz / 32, &gs, NULL); BlockedRekey(r.G, 0, (int)RD(r.G + 4), (int)RD(r.G + 8), dx / 4, dz / 4, &gb, NULL); }
-    Log("precheck slide P3: seam bounds scan bad %d, aliasing %d; seam stash %d; G keys %s, in the dropped column: shoreline %d, blocked %d", r.seamBad0, r.seamAlias, g_nSeam, r.G ? "on" : "off", gs, gb);
-    if (gs || gb) { Log("RESULT REFUSED grid-keys-in-dropped-column: shoreline %d, blocked %d (EA's erase not called); nothing written", gs, gb); return -13; }
+    // §8.8.30: G entries of the dropped column are erased in pass Rt (EA's primitives) and re-inserted by the rollback;
+    // the refusal stays only for maps of unexpected shape (a walk failed or a count differs from the size field)
+    int gs = 0, gr = 0, gb = 0, gShape = r.G ? GkCount(r.G, w, h, dx / 32, dz / 32, dx / 4, dz / 4, &gs, &gr, &gb) : 0;
+    Log("precheck slide P3: seam bounds scan bad %d, aliasing %d; seam stash %d; G keys %s, in the dropped column (erased in pass Rt): shoreline %d, reverse shoreline %d, blocked %d%s",
+        r.seamBad0, r.seamAlias, g_nSeam, r.G ? "on" : "off", gs, gr, gb, gShape < 0 ? ", map shape BAD" : "");
+    if (gShape < 0) { Log("RESULT REFUSED grid-keys-in-dropped-column: G map of unexpected shape (walk or size field; safety net); nothing written"); return -13; }
     if (un) { Log("RESULT REFUSED one-way-unmapped: %d holders would stay in the old frame; nothing written", un); return -10; }
     if (oneWay == 2) { Log("RESULT CHECKED slide step (%d, %d): the precheck passes; nothing written (dry run)", dx, dz); return -11; }
   }
@@ -2496,7 +2514,7 @@ static int Session(int dx, int dz, int oneWay) {
   if (oneWay) Log("slide: routing chunks cleared %d (entered column empty, colours flooded), camera velocities zeroed %d", r.cleared, r.velZeroed);
   if (ran && !mis && drops == drops0 && !r.workerWoke) {
     if (oneWay) {
-      SeamCommit(); g_shift[0] += dx; g_shift[1] += dz; g_epoch++; g_fp = FpOf(R, w * h); g_fpSet = 1;
+      SeamCommit(); GkFree(); g_shift[0] += dx; g_shift[1] += dz; g_epoch++; g_fp = FpOf(R, w * h); g_fpSet = 1;
       RouteMarkChanged(rw);   // R is rotated: EA's next save must carry it
       Log("window: shift (%d, %d), epoch %ld, seam stash %d records (taken %ld, restored %ld, dropped %ld)", g_shift[0], g_shift[1], g_epoch, g_nSeam, g_seamTaken, g_seamRestored, g_seamDropped);
     }
@@ -2767,6 +2785,8 @@ static DWORD WINAPI Boot(LPVOID) {
   g_beforeL = BeforeL; g_afterL = AfterL;
   g_now = QpcNow; g_reinsert = EaReinsert; g_lotMoved = EaLotMoved; g_lockEnter = EaLockEnter; g_lockLeave = EaLockLeave;
   g_modelWrite = EaModelWrite; g_elemFix = EaElemFix; g_flood = EaFlood; g_closedInit = EaClosedInit; g_fpClear = EaFpClear;
+  g_gkRbErase = (void(__cdecl*)(DWORD, DWORD))(DWORD_PTR)0x004E0E20; g_gkRbInsert = (void(__cdecl*)(DWORD, DWORD, DWORD, int))(DWORD_PTR)0x004E0C40;
+  g_gkAlloc = EaGkAlloc; g_gkFree = (void(__cdecl*)(DWORD))(DWORD_PTR)aEaFree; g_gkBlkErase = EaBlkErase; g_gkBlkInsert = EaBlkInsert;   // §8.8.30
   g_rcVt[0] = aAddRef; g_rcVt[1] = aRelease; g_rcVt[2] = (DWORD)(DWORD_PTR)RcDtor; g_rcVt[3] = aQuery; g_rcVt[4] = (DWORD)(DWORD_PTR)RcRun;
   g_rc.vt = g_rcVt; g_rc.ref = 1;                // our own reference: EA's Release never reaches 0
   g_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
