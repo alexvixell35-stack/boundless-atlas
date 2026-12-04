@@ -3053,7 +3053,7 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
   edge, then released; household hold < 10 s; prefetch hits.
 
 **Built 2026-12-04 (branch `feature/progressive-fog-gate-1204`; offline, no game run): steps 4, 5, 6 and 7c.** Script
-half `Fog.cs`, pure part `FogCore.cs` (self-check `tools/selftest/fog`, 43 checks), native half `rings.cpp`
+half `Fog.cs`, pure part `FogCore.cs` (self-check `tools/selftest/fog`, 56 checks after the gap fixes), native half `rings.cpp`
 (`kFogVersion` 1). All switches default 0, read back by `atlas:fog stages start version 1 FogStages=.. CrossGate=..
 Prefetch=.. tile 2048 m`.
 - **Pending** = a born lot still empty (the one in flight included), the P1 dropped lot, or a 2048 m window tile
@@ -3076,9 +3076,20 @@ Prefetch=.. tile 2048 m`.
   selected and unknown-scope Sims: never failed, never moved; the lot jumps the load queue at once, top priority
   (loader A hurried) after 10 s, the route goes as in vanilla after 30 s. NPCs: after 60 s the route fails through EA's
   `ExitReason.RouteFailed` and they replan. A cancel, reset, save or travel ends a hold. Lines: `Edge hold: sim 0x<id>
-  lot 0x<id> household=<0|1> tile <tx>,<tz> why=lot|terrain held`, `... top priority after N ms`, `... released|gave
-  up|ceiling|ended (...) after N ms`. Shortcuts: only the route's end is checked (not a path through a pending tile);
-  boats are not gated; a save taken during a hold keeps the hook's frame (as BlockedUse's, docs/242 of s3).
+  lot 0x<id> household=<0|1> tile <tx>,<tz> why=lot|terrain held path A/L m`, `... walks to the edge (N m) then waits`,
+  `... top priority after N ms`, `... released|gave up|ceiling|ended (...) after N ms`. A save taken during a hold keeps
+  the hook's frame (as BlockedUse's, docs/242 of s3).
+- **Gap fixes (2026-12-04, branch `bugfix/fog-gate-path-boats-1204`):** (1) the whole path is checked, not only its end:
+  samples every 4 m along the pathway (`FogCore.FirstBlocked`; pending lots by their corners, tiles by the 2048 m grid);
+  the first pending tile or lot the Sim is not already in holds the route. A walking Sim first walks its own way to 3 m
+  before it (only when that is more than 8 m away), waits there, and its route is replanned from where it stands (as EA
+  replans after a push); the new path is checked again (at most 8 rounds). (2) Boats (`BoatRoutingComponent.DoRoute`)
+  and houseboats (`Houseboat.DoRoute(Sim, Route)`) are gated like cars: the driver waits where the vehicle stands.
+  (3) Chain read-back once per session: `atlas:fog gate chain: chained: ours -> BlockedUse -> EA | chained: BlockedUse ->
+  ours -> EA | alone (...) | NOT CHAINED: ... | UNKNOWN (...); hooks sim in, car in, boat in, houseboat in`, from the IL
+  reflection shows on `SimRoutingComponent.DoRoute` and the four hook / stub methods (`FogCore.ChainState`, self-checked);
+  whether Mono's reflection shows the swapped IL is not proven (then UNKNOWN). Gate calls on the `atlas:fog quit` line
+  and `Fog.Status()` `hookCalls`.
 - **`[Rings] Prefetch`** (step 6): pending terrain tiles first (the nearest offered to the producer by
   `AtlasFogNextTerrain`), then pending born lots on ready ground within 3 x FarM of the camera or a household Sim,
   nearest first, paged in by `Born.Tick` as speculative work (`predict fog prefetch`; live, unpaused, no rebase, map

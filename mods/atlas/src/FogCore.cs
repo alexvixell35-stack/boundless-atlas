@@ -62,6 +62,52 @@ namespace Atlas
             return heldMs >= kNpcGiveUpMs ? kGiveUp : kHold;
         }
 
+        // ---- the route's path (gap fix 2026-12-04: not only its end) ----
+        public const float kPathStepM = 4f;       // sample spacing along the pathway
+        public const float kApproachMinM = 8f;    // a Sim walks to the edge only when it is farther than this
+        public const float kEdgeBackM = 3f;       // and stops this far before it
+        public sealed class Area { public ulong Lot; public float[] Xs, Zs; }   // a pending lot's corners
+        public delegate bool TilePending(int tx, int tz);
+
+        // The first sample (index into px / pz, 0 = where the Sim stands) that enters pending content the Sim is not already
+        // in: a terrain-pending tile other than the start tile, or a pending lot other than one the start lies on. -1 none.
+        public static int FirstBlocked(float[] px, float[] pz, int n, TilePending tile, List<Area> lots, out ulong lot, out bool terrain)
+        {
+            lot = 0; terrain = false;
+            if (n <= 0) return -1;
+            int sx = Tile(px[0]), sz = Tile(pz[0]);
+            List<Area> here = new List<Area>();
+            foreach (Area a in lots) if (LotFootprint.RectDist(a.Xs, a.Zs, px[0], pz[0]) == 0f) here.Add(a);
+            for (int i = 1; i < n; i++)
+            {
+                int tx = Tile(px[i]), tz = Tile(pz[i]);
+                if ((tx != sx || tz != sz) && tile(tx, tz)) { terrain = true; return i; }
+                foreach (Area a in lots)
+                    if (!here.Contains(a) && LotFootprint.RectDist(a.Xs, a.Zs, px[i], pz[i]) == 0f) { lot = a.Lot; return i; }
+            }
+            return -1;
+        }
+
+        // ---- the DoRoute swap chain read-back (ts3fixes BlockedUse swaps SimRoutingComponent.DoRoute too) ----
+        static bool Same(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+        // IL as reflection shows it after both swaps: the target method, our hook and stub, BlockedUse's hook and stub (null
+        // when ts3fixes is not loaded). Order of the chain, or why it cannot be told.
+        public static string ChainState(byte[] target, byte[] ourHook, byte[] ourStub, byte[] buHook, byte[] buStub)
+        {
+            bool ours = Same(target, ourHook), bu = buHook != null && Same(target, buHook);
+            if (buHook == null) return ours ? "alone (ts3fixes BlockedUse not loaded): ours -> EA" : "UNKNOWN (reflection shows neither hook on DoRoute)";
+            if (ours && Same(ourStub, buHook)) return "chained: ours -> BlockedUse -> EA";
+            if (bu && Same(buStub, ourHook)) return "chained: BlockedUse -> ours -> EA";
+            if (ours) return "NOT CHAINED: ours -> EA, BlockedUse not reached (its swap refused or not made)";
+            if (bu) return "NOT CHAINED: BlockedUse -> EA, ours not reached";
+            return "UNKNOWN (reflection shows neither hook on DoRoute)";
+        }
+
         // ---- prefetch: terrain first, then lots, nearest first ----
         public sealed class Want
         {

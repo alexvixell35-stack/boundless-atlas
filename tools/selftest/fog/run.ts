@@ -12,5 +12,5 @@ const out = join(ROOT, 'mods', 'atlas', 'out', 'selftest');
 mkdirSync(out, { recursive: true });
 const exe = join(out, 'fog-test.exe');
 execFileSync(CSC, ['/nologo', '/optimize+', '/platform:x86', '/langversion:5', '/warnaserror+', `/out:${exe}`,
-  join(import.meta.dirname, 'FogTest.cs'), join(ROOT, 'mods', 'atlas', 'src', 'FogCore.cs')], { stdio: 'inherit' });
+  join(import.meta.dirname, 'FogTest.cs'), join(ROOT, 'mods', 'atlas', 'src', 'FogCore.cs'), join(ROOT, 'mods', 'atlas', 'src', 'LotFootprint.cs')], { stdio: 'inherit' });
 execFileSync(exe, [], { stdio: 'inherit' });

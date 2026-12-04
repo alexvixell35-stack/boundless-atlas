@@ -14,8 +14,11 @@
 // route. Household, selected and unknown-scope Sims: the lot jumps the load queue at once, is hurried (top priority)
 // after 10 s, and the route goes as in vanilla after 30 s; never failed by us. NPCs: the lot jumps the queue; after 60 s
 // their route fails through EA's own exit reason and they replan. A save, travel, cancel or reset ends a hold at once.
-// shortcut: only the route's end is checked, not a path that passes through a pending tile to a ready one; upgrade with
-// the route's segment points if the queue shows such a hold-less crossing. Boats (BoatRoutingComponent) are not gated.
+// The whole path is checked (samples every 4 m, FogCore.FirstBlocked): the first pending tile or lot on the way holds the
+// route; a Sim (not a vehicle) first walks its own way to 3 m before it, then waits, then its route is replanned from
+// there. Cars, boats (BoatRoutingComponent) and houseboats (Houseboat.DoRoute) are gated like cars: the driver waits
+// where the vehicle stands. Once per session the chain on SimRoutingComponent.DoRoute with ts3fixes BlockedUse is read
+// back ("atlas:fog gate chain: ...").
 //
 // Prefetch (Prefetch=1): pending terrain tiles first (the nearest is offered to the producer, AtlasFogNextTerrain), then
 // the nearest pending born lots within 3 x FarM of the camera or a household Sim, paged in by Born.Tick as speculative
@@ -65,11 +68,40 @@ namespace Atlas
             if (gate != 1) { sHookState = "off"; return; }
             string a = FreezeSwap.Patch(typeof(SimRoutingComponent), "DoRoute", new Type[] { typeof(Route) }, typeof(FgSimRouteHook), "DoRouteHook", "DoRouteOrig");
             string b = FreezeSwap.Patch(typeof(CarRoutingComponent), "DoRoute", new Type[] { typeof(Route) }, typeof(FgCarRouteHook), "DoRouteHook", "DoRouteOrig");
-            sHooked = a == null;   // the Sim hook is the gate; the car hook only adds driving
-            sHookState = "sim " + (a == null ? "in" : "REFUSED " + a) + ", car " + (b == null ? "in" : "REFUSED " + b);
+            string c = FreezeSwap.Patch(typeof(BoatRoutingComponent), "DoRoute", new Type[] { typeof(Route) }, typeof(FgBoatRouteHook), "DoRouteHook", "DoRouteOrig");
+            string d = FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Island.Houseboat), "DoRoute", new Type[] { typeof(Sim), typeof(Route) }, typeof(FgHouseboatRouteHook), "DoRouteHook", "DoRouteOrig");
+            sHooked = a == null;   // the Sim hook is the gate; the others add driving and sailing
+            sHookState = "sim " + In(a) + ", car " + In(b) + ", boat " + In(c) + ", houseboat " + In(d);
             Say("atlas:fog gate " + kBuild + " hooks " + sHookState + (sHooked ? "" : " (CrossGate stays off: no route is held)"));
         }
         public static void BootLate() { if (!sBooted) Boot(); }
+        static string In(string refused) { return refused == null ? "in" : "REFUSED " + refused; }
+
+        // once per session, at the first update (every swap of the session is in by then): which hooks reflection shows on
+        // SimRoutingComponent.DoRoute and in what order with ts3fixes BlockedUse (FogCore.ChainState)
+        static bool sChainSaid;
+        static void ChainReadBack()
+        {
+            if (sChainSaid || !sHooked) return;
+            sChainSaid = true;
+            try
+            {
+                const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+                Type bu = null;
+                foreach (System.Reflection.Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+                    if ((bu = asm.GetType("Ts3Fixes.Fixes+BuRouteHook")) != null) break;
+                byte[] target = Il(typeof(SimRoutingComponent).GetMethod("DoRoute", all, null, new Type[] { typeof(Route) }, null));   // swap-safe: only its IL is read (GetMethodBody), never invoked
+                string state = FogCore.ChainState(target, Il(typeof(FgSimRouteHook).GetMethod("DoRouteHook", all)), Il(typeof(FgSimRouteHook).GetMethod("DoRouteOrig", all)),
+                    bu == null ? null : Il(bu.GetMethod("RouteHook", all)), bu == null ? null : Il(bu.GetMethod("RouteOrig", all)));
+                Say("atlas:fog gate chain: " + state + "; hooks " + sHookState);
+            }
+            catch (Exception e) { Say("atlas:fog gate chain: UNKNOWN (" + e.GetType().Name + ")"); }
+        }
+        static byte[] Il(System.Reflection.MethodInfo m)
+        {
+            System.Reflection.MethodBody b = m == null ? null : m.GetMethodBody();
+            return b == null ? null : b.GetILAsByteArray();
+        }
 
         // ---- per pager update ----
         internal static void Update(int live)
@@ -78,6 +110,7 @@ namespace Atlas
             sStages = (live & kBitStages) != 0; sPrefetch = (live & kBitPrefetch) != 0;
             sGate = sHooked && (live & kBitGate) != 0;
             if ((live & (kBitStages | kBitGate | kBitPrefetch)) == 0) return;
+            ChainReadBack();
             try
             {
                 if (!GameStates.IsLiveState || GameStates.IsTravelling) return;   // stages keep their last state
@@ -87,7 +120,7 @@ namespace Atlas
                 int n = RingsNative.FogTiles();
                 for (int i = 0; i < n; i++)
                     sT.Tile(RingsNative.FogTileAt(i, 0), RingsNative.FogTileAt(i, 1), RingsNative.FogTileAt(i, 2) == 1, RingsNative.FogTileAt(i, 3), RingsNative.FogTileAt(i, 4));
-                sCentre.Clear();
+                sCentre.Clear(); sAreas.Clear();
                 List<Lot> wantLots = new List<Lot>();
                 foreach (object o in LotManager.AllLots)
                 {
@@ -96,7 +129,7 @@ namespace Atlas
                     Vector3 c = lot.GetCenterPosition();
                     bool p = pending.ContainsKey(lot.LotId);
                     sT.Lot(lot.LotId, FogCore.Tile(c.x), FogCore.Tile(c.z), p);
-                    if (p) { sCentre[lot.LotId] = c; wantLots.Add(lot); }
+                    if (p) { sCentre[lot.LotId] = c; wantLots.Add(lot); AddArea(lot); }
                 }
                 List<string> lines = new List<string>();
                 sT.Commit(Now(), lines);
@@ -110,6 +143,21 @@ namespace Atlas
                 else { sPrefetchLots.Clear(); RingsNative.FogNext(0, 0, 0); }
             }
             catch (Exception e) { Fault("update", e); }
+        }
+
+        // pending lots' corners for the path check (FogCore.FirstBlocked); a lot without corners is caught at the route's end
+        static readonly List<FogCore.Area> sAreas = new List<FogCore.Area>();
+        static void AddArea(Lot lot)
+        {
+            try
+            {
+                Corners k = lot.Corners;
+                if (k == null) return;
+                FogCore.Area a = new FogCore.Area(); a.Lot = lot.LotId; a.Xs = new float[4]; a.Zs = new float[4];
+                for (int i = 0; i < 4; i++) { Vector3 q = k[i]; a.Xs[i] = q.x; a.Zs[i] = q.z; }
+                sAreas.Add(a);
+            }
+            catch (Exception) { }
         }
 
         // born lots still empty (the one in flight included) and the P1 dropped lot
@@ -145,7 +193,7 @@ namespace Atlas
         }
 
         // ---- crossing gate ----
-        sealed class Held { public ulong Lot; public int Tx, Tz; public bool Household, Top; public int T0; }
+        sealed class Held { public ulong Lot; public int Tx, Tz, AtM, LenM, HeldMs; public bool Household, Top, Terrain, Approached; public int T0; public Route Edge; }
         static readonly Dictionary<ulong, Held> sHeld = new Dictionary<ulong, Held>();   // by Sim object id
 
         static bool Waited(ulong lotId) { foreach (Held h in sHeld.Values) if (h.Lot == lotId) return true; return false; }
@@ -170,62 +218,122 @@ namespace Atlas
             if (household || ++sNpcLines <= kNpcLines) Say(line); else sNpcQuiet++;
         }
 
-        // From the DoRoute hooks, on the Sim's own task: 0 = run the route, -1 = the route fails (an NPC gave up).
-        internal static int Hold(Sim sim, Route r)
+        // Hold results for the DoRoute hooks (they loop on Hold, at most kRounds times, then run the route)
+        internal const int kRun = 0, kFail = -1, kRecheck = 1, kApproach = 2, kRounds = 8;
+        internal static int sHookCalls;
+        // the walk to the edge threw (a reset): the hold record goes, counted on the tile
+        internal static void Drop(Sim sim)
         {
-            if (!sGate || sim == null || r == null) return 0;
-            Held h = null; int act = FogCore.kGo, held = 0; string end = null;
-            ulong simId = 0, lotId = 0; int tx = 0, tz = 0;
+            Held h;
+            try { if (sim != null && sHeld.TryGetValue(sim.ObjectId.Value, out h)) { sHeld.Remove(sim.ObjectId.Value); sT.Hold(h.Tx, h.Tz, h.HeldMs, h.Household); } } catch (Exception) { }
+        }
+        // vehicles: false = the route fails (an NPC driver gave up)
+        internal static bool HoldVehicle(Sim driver, Route r)
+        {
+            for (int k = 0; k < kRounds; k++)
+            {
+                Route edge;
+                int g = Hold(driver, r, false, out edge);
+                if (g == kFail) return false;
+                if (g == kRun) return true;
+            }
+            return true;
+        }
+
+        // The route's path, sampled every FogCore.kPathStepM from where the Sim stands to the end (index 0 = the Sim)
+        static int Samples(Sim sim, Route r, out float[] px, out float[] pz, out float step)
+        {
+            float len = r.GetRouteLength();
+            int n = len > 0f ? Math.Min(512, (int)Math.Ceiling(len / FogCore.kPathStepM) + 1) : 1;
+            step = n > 1 ? len / (n - 1) : 0f;
+            px = new float[n + 1]; pz = new float[n + 1];
+            Vector3 at = sim.Position; px[0] = at.x; pz[0] = at.z;
+            Vector3 tan = Vector3.UnitX; int node = 0;
+            for (int i = 1; i < n; i++) { Vector3 p = r.GetPointAtDistanceOnPathway(i * step, ref tan, ref node); px[i] = p.x; pz[i] = p.z; }
+            Vector3 dest;
+            if (r.GetDestPoint(out dest)) { px[n] = dest.x; pz[n] = dest.z; n++; }   // the end itself, even when the path is short
+            return n;
+        }
+
+        // From the DoRoute hooks, on the Sim's own task. kRun: run the route. kFail: an NPC gave up (the route fails).
+        // kApproach: run `edge` first (the Sim walks its own way to 3 m before the pending content), then call again.
+        // kRecheck: held and released, the route was replanned; call again to check the new path.
+        internal static int Hold(Sim sim, Route r, bool mayApproach, out Route edge)
+        {
+            edge = null;
+            if (!sGate || sim == null || r == null) return kRun;
+            Held h = null; int act = FogCore.kGo; string end = null; ulong simId = 0;
             try
             {
-                if (sim.HasBeenDestroyed || !r.PlanResult.Succeeded()) return 0;   // EA's failure path owns a failed plan
-                Vector3 dest;
-                if (!r.GetDestPoint(out dest)) return 0;
-                Lot lot = LotManager.GetLotAtPoint(dest);
-                lotId = lot != null && !lot.IsWorldLot ? lot.LotId : 0;
-                tx = FogCore.Tile(dest.x); tz = FogCore.Tile(dest.z);
-                Vector3 at = sim.Position;
-                bool inTile = FogCore.Tile(at.x) == tx && FogCore.Tile(at.z) == tz, onLot = lot != null && sim.LotCurrent == lot;
-                bool hh = HouseholdOf(sim);
+                if (sim.HasBeenDestroyed || !r.PlanResult.Succeeded()) return kRun;   // EA's failure path owns a failed plan
                 simId = sim.ObjectId.Value;
-                bool lotPending = PendingNow(lotId), terrainPending = sT.TerrainPending(tx, tz);
-                sT.Need(lotId, tx, tz, lotPending, terrainPending);
+                if (!sHeld.TryGetValue(simId, out h)) h = null;
+                if (h != null && ReferenceEquals(r, h.Edge)) return kRun;   // the walk to the edge re-enters this hook: it runs
+                if (h != null && h.Edge == null && !h.Approached) h = null;   // shortcut: a stale record (no live hold) is replaced
+                if (h == null)
+                {
+                    sHookCalls++;
+                    float[] px, pz; float step;
+                    int n = Samples(sim, r, out px, out pz, out step);
+                    ulong lot; bool terrain;
+                    int i = FogCore.FirstBlocked(px, pz, n, sT.TerrainPending, sAreas, out lot, out terrain);
+                    Vector3 dest;
+                    ulong destLot = 0;
+                    if (r.GetDestPoint(out dest)) { Lot dl = LotManager.GetLotAtPoint(dest); destLot = dl != null && !dl.IsWorldLot ? dl.LotId : 0; }
+                    bool destPending = PendingNow(destLot);
+                    sT.Need(destLot, FogCore.Tile(px[n - 1]), FogCore.Tile(pz[n - 1]), destPending, sT.TerrainPending(FogCore.Tile(px[n - 1]), FogCore.Tile(pz[n - 1])));
+                    if (i < 0 && destPending && (sim.LotCurrent == null || sim.LotCurrent.LotId != destLot)) { i = n - 1; lot = destLot; terrain = false; }   // a pending end lot without corners in the area table
+                    if (i < 0) return kRun;
+                    h = new Held(); h.Lot = terrain ? 0 : lot; h.Terrain = terrain; h.Tx = FogCore.Tile(px[i]); h.Tz = FogCore.Tile(pz[i]);
+                    h.Household = HouseholdOf(sim); h.T0 = Now(); h.AtM = (int)(Math.Min(i, n - 1) * step); h.LenM = (int)r.GetRouteLength();
+                    sHeld[simId] = h;
+                    HoldLine(h.Household, Who(simId, h) + " tile " + FogCore.TileName(h.Tx, h.Tz) + " why=" + (terrain ? "terrain" : "lot") + " held path " + h.AtM + "/" + h.LenM + " m");
+                    if (mayApproach && h.AtM > FogCore.kApproachMinM)
+                    {
+                        Vector3 tan = Vector3.UnitX; int node = 0;
+                        Vector3 p = r.GetPointAtDistanceOnPathway(h.AtM - FogCore.kEdgeBackM, ref tan, ref node);
+                        Route e = sim.CreateRoute();
+                        if (e != null && e.PlanToPoint(p).Succeeded())
+                        {
+                            h.Approached = true; h.Edge = e; edge = e;
+                            HoldLine(h.Household, Who(simId, h) + " walks to the edge (" + (int)(h.AtM - FogCore.kEdgeBackM) + " m) then waits");
+                            return kApproach;
+                        }
+                    }
+                }
+                h.Edge = null;   // back from the walk to the edge (or none): the wait starts
                 int last = Now();
                 while (true)
                 {
-                    act = FogCore.Gate(terrainPending, inTile, lotPending, onLot, hh, held);
+                    bool lotPending = h.Lot != 0 && PendingNow(h.Lot), terrainPending = h.Terrain && sT.TerrainPending(h.Tx, h.Tz);
+                    act = FogCore.Gate(terrainPending, false, lotPending, false, h.Household, h.HeldMs);
                     if (act != FogCore.kHold && act != FogCore.kTop) break;
-                    string who = "Edge hold: sim 0x" + simId.ToString("X16") + " lot 0x" + lotId.ToString("X16") + " household=" + (hh ? 1 : 0);
-                    if (h == null)
-                    {
-                        h = new Held(); h.Lot = lotId; h.Tx = tx; h.Tz = tz; h.Household = hh; h.T0 = last;
-                        sHeld[simId] = h;
-                        HoldLine(hh, who + " tile " + FogCore.TileName(tx, tz) + " why=" + (terrainPending && !inTile ? "terrain" : "lot") + " held");
-                    }
-                    if (act == FogCore.kTop && !h.Top) { h.Top = true; HoldLine(hh, who + " top priority after " + held + " ms"); }
+                    if (act == FogCore.kTop && !h.Top) { h.Top = true; HoldLine(h.Household, Who(simId, h) + " top priority after " + h.HeldMs + " ms"); }
                     if (!sGate || sim.HasBeenDestroyed || sim.HasExitReason() || !GameStates.IsLiveState || SaveOrTravel()) { end = "ended (cancel, save, travel or gate off)"; act = FogCore.kGo; break; }
                     Simulator.Sleep(10);
                     int now = Now();
-                    held += Math.Min(Math.Max(0, unchecked(now - last)), 1000);   // a pause is not counted as waiting
+                    h.HeldMs += Math.Min(Math.Max(0, unchecked(now - last)), 1000);   // a pause is not counted as waiting
                     last = now;
-                    lotPending = PendingNow(lotId); terrainPending = sT.TerrainPending(tx, tz);
                 }
             }
             catch (Exception e) { Fault("hold", e); end = "ended (fault)"; act = FogCore.kGo; }
-            if (h == null) return 0;
+            if (h == null) return kRun;
             sHeld.Remove(simId);
-            sT.Hold(tx, tz, held, h.Household);
+            sT.Hold(h.Tx, h.Tz, h.HeldMs, h.Household);
             if (end == null) end = act == FogCore.kGiveUp ? "gave up" : act == FogCore.kCeiling ? "ceiling" : "released";
-            HoldLine(h.Household, "Edge hold: sim 0x" + simId.ToString("X16") + " lot 0x" + lotId.ToString("X16") + " household=" + (h.Household ? 1 : 0) + " " + end + " after " + held + " ms"
+            HoldLine(h.Household, Who(simId, h) + " " + end + " after " + h.HeldMs + " ms"
                 + (act == FogCore.kGiveUp ? " (route fails, NPC replans)" : act == FogCore.kCeiling ? " (route goes as in vanilla)" : ""));
             try
             {
-                if (act == FogCore.kGiveUp) { sim.AddExitReason(ExitReason.RouteFailed); return -1; }
-                if (end == "released") r.Replan();   // the lot or ground changed while the Sim waited; a failed replan takes EA's failure path
+                if (act == FogCore.kGiveUp) { sim.AddExitReason(ExitReason.RouteFailed); return kFail; }
+                // the lot or ground changed while the Sim waited, or it walked to the edge: replan from where it stands, as EA
+                // does after a push (SimRoutingComponent.DoRoute); a failed replan takes EA's failure path
+                if (end == "released" || h.Approached) r.Replan();
             }
             catch (Exception e) { Fault("hold-end", e); }
-            return 0;
+            return end == "released" ? kRecheck : kRun;
         }
+        static string Who(ulong simId, Held h) { return "Edge hold: sim 0x" + simId.ToString("X16") + " lot 0x" + h.Lot.ToString("X16") + " household=" + (h.Household ? 1 : 0); }
 
         // 7c: a lot a Sim waits to enter jumps Born's load queue (household holds first, the top-priority ones first)
         internal static ulong QueueJump(out string why)
@@ -378,15 +486,15 @@ namespace Atlas
         }
 
         // ---- world start / quit, status ----
-        internal static void WorldStart() { CloudsClear(null); sT.Clear(); sHeld.Clear(); sPrefetchLots.Clear(); sCentre.Clear(); sNpcLines = 0; sAheadLot = 0; }
+        internal static void WorldStart() { CloudsClear(null); sT.Clear(); sHeld.Clear(); sPrefetchLots.Clear(); sCentre.Clear(); sAreas.Clear(); sNpcLines = 0; sAheadLot = 0; }
         internal static void Quit()
         {
-            if (sT.Holds + sT.Hits > 0 || sHeld.Count > 0 || sNpcQuiet > 0)
-                Say("atlas:fog quit: edge holds " + sT.Holds + " (" + (long)sT.HoldMs + " ms, household max " + sT.HhMaxMs + " ms), prefetch hits " + sT.Hits
+            if (sT.Holds + sT.Hits + sHookCalls > 0 || sHeld.Count > 0 || sNpcQuiet > 0)
+                Say("atlas:fog quit: gate checks " + sHookCalls + ", edge holds " + sT.Holds + " (" + (long)sT.HoldMs + " ms, household max " + sT.HhMaxMs + " ms), prefetch hits " + sT.Hits
                     + ", still held " + sHeld.Count + ", NPC hold lines not written " + sNpcQuiet + ", tiles tracked " + sT.TilesTracked);
             sGate = false;
             CloudsClear("world-quit");
-            sT.Clear(); sHeld.Clear(); sPrefetchLots.Clear(); sCentre.Clear(); sNpcQuiet = 0; sAheadLot = 0;
+            sT.Clear(); sHeld.Clear(); sPrefetchLots.Clear(); sCentre.Clear(); sAreas.Clear(); sNpcQuiet = 0; sAheadLot = 0; sHookCalls = 0;
         }
 
         // harness: counters
@@ -395,17 +503,32 @@ namespace Atlas
             Dictionary<string, object> r = new Dictionary<string, object>();
             r["build"] = kBuild; r["hooks"] = sHookState; r["gate"] = sGate; r["stages"] = sStages; r["prefetch"] = sPrefetch;
             r["holds"] = sT.Holds; r["holdMs"] = (long)sT.HoldMs; r["householdMaxMs"] = sT.HhMaxMs; r["prefetchHits"] = sT.Hits;
-            r["held"] = sHeld.Count; r["clouds"] = sFx.Count; r["tiles"] = sT.TilesTracked; r["faults"] = sFaults;
+            r["held"] = sHeld.Count; r["hookCalls"] = sHookCalls; r["clouds"] = sFx.Count; r["tiles"] = sT.TilesTracked; r["faults"] = sFaults;
             return r;
         }
     }
 
-    // CrossGate swaps (Fog.Boot). `this` is the real component; the stubs get EA's (or the previous swap's) body.
+    // CrossGate swaps (Fog.Boot). `this` is the real component; the stubs get EA's (or the previous swap's) body. Each hook
+    // loops on Fog.Hold (at most Fog.kRounds): a Sim may first walk to the edge (kApproach), a released route is replanned
+    // and its new path checked again (kRecheck). Vehicles never approach: the driver waits where the vehicle stands.
     public class FgSimRouteHook
     {
         public bool DoRouteHook(Route r)
         {
-            if (Fog.sGate && Fog.Hold(((SimRoutingComponent)(object)this).OwnerSim, r) < 0) return false;
+            if (Fog.sGate)
+            {
+                Sim s = ((SimRoutingComponent)(object)this).OwnerSim;
+                for (int k = 0; k < Fog.kRounds; k++)
+                {
+                    Route edge;
+                    int g = Fog.Hold(s, r, true, out edge);
+                    if (g == Fog.kFail) return false;
+                    if (g == Fog.kRun) break;
+                    if (g != Fog.kApproach) continue;
+                    bool walked = false;
+                    try { DoRouteOrig(edge); walked = true; } finally { if (!walked) Fog.Drop(s); }   // a reset during the walk: no hold left behind
+                }
+            }
             return DoRouteOrig(r);
         }
         public bool DoRouteOrig(Route r) { return false; }
@@ -417,10 +540,32 @@ namespace Atlas
             if (Fog.sGate)
             {
                 Vehicle v = ((CarRoutingComponent)(object)this).OwnerVehicle;
-                if (v != null && Fog.Hold(v.Driver, r) < 0) return false;
+                if (v != null && !Fog.HoldVehicle(v.Driver, r)) return false;
             }
             return DoRouteOrig(r);
         }
         public bool DoRouteOrig(Route r) { return false; }
+    }
+    public class FgBoatRouteHook
+    {
+        public bool DoRouteHook(Route r)
+        {
+            if (Fog.sGate)
+            {
+                Sims3.Gameplay.Interfaces.IBoat b = ((BoatRoutingComponent)(object)this).OwnerVehicle;
+                if (b != null && !Fog.HoldVehicle(b.GetDriver(), r)) return false;
+            }
+            return DoRouteOrig(r);
+        }
+        public bool DoRouteOrig(Route r) { return false; }
+    }
+    public class FgHouseboatRouteHook
+    {
+        public bool DoRouteHook(Sim driver, Route r)
+        {
+            if (Fog.sGate && !Fog.HoldVehicle(driver, r)) return false;
+            return DoRouteOrig(driver, r);
+        }
+        public bool DoRouteOrig(Sim driver, Route r) { return false; }
     }
 }

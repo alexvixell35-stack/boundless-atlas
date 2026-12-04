@@ -17,6 +17,19 @@ static class FogTest
         FogCore.Want w = new FogCore.Want(); w.Terrain = terrain; w.Lot = lot; w.Tx = tx; w.Tz = tz; w.Dist = d; w.TilePending = tilePending; return w;
     }
 
+    static FogCore.Area Rect(ulong id, float x0, float z0, float x1, float z1)
+    {
+        FogCore.Area a = new FogCore.Area(); a.Lot = id; a.Xs = new float[] { x0, x1, x1, x0 }; a.Zs = new float[] { z0, z0, z1, z1 }; return a;
+    }
+    static int Line(float x0, float z0, float x1, float z1, float step, out float[] px, out float[] pz)
+    {
+        float len = (float)Math.Sqrt((x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0));
+        int n = (int)Math.Ceiling(len / step) + 1;
+        px = new float[n]; pz = new float[n];
+        for (int i = 0; i < n; i++) { float t = Math.Min(1f, i * step / len); px[i] = x0 + (x1 - x0) * t; pz[i] = z0 + (z1 - z0) * t; }
+        return n;
+    }
+
     static int Main()
     {
         // ---- tiles ----
@@ -108,6 +121,40 @@ static class FogTest
         Check(p.Need(0, 3, 3, false, false) && !p.Need(0, 3, 3, false, false), "a prefetched tile ready when first crossed: one hit, counted once");
         p.PrefetchedTile(4, 4);
         Check(!p.Need(0, 4, 4, false, true) && p.Hits == 1, "a prefetched tile still pending when crossed: no hit");
+
+        // ---- the route's path: hold at the first pending content on the way, not only at the end ----
+        List<FogCore.Area> areas = new List<FogCore.Area>();
+        areas.Add(Rect(0x50, 100, 0, 140, 40));     // a pending lot across the path
+        areas.Add(Rect(0x60, -20, -20, 20, 20));    // a pending lot the Sim stands on
+        Dictionary<long, bool> pendTiles = new Dictionary<long, bool>();
+        FogCore.TilePending tp = delegate(int x, int z) { return pendTiles.ContainsKey(FogCore.Key(x, z)); };
+        float[] px, pz; int n = Line(0, 10, 300, 10, 4f, out px, out pz);
+        ulong blot; bool bterr;
+        int at = FogCore.FirstBlocked(px, pz, n, tp, areas, out blot, out bterr);
+        Check(at > 0 && blot == 0x50 && !bterr && px[at] >= 100f && px[at - 1] < 100f, "a route through a pending lot to a ready end: held at that lot's edge");
+        List<FogCore.Area> none = new List<FogCore.Area>();
+        Check(FogCore.FirstBlocked(px, pz, n, tp, none, out blot, out bterr) == -1, "nothing pending on the way: go");
+        Check(FogCore.FirstBlocked(px, pz, n, tp, new List<FogCore.Area>(new FogCore.Area[] { areas[1] }), out blot, out bterr) == -1, "the pending lot the Sim stands on does not hold it (it walks off)");
+        n = Line(1000, 10, 3000, 10, 4f, out px, out pz);
+        pendTiles[FogCore.Key(1, 0)] = true;
+        at = FogCore.FirstBlocked(px, pz, n, tp, none, out blot, out bterr);
+        Check(at > 0 && bterr && FogCore.Tile(px[at]) == 1 && FogCore.Tile(px[at - 1]) == 0, "a route through a terrain-pending tile to a ready tile beyond: held at the tile edge");
+        n = Line(2100, 10, 2500, 10, 4f, out px, out pz);
+        Check(FogCore.FirstBlocked(px, pz, n, tp, none, out blot, out bterr) == -1, "inside the pending tile already: moving within it goes");
+        n = Line(2100, 10, 4500, 10, 4f, out px, out pz);
+        pendTiles[FogCore.Key(2, 0)] = true;
+        at = FogCore.FirstBlocked(px, pz, n, tp, none, out blot, out bterr);
+        Check(at > 0 && bterr && FogCore.Tile(px[at]) == 2, "leaving a pending tile into another pending tile: held");
+        Check(FogCore.kEdgeBackM < FogCore.kApproachMinM && FogCore.kPathStepM <= FogCore.kEdgeBackM + 1f, "the edge stop lies before the first pending sample");
+
+        // ---- DoRoute swap chain read-back (ts3fixes BlockedUse) ----
+        byte[] ea = { 1, 2, 3 }, ours = { 9, 9 }, buH = { 7, 7, 7 };
+        Check(FogCore.ChainState(ours, ours, ea, null, null).StartsWith("alone"), "ts3fixes absent: ours alone");
+        Check(FogCore.ChainState(ours, ours, buH, buH, ea) == "chained: ours -> BlockedUse -> EA", "BlockedUse first, ours second: ours -> BlockedUse -> EA");
+        Check(FogCore.ChainState(buH, ours, ea, buH, ours) == "chained: BlockedUse -> ours -> EA", "ours first, BlockedUse second: BlockedUse -> ours -> EA");
+        Check(FogCore.ChainState(ours, ours, ea, buH, buH).StartsWith("NOT CHAINED: ours"), "BlockedUse not on the method: reported");
+        Check(FogCore.ChainState(buH, ours, ea, buH, ea).StartsWith("NOT CHAINED: BlockedUse"), "ours not reached: reported");
+        Check(FogCore.ChainState(ea, ours, ea, buH, ea).StartsWith("UNKNOWN"), "reflection shows the image IL: unknown, not claimed");
 
         Console.WriteLine((sFails == 0 ? "PASS" : "FAIL") + " fog self-check: " + sChecks + " checks, " + sFails + " failed");
         return sFails == 0 ? 0 : 1;
