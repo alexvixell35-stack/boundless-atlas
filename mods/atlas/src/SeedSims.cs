@@ -65,7 +65,7 @@ namespace Atlas
         static int sLots = -1, sMembers = -1;  // last generation of this world; -1 none
         static ulong sHash;
         static readonly Dictionary<string, ulong> sSeen = new Dictionary<string, ulong>();  // key|world -> seed at its first load this session
-        static int cReseed, cKeyChanged, cLooksSwapped;
+        static int cReseed, cKeyChanged, cLooksSwapped, sOddIds = -1;
         static int cLoads, cGens, cWrites, cWriteFail, cMissing, cStale, cBad, cVersion, cPgNew, cCollide, cEa, cHousehold, cMatch, cMismatch, cErrors, cLotLines;
 
         // hook-in point (Instantiator): event handlers only, no internal call yet (no race with the native registration)
@@ -150,6 +150,9 @@ namespace Atlas
                 Say("atlas:seed gen world=" + sWorld + " pg=" + st.Pg + " t=" + ticks + " lots=" + c.Lots.Count + " members=" + c.Members
                     + " skip household=" + c.Household + " ea=" + c.Ea + " collide=" + c.Collide + " notResidential=" + c.NotResidential
                     + " hash=" + SeedCore.Hex16(c.Hash) + (c.Refused != null ? " refused=" + c.Refused : ""));
+                int idsAll;
+                sOddIds = OddIds(out idsAll);
+                Say("atlas:seed ids world=" + sWorld + " ids=" + idsAll + " odd=" + sOddIds + " (bit 0 set: generated and promoted, or not from EA's generator)");
                 sSlots = c.Refused == null ? c.Lots : new List<ulong>();
                 sBorn = BornSlots();
                 if (sShadow == 1 || sBake == 1) Say("atlas:seed looks pool pg=" + st.Pg + " " + SeedLooks.Open(st.Pg) + (sBorn.Count > 0 ? ", born-paged virtual slots=" + sBorn.Count : ""));
@@ -179,6 +182,7 @@ namespace Atlas
             r["shadowSwitch"] = sShadow; r["saveSwitch"] = sSave; r["bakeSwitch"] = sBake; r["looks"] = SeedLooks.Status(); r["looksOk"] = SeedLooks.Ready; r["looksMiss"] = SeedLooks.OutfitMisses;
             r["shadow"] = cShadow; r["slots"] = sSlots.Count; r["born"] = sBorn.Count; r["findMiss"] = cFindMiss;
             r["looksSwapped"] = cLooksSwapped; r["looksRecorded"] = sCur != null ? SeedCore.Hex16(sCur.Looks) : "";
+            r["oddIds"] = sOddIds;
             SeedHouse.Fill(r);
             return r;
         }
@@ -312,6 +316,16 @@ namespace Atlas
             if (f == null) throw new MissingFieldException("MiniSimDescription", "sMiniSims");  // cannot see every EA id: refuse
             if (mini != null) foreach (ulong id in mini.Keys) ids[id] = true;
             return ids;
+        }
+
+        // G-252 census: descriptions and mini records that carry bit 0. On a save never run with SeedShadow the count
+        // must be 0 (EA's generator leaves bit 0 clear, s3 docs/361 §6.4 [bit layout read, ids in files unproven]);
+        // later it also counts generated Sims that were promoted. -1 = could not be read.
+        static int OddIds(out int all)
+        {
+            all = 0;
+            try { int n = 0; foreach (ulong id in EaIds().Keys) { all++; if ((id & 1UL) != 0) n++; } return n; }
+            catch (Exception) { return -1; }
         }
 
         static Census Run(ulong seed, int pg, long t)

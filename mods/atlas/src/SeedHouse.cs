@@ -48,6 +48,7 @@ namespace Atlas
         static readonly List<Household> sPending = new List<Household>();                 // evicted, dispose not yet run
         static readonly List<WeakReference> sGone = new List<WeakReference>();            // evicted descriptions and households
         static readonly Dictionary<string, int> sPromoted = new Dictionary<string, int>();
+        static readonly Dictionary<ulong, bool> sMade = new Dictionary<ulong, bool>();     // every id a create of this session set (G-252: the N2 strip scope)
         static int cCreated, cCreateFail, cIdClash, cEvicted, cTraitMiss, cCareerMiss, cPasses, cSaveOutside, cRelStripped, cGateRefused, cSavePromoted, cEvictLeft = -1;
         static bool sToldNoBounds;  // one line per session when the terrain extents could not be read at a save
 
@@ -86,6 +87,7 @@ namespace Atlas
                     // C4: our own test before the setter (MakeUniqueId would replace a duplicate silently)
                     if (!d.IsSimDescriptionIdUnique(m.Id)) { cIdClash++; throw new InvalidOperationException("id clash " + SeedCore.Hex16(m.Id)); }
                     d.SimDescriptionId = m.Id;
+                    sMade[m.Id] = true;
                     if (d.MakeUniqueId() != m.Id) { cIdClash++; throw new InvalidOperationException("id replaced " + SeedCore.Hex16(m.Id)); }
                     d.FirstName = SeedRules.FirstName(m);
                     d.LastName = SeedCore.kLast[spec.Last];
@@ -389,8 +391,8 @@ namespace Atlas
                     if (b == null || a.Key == null) continue;
                     foreach (SimDescription o in new SimDescription[] { a.Key, b })
                     {
-                        bool gen = (o.SimDescriptionId & 1UL) != 0;
-                        if (!gen) continue;  // EA's ids: EA's business
+                        bool gen = SeedRules.StripScope(o.SimDescriptionId, sMade.ContainsKey(o.SimDescriptionId));
+                        if (!gen) continue;  // EA's ids, and every id we did not create this session: EA's business (G-252)
                         int act = SeedRules.RelationAction(saved.ContainsKey(o.SimDescriptionId) || o.Household != null, true, false);
                         if (act == SeedRules.kRelStrip) { if (!strip.Contains(a.Value[b])) strip.Add(a.Value[b]); break; }
                     }
@@ -404,7 +406,7 @@ namespace Atlas
 
         public static void Quit()
         {
-            sLive.Clear(); sPending.Clear(); sGone.Clear(); cEvictLeft = -1;
+            sLive.Clear(); sPending.Clear(); sGone.Clear(); sMade.Clear(); cEvictLeft = -1;
         }
 
         public static string Counters()

@@ -34,6 +34,8 @@ const mutants: [string, string, string, string][] = [
   ['SeedCore.cs', 'state.Pg = hit.Pg; state.Looks = hit.Looks; }\n            else {', 'state.Pg = hit.Pg; }\n            else {', 'a stale file forgets the recorded pool'],
   ['SeedCore.cs', 'Hex(Field(l, "lk"), out w.Looks);', 'Hex(Field(l, "h"), out w.Looks);', 'looks hash read from another field'],
   ['SeedCore.cs', 'kFileVersion = 2, kFileMin = 1;', 'kFileVersion = 2, kFileMin = 2;', 'version-1 readers locked out'],
+  ['SeedRules.cs', 'return (id & 1UL) != 0 && madeThisSession; }', 'return (id & 1UL) != 0; }', 'any odd id is stripped'],
+  ['SeedRules.cs', 'return (id & 1UL) != 0 && madeThisSession; }', 'return madeThisSession; }', 'an even id is stripped'],
 ];
 const srcDir = join(ROOT, 'mods', 'atlas', 'src');
 let caught = 0;

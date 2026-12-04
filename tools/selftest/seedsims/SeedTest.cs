@@ -413,6 +413,10 @@ static class SeedTest
         Check(SeedRules.RelationAction(false, true, true) == SeedRules.kRelPromote, "generated, slot free: promote");
         Check(SeedRules.RelationAction(false, true, false) == SeedRules.kRelStrip, "generated, no slot: strip (last resort)");
         Check(SeedRules.RelationAction(false, false, true) == SeedRules.kRelStrip, "not generated and not in the save: strip");
+        // N2 strip scope (G-252): bit 0 alone never makes a relationship ours to remove
+        Check(SeedRules.StripScope(0x1001UL, true), "an id this session created from G: in scope");
+        Check(!SeedRules.StripScope(0x1001UL, false), "an odd id we did not create (an EA or mod Sim, a dead relative): never stripped");
+        Check(!SeedRules.StripScope(0x1000UL, true) && !SeedRules.StripScope(0x1000UL, false), "an even id is EA's whatever the list says");
     }
 
     // ---- P4: virtual record ----

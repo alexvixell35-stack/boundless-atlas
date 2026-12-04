@@ -76,8 +76,15 @@ Native seed version 2 (`native/atlas/seedsims.cpp`) reads the three switches bac
 - **Pre-save** (order 40, before EA's body): every transient household still listed is promoted (`why=save`): it is in
   this save, so it is EA's from now on (docs/361 §2.3 "near or failed: promoted"). An evict cannot run here: its
   dispose needs a script tick (C6), so far households are evicted only by the hourly pass. Then every relationship
-  whose generated side (id bit 0) is in no household is stripped and counted (`relStripped`, must stay 0; N2 last
-  resort). EA ids are never touched.
+  whose generated side is in no household is stripped and counted (`relStripped`, must stay 0; N2 last resort).
+  "Generated" here is `SeedRules.StripScope` (G-252, 2026-12-04): bit 0 set **and** an id that a create of this
+  session set (`SeedHouse.sMade`). Until then bit 0 alone decided, so a Sim with an odd id and no household that we
+  never made (a dead relative, a Sim from another mod) would have lost its relationships at every save if C4 does not
+  hold for its id. EA ids, and every id we did not create, are never touched.
+- **Id census** (G-252): each load logs `atlas:seed ids world=.. ids=N odd=M`. On a save never run with SeedShadow M
+  must be 0: `SimDescription.MakeUniqueId` takes ids only from `DownloadContent.GenerateGUID` [verified, decompile],
+  whose native generator `0x7CFC00` leaves bit 0 clear [s3 docs/361 §6.4, bit layout read]; ids in shipped worlds,
+  library Sims and other mods' Sims are unproven until this count is read. After a promote M also counts our own Sims.
 - **Born-paged lots** (docs/036): their ids join the slot list as virtual only (never created; answered by
   `Virtual`). The P1 population hash keeps covering the resident slots only, so the regen compare is unchanged.
 - **Virtual record**: `SeedSims.Virtual(id)` gives lot and slot of a generated id at the current tick (bit 0 clear =

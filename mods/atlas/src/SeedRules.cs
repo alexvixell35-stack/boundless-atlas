@@ -225,6 +225,12 @@ namespace Atlas
             return x < x0 - kOutsideSlackM || z < z0 - kOutsideSlackM || x > x1 + kOutsideSlackM || z > z1 + kOutsideSlackM;
         }
 
+        // N2 strip scope (G-252): only an id that this session created from G is ours to strip. Bit 0 alone is no proof:
+        // that EA's generator never sets it is read from the bit layout of 0x7CFC00 (s3 docs/361 §6.4) and is unproven
+        // for ids in shipped worlds, library Sims and Sims made by other mods. A relationship of such a Sim (a dead
+        // relative has no household) must never be removed by us.
+        public static bool StripScope(ulong id, bool madeThisSession) { return (id & 1UL) != 0 && madeThisSession; }
+
         public const int kRelKeep = 0, kRelPromote = 1, kRelStrip = 2;
         public static readonly string[] kRelAction = { "keep", "promote", "strip" };
 
