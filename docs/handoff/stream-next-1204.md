@@ -23,7 +23,10 @@ an unread fact, or a refused save brings it back (`loadA`; EA's `in` when loader
 re-cloud off for the session. Page-out distance is `FarM x 1.5`, page-in distance `FarM`.
 
 Known limits (each has a `shortcut:` comment in the source):
-- One lot at a time: P1 holds one page (`sStage`, `sBefore`, `sKept` are single). Many lots need P1 state per lot.
+- One lot at a time by default (`RecloudMax=1`). Above 1 the dropped cycle is parked (round 2, #10); a parked lot has
+  no route-aware mark and no fog of its own, and a second lot goes out only while no rebase can run, because
+  `RouteAware`, `Fog` and `Rebase` read the current cycle only. lot+0xBA of a lot that is not the last page-out is not
+  put back after its page-in (EA rebuilds that imposter). The native page notes hold 16 lots.
 - The page is not yet save data. Interim: the save is refused once, the lot pages in, the next save passes. docs/071
   wants the page kept as save data (manifest like born lots); not built.
 - Lot size is its object count; every lot starts with idle time 0.
@@ -38,6 +41,32 @@ Known limits (each has a `shortcut:` comment in the source):
 |---|---|---|---|---|
 | 8 | `bf01e58` | docs/071 claim 1 checked against docs/070: `docs/data/tile-pageout-layers.json` (one row per holder kind), `tools/tile-layers-check.ts`. Result: 26 kinds go with a layer, 18 hold no tile content, **7 gaps** (sea, ponds, pond nodes, water grid keys; road elements / bridges / stickers / rail; rail bodies; lots across a tile edge) | - | `node tools/tile-layers-check.ts`: PASS (51 rows, 0 errors, 7 gaps); `--self-check` 10 |
 | 9 | `5d6bad0` | Street cloud census (docs/071 claim 2): off-lot objects per tile every 5 min, line `atlas:tile street` | `[Stream] TilePageOut=0` (same switch) | tilepage 81 checks, 46/46 mutants |
+| 10 | `93b3161` | P1 several lots out: `PagedLots.Park` / `Resume` (a dropped cycle set aside and brought back), native page notes and `PageOk(lot)` making that page the last page again (P1 version 4, no new internal call), re-cloud keeps a list and pages one lot in per second, household reason first; the save gate refuses while any lot is parked | `[Stream] RecloudMax=1` (1..16) | pageset 50 checks 6/6, recloud 81 checks 53/53, asi `AtlasSelfCheck` 36 |
+| 11 | `43258c9` | M-1 track recorder (G-640): `PredictCore.Recorder`, lines `atlas:track`, `atlas:track-lot`, `atlas:track-gone`; reader `Replay.cs ParseLog`, `node tools/predict-replay.ts --log atlas.log [--dump dir]` | `[Stream] Record=0` (tests only, needs `Predict=1`) | predict 78 checks 20/20 mutants; `predict-replay.ts --check` round trip of all four scenarios |
+| 12 | `30381af` | `PagedLots.IsDropped(lot)`, `DroppedLots()`, `OutDropPark(lot)` for callers that page several lots | - | builds, icall-guard |
+| 13 | `0e175cc` | `PageSaveCore.cs`: rules of pages as save data (which lot may stay out over a save, manifest page reference, load decision, gate). **Not wired** | - | pagesave 54 checks, 36/36 mutants |
+
+### Slide lane blockers (coordinator, 2026-12-04): status
+
+The slide lane's top 12-10 risk: one visited lot in the leaving strip holds the window, because P1 held one page, the
+page is session data and `p1-dropped` refuses saves.
+
+| # | Blocker | Status |
+|---|---|---|
+| 1 | P1 page state per lot | **built** (#10, #12), not run. `Rebase.cs` is not changed here; two call sites need one line each: the leaving-strip loop's `PagedLots.DroppedLot() == lot.LotId` becomes `PagedLots.IsDropped(lot.LotId)`, and `leaving-strip-lots-over-pager` (refusal at more than one ordinary lot) becomes a loop over `PagedLots.OutDropPark(id)`. `PageInEntered` reads one dropped lot; `DroppedLots()` lists all. Needs atlas.asi with P1 version 4 (`p1=4` in the start line); on an older asi `Park` returns false and the old one-page behaviour stays |
+| 2 | Pages kept as save data | **rules only** (#13). Hooks not built: see docs/071 "Pages as save data: what it takes" |
+| 3 | Load as a born shell from that page | **not built**. Same section, points 2, 3 and 5 |
+| 4 | Relax the gate | **not built, on purpose**: without 2 and 3 a relaxed gate writes the lot empty. The rule is ready (`PageSaveCore.SaveRefused`) |
+
+Why 2-4 stopped at the rules: three things found in the code need a decision or a static read first (docs/071):
+kept inventory contents are outside the page and nothing a save writes holds them; the world-file rebuild has vanilla
+numbers only for born-marked lots; and born's page-in on a lot that was loaded once is not read. A blind hook here
+could lose lot contents in a save, which the gate exists to prevent.
+
+Not built this round, moved behind the above by the coordinator: the G-634 return-trip drain (design: a
+`SaveBracket.RegisterDrain(gate, handler)` asked once before an unrefusable travel save, behind a default-off key;
+drains for `p1-dropped` = page every lot in, for `born` = hurry loader A and wait for the page-in in flight) and the
+loader A rows.
 
 ### The save gate `p1-dropped` and who can meet it
 
@@ -69,21 +98,22 @@ Size: S under 2 h, M 2-8 h, L more. "job" = needs a game run.
 | 071-1 | Save data-loss fix (order of work 1) | S | **built** (#1); job 1. Owner question 1 |
 | 071-2a | Re-cloud rules | S | **built** (#2) |
 | 071-2b | Re-cloud hook, round trip | M | **built** (#4), one lot at a time; jobs 2-7 |
-| 071-2c | P1 page state per lot, so several lots can be out | M | open |
-| 071-2d | Re-clouded page as save data (manifest, retention, missing page), save without page-in | M-L | open; owner question 2 |
+| 071-2c | P1 page state per lot, so several lots can be out | M | **built** (#10, #12); jobs 11, 14. Open: `RouteAware`, `Fog`, `Rebase` reading `IsDropped` (S each, two of them other lanes) |
+| 071-2d | Re-clouded page as save data (manifest, retention, missing page), save without page-in | L | rules **built** (#13); hooks open: manifest line beside born's (M), load into a parked cycle or a born lot (M), gate behind `[PagedLots] PageSave` (S), kept contents in the page (M-L). Owner questions 2, 6, 7 |
+| 071-2e | "Re-born": a P1-emptied lot with the vanilla census goes back to born's set | S-M | open, proposed; needs the read of docs/071 point 3 first. Owner question 6 |
 | 071-3 | Far-Sim layer (Sims to far-Sim state) | - | not this lane (sims3-modernization FX). The core takes `farSim`; game half passes false (interim rule) |
 | 071-4a | Tile rules | S | **built** (#3) |
 | 071-4b | Tile census hook | S | **built** (#5); job 8 |
 | 071-4c | Layer 3 actuators: fog cover, effects, street cloud, route graph (docs/064), lot shells, terrain tables (docs/044) | L each | open. `TilePage.kActuators = 0`, so every tile reports `blocked` after its lots |
-| 071-4d | Street cloud census: off-lot world objects per tile, counted and measured | S + job | open (docs/071 claim 2) |
-| 071-4e | Check the three layers against docs/070, kind by kind | S | open (docs/071 claim 1) |
+| 071-4d | Street cloud census: off-lot world objects per tile, counted and measured | S + job | counter **built** (#9); job 8 reads it. Bytes per object not measured |
+| 071-4e | Check the three layers against docs/070, kind by kind | S | **done** (#8): 7 gaps. Open: layer 3 kinds for water and roads (owner question 8), census by lot box for lots across a tile edge (S) |
 | 071-4f | Tile-driven re-cloud (an inactive tile's `lots-to-cloud` step feeds Recloud) | S | open, waits for 071-2c |
 
 ### docs/050 predictive staged streaming
 
 | Id | What | Size | Status |
 |---|---|---|---|
-| G-640 | Predictor hit rate in real play | M + 6 jobs | open. No track recorder exists (needs a file-writing internal call); M-1 ran on synthetic tracks only |
+| G-640 | Predictor hit rate in real play | 6 jobs | recorder **built** (#11), log only, no new internal call; job 12 records, `predict-replay.ts --log` replays. Lot rows carry a fixed 0.5 s loader time until M-2 |
 | G-641 | `AsyncLoader` request from a non-sim thread | S | open, NICE; not needed by the build (docs/050 §12.1) |
 | G-642 | Queued interaction targets readable | - | closed by PS-0 (docs/050 §12.1); register row marked |
 | G-643 | Byte-parse share of the script stream read | job | open (M-2) |
@@ -109,7 +139,7 @@ create loop A1 / A2, M), G-168 (store `Prepare` / `Fetch`, S), G-334 (W1 buffer 
 | Id | What | Size | Status |
 |---|---|---|---|
 | G-631 | Manifest for a save with 0 empty born lots | job | fixed offline 11-27; game proof open |
-| G-634 | Travel save gates | S + job | trips gated 11-27. Open: forced return trips and Edit Town's other-town switch. Owner question 3 |
+| G-634 | Travel save gates | S + job | trips gated 11-27. Open: forced return trips and Edit Town's other-town switch. Drain option designed (see "Slide lane blockers"), not built. Owner question 3 |
 | G-638 | World quit during `PageAll` | job | fixed offline 11-27, no self-check (game types only); game job open |
 
 ## Game jobs (not run; baseline: s3 current build + Apex bridge, Bin state `apex`)
@@ -127,19 +157,26 @@ All need `[PagedLots] Probe=1` and mods/atlas. Pass lines are atlas.log formats 
 | 7 `recloud-drop-refused` | Recloud=1 | a Sim sent onto the lot between `out` and `drop` (harness timing) | `p1: written page of lot .. abandoned`, a later `recloud auto` passes |
 | 8 `tile-census` | TilePageOut=1 on AtlasSlide4096 (docs/067) | load, 2 min play, one slide | `atlas:tile script on`, `atlas:tile census tiles=N` with household-in >= 1 and unknown-scope 0; `plan .. next=lots-to-cloud` only for tiles with no Sim; counts match `tools/lot-census.ts` per tile |
 | 9 `tick-gate` | Predict=1 BornPaged=1, TickGateMs=0 vs 40, same run (`--ab`) | dense drive | `atlas:stream tick-gate hold` under load on the 40 arm; fewer speculative starts in slow stretches; household waits not worse |
-| 10 off arm | defaults + Probe=1 | load, play, save | of the new lines only `atlas:stream layers Recloud=0 RecloudFarM=0 TilePageOut=0 TileM=512 TickGateMs=0` and the gate's registered line |
+| 10 off arm | defaults + Probe=1 | load, play, save | of the new lines only `atlas:stream layers Recloud=0 RecloudFarM=0 RecloudMax=1 TilePageOut=0 TileM=512 TickGateMs=0 Record=0` and the gate's registered line; start line `p1=4` |
+| 11 `recloud-max` | Recloud=1 RecloudMax=3, `[Rebase]` off | `recloud auto` three times, `recloud status`, camera to the second lot, then `recloud in` | three `atlas:recloud out` with out=1..3, `p1: cycle of lot .. parked`; the camera's lot comes back first (`p1 page: lot .. made the last page again`, `p1: cycle .. resumed`, `roundtrip .. PASS why=camera-approach`); then the other two PASS; a save in between is refused once and all three page in |
+| 12 `track-record` | Predict=1 BornPaged=1 Record=1 | 5 min play with a drive and a camera pan | `atlas:track start`, `atlas:track` rows, `atlas:track-lot` rows, `atlas:track end rows=N capped=0`; `node tools/predict-replay.ts --log atlas.log --dump out` prints both policies |
+| 13 `street-census` | TilePageOut=1 | load, wait | `atlas:tile street objects=N tiles=M largest-tile=K` with N above 0 and classes that are street objects (lamps, trees, spawners), no lot furniture |
+| 14 `strip-two-lots` (slide lane, after its two-line change) | Rebase on, Probe=1 | a slide whose leaving strip holds two ordinary lots | expected: no `leaving-strip-lots-over-pager`, and both lots counted as paged shells on the next ask (`hub: R-9 leaving strip: ... paged shells 2`) |
 
 ## Gates on this branch (last line each)
 
 - native `native\atlas\build.cmd` (/W4 /WX): `built ...\atlas.asi (page core 0x8185382E, ...)`
 - managed `node tools/build-mod.ts` (S3M_ROOT set): `built ...\atlas.package`
-- self-tests: all 20 `tools/selftest/*/run.ts` PASS, `readable`, `terrainopt` and the 7 `native/atlas/test-*` PASS;
-  asi exports `AtlasSelfCheck` 32, `AtlasBornSelfCheck` 31, `AtlasSelfCheckRings` PASS. `AtlasRebaseSelfCheck` not run
-  (no rebase source touched).
+- self-tests (after round 2): all 21 `tools/selftest/*/run.ts` PASS, `readable`, `terrainopt` and the 7
+  `native/atlas/test-*` PASS; asi exports `AtlasSelfCheck` 36, `AtlasBornSelfCheck` 31, `AtlasSelfCheckRings`,
+  `AtlasLoaderASelfCheck` exit 0; `predict-replay.ts --check` PASS; `tile-layers-check.ts` PASS (51 rows, 7 gaps).
+  `AtlasRebaseSelfCheck` not run (no rebase source touched).
 - `node tools/icall-guard-check.ts`: `icall-guard: PASS (every internal call guarded)`
 - `node tools/selfcheck-standdown-check.ts`: `PASS (10 sites, 0 bad)`
-- `node tools/log-formats.ts diff ref:origin/main root:.`: 23 formats added, none removed or changed;
+- `node tools/log-formats.ts diff ref:origin/main root:.`: `+34 added, -0 removed, ~0 changed`;
   `queue rules: 2080 required extraAsi log rules scanned, 0 break with the new formats`
+- The start line's P1 integer is now `p1=4`. Queues pin it per build (the scanned checkout has 3 files on `p1=3`,
+  724 rules on `p1=2`): a queue staged for this build pins 4.
 
 ## Owner questions
 
@@ -151,3 +188,10 @@ All need `[PagedLots] Probe=1` and mods/atlas. Pass lines are atlas.log formats 
 3. G-634: a forced return trip cannot be refused. Drain (finish page-ins before the trip) or accept and log?
 4. docs/071 does not size a tile. `TileM` defaults to 512 (rings `SquareM`); 64 m pixels (docs/066) is one ini change.
 5. `Budget.TryAtomic` for the R-9 strip build crosses the slide lane: who wires it?
+6. Slide blocker 2-4: is "re-born" acceptable as the first step (a visited lot with the vanilla census goes back to
+   born's set and is rebuilt from the world file, so its state changes since load are lost), or must the page keep the
+   state from the start?
+7. Kept inventory contents: put them into the page (option A of `p1-inventory-page-set-1204.md`), or keep the rule
+   "a lot with kept contents comes back before a save"? The rule excludes most furnished lots.
+8. docs/071 layer 3 has no kind for water (sea tiles, ponds, pond nodes, water grid keys) or for road elements
+   (roads, bridges, stickers, rail). Add "water" and "roads" to the list?
