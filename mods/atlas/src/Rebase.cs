@@ -400,6 +400,23 @@ namespace Atlas
             return SlideParkCore.Choose(b, pts, dx, dz);
         }
 
+        // the Rd precheck (§8.8.29): would ParkSims or ParkObjects park this root in this slide? Mirrors their tests; an
+        // entity they then fail to park stays in the column and the native slide refuses it (safety net)
+        static bool WillPark(object r, float[] b, int dx, int dz)
+        {
+            Sim s = r as Sim;
+            if (s != null)
+            {
+                if (HouseholdScope(s)) return false;
+                Vector3 p = s.Position;
+                return SlideParkCore.Dropped(b, p.x, p.z, dx, dz) && s.Parent == null && !HouseboatGuard.Any(s, delegate(float x, float z) { return true; });
+            }
+            GameObject o = r as GameObject;
+            if (o == null || !ParkedCall()) return false;
+            Vector3 q = o.Position;
+            return SlideParkCore.Dropped(b, q.x, q.z, dx, dz) && ObjectAction(o) == SlideParkCore.ObjAction.Park;
+        }
+
         // park every non-household Sim in the dropped column of (dx, dz); returns how many
         static int ParkSims(int dx, int dz)
         {
@@ -842,6 +859,7 @@ namespace Atlas
             w.X0 = b[0]; w.X1 = b[1]; w.Z0 = b[2]; w.Z1 = b[3]; w.Dx = dx; w.Dz = dz; w.Mode = mode;
             w.Record = record; w.BudgetMs = dry || !sBlackNow ? kSliceMs : kBlackSliceMs; w.MaxTotalMs = dry ? 120000 : 60000;
             w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); }; w.Prune = prune;
+            if (record) w.Parking = delegate(object r) { return WillPark(r, b, dx, dz); };   // the one-way precheck: entities parked right before the slide
             w.Run(roots, RootScope, statics);
             Say("pass Rd " + what + " (script half): " + w.Line());
             int n = 0;
@@ -849,7 +867,7 @@ namespace Atlas
             {
                 if (++n > 200) { Say("Rd row: and " + (w.Rows.Count - 200) + " more keys"); break; }   // every key the census saw (25 on SV 12-04)
                 Say("Rd row: " + r.Kind.ToString().ToLowerInvariant() + " " + r.Key + " hits " + r.Hits + " (household scope " + r.Household + ", dropped column " + r.Dropped
-                    + ", inexact " + r.Inexact + ") first (" + r.X + ", " + r.Z + ")");
+                    + (r.Parked > 0 ? ", parked " + r.Parked : "") + ", inexact " + r.Inexact + ") first (" + r.X + ", " + r.Z + ")");
             }
             return w;
         }

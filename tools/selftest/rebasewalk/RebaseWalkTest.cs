@@ -113,6 +113,39 @@ static class RebaseWalkTest
         Chk(!Atlas.RebaseWalk.UseBlackLayer(true, true, 0, -1) && !Atlas.RebaseWalk.UseBlackLayer(true, true, 33, 500), "black: NoBlackLayer on the normal path shows none, first slide and slow ones too");
         Chk(Atlas.RebaseWalk.UseBlackLayer(true, false, 0, -1) && Atlas.RebaseWalk.UseBlackLayer(true, false, 33, -1) && Atlas.RebaseWalk.UseBlackLayer(true, false, 33, 40), "black: the HoldMain path keeps the black layer with NoBlackLayer");
         Chk(!Atlas.RebaseWalk.UseBlackLayer(true, false, 33, 20) && Atlas.RebaseWalk.UseBlackLayer(false, true, 0, 5) && !Atlas.RebaseWalk.UseBlackLayer(false, true, 33, 20), "black: off = BlackLayerSkipMs as before");
+        Parking();
+    }
+
+    // §8.8.31 / §8.8.37 with §8.8.29: an entity the slide parks (dropped column, parked right before the native slide)
+    // does not refuse the Rd precheck; its shift holders move with the native side; while parked (outside the window)
+    // Rd neither shifts nor refuses it; the parked record comes back inside the window with the steps applied
+    static void Parking()
+    {
+        Fake.Holder parked = new Fake.Holder(); parked.mPos = new Sims3.SimIFace.Vector3(2040, 0, 300);   // dropped by +32
+        Fake.Holder stay = new Fake.Holder(); stay.mPos = new Sims3.SimIFace.Vector3(1000, 0, 300);
+        object[] roots = { parked, stay };
+        Atlas.RebaseWalk no = New(0, 32); no.Record = true; no.AddRow("shift Fake.Holder.mPos"); no.Run(roots, null, null);
+        Chk(no.Block() != null && no.Block().StartsWith("shift positions in the dropped column"), "park: without parking the dropped holder refuses (" + no.Block() + ")");
+        Atlas.RebaseWalk w = New(0, 32); w.Record = true; w.AddRow("shift Fake.Holder.mPos");
+        w.Parking = delegate(object r) { return r == parked; };
+        w.Run(roots, null, null);
+        Atlas.RebaseWalk.Row row = w.Rows["Fake.Holder.mPos"];
+        Chk(w.Block() == null && row.Parked == 1 && row.Dropped == 0 && w.Recorded == 2, "park: the parked root's dropped holder does not refuse (" + w.Block() + ")");
+        Atlas.RebaseWalk reg = New(0, 32); reg.Record = true; reg.AddRow("shift Fake.Holder.mPos"); reg.Parking = w.Parking; reg.Prune = true;
+        reg.Run(Atlas.RebaseWalk.RegistryRoots(roots), null, null);
+        Chk(Atlas.RebaseWalk.Diff(w, reg) == null, "park: registry walk equal with parking (" + Atlas.RebaseWalk.Diff(w, reg) + ")");
+        Chk(w.Validate() && w.Apply() == 2 && parked.mPos.x == 2072 && stay.mPos.x == 1032, "park: its holder moves with the native side (+32, out of the window)");
+        List<Atlas.SlideParkCore.Parked> list = new List<Atlas.SlideParkCore.Parked>();
+        Atlas.SlideParkCore.Add(list, new Atlas.SlideParkCore.Parked(1, 2040, 0, 300, parked));
+        float[] box = { 64, 2048, 64, 2048 };
+        Atlas.SlideParkCore.Shift(list, 32, 0);
+        Chk(Atlas.SlideParkCore.TakeDue(list, box).Count == 0 && list[0].X == 2072, "park: after the slide the record is outside the window, still parked");
+        // the next slide back while parked: Rd sees nothing of it (outside the window), refuses nothing
+        Atlas.RebaseWalk back = New(0, -32); back.Record = true; back.AddRow("shift Fake.Holder.mPos"); back.Run(roots, null, null);
+        Chk(back.Block() == null && back.Rows["Fake.Holder.mPos"].Hits == 1 && back.Apply() == 1 && parked.mPos.x == 2072 && stay.mPos.x == 1000, "park: while parked Rd neither shifts nor refuses it");
+        Atlas.SlideParkCore.Shift(list, -32, 0);
+        List<Atlas.SlideParkCore.Parked> due = Atlas.SlideParkCore.TakeDue(list, box);
+        Chk(due.Count == 1 && due[0].X == 2040 && due[0].Z == 300 && list.Count == 0, "park: the record comes back inside the window at its position with the steps applied");
     }
 
     static int Main(string[] args)

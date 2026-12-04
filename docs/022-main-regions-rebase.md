@@ -2942,6 +2942,20 @@ anything was created.
   RdRegistry=2, `Rd registry check: equal|DIFF ... (registry O1 objects, full O2)`; RdRegistry=1 is the test setting.
 - `RdRegistry=1`: precheck and round trip use the registry walk. `RdRegistry=2`: both walks, compared; on a difference
   the full walk is used.
+- **Parked entities (§8.8.31 Sims, §8.8.37 objects; coordinator 12-04).** The Rd precheck ran before ParkSims /
+  ParkObjects, so a shift holder of an entity the slide parks counted as "shift positions in the dropped column" and
+  refused the slide (a known case answered by a refusal). Now the precheck's `Parking` test (`Rebase.WillPark`, the same
+  tests as ParkSims / ParkObjects) marks those roots: their dropped-column hits count as `parked` on the `Rd row:` line,
+  never refuse, and their shift holders move with the native side (which moves the parked object's items with the step,
+  §8.8.37), so script and native agree when it is parked. An entity the hub then fails to park stays in the column and
+  the native slide refuses it (safety net). While parked it is outside the window: Rd neither shifts nor refuses it.
+  Self-check: 7 checks (refusal without parking, none with it, registry equal, holder moved with the step, record parked,
+  untouched while parked, record back inside the window with the steps applied).
+  **Open, parking lane** [inferred from code]: later slides move neither the parked object's native items (outside the
+  window) nor its script fields, while its parked record follows every step; `RestoreParkedObjects` calls AddToWorld only,
+  so an object back after a net step other than its parking step's reverse sits off by that difference, native and
+  script alike. Fix: at restore, move the object by (record - current position) natively and through an Rd walk of that
+  one root, or store it tile-local while parked.
 
 #### 2. Black layer (built: `[Rebase] BlackLayerSkipMs`, default 0)
 

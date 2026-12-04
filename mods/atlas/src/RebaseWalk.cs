@@ -52,7 +52,7 @@ namespace Atlas
         // per type: the walked fields, their keys and whether a collection field name says "key"
         sealed class TypeInfo { public FieldInfo[] F; public string[] Key; public bool[] KeyName; public bool Inner; public bool[] Reach; }
 
-        public sealed class Row { public string Key; public Kind Kind; public int Hits, Dropped, Inexact, Household; public float X, Z; }
+        public sealed class Row { public string Key; public Kind Kind; public int Hits, Dropped, Inexact, Household, Parked; public float X, Z; }
 
         // Every key the live census showed (SV 12-04, two jobs, docs/022 §8.8.28) plus same-pattern siblings read in the
         // decompile (Steam 1.67 scripts). [verified] = meaning read in the decompile: writers and readers of the field.
@@ -97,7 +97,7 @@ namespace Atlas
             public new bool Equals(object a, object b) { return ReferenceEquals(a, b); }
             public int GetHashCode(object o) { return RuntimeHelpers.GetHashCode(o); }
         }
-        struct Work { public object O; public string Label; public bool Hh, Keyed; public int Depth; }
+        struct Work { public object O; public string Label; public bool Hh, Keyed, Pk; public int Depth; }
 
         // settings
         public float X0, X1, Z0, Z1;
@@ -111,6 +111,11 @@ namespace Atlas
         // results
         public int Objects, Roots, StaticTypes, StaticFields, UnreadTypes, UnreadFields, Fields, InWindow, Moved, Skipped, Mismatches, Errors, DepthCut;
         int mDepth = -1;   // depth of the object being visited; roots and statics are pushed at depth 0
+        // §8.8.31 / §8.8.37: true for a root this slide parks (a non-household Sim or a world-lot object in the dropped
+        // column, parked right before the native slide). Its dropped-column hits are counted as Parked, not Dropped: they
+        // do not refuse the slide and its shift holders move with the native side (which moves the parked object too).
+        public Scope Parking;
+        bool mPk;
         // Registry (docs/022 §8.8.29, [Rebase] RdRegistry): Prune skips every field and array whose declared type cannot
         // lead to a position by type metadata (CanReach); the registry walk also skips such roots and static types
         public bool Prune;
@@ -159,7 +164,9 @@ namespace Atlas
                 Roots++;
                 bool hh = true;
                 try { hh = scope == null || scope(r); } catch (Exception) { hh = true; }
+                try { mPk = Parking != null && Parking(r); } catch (Exception) { mPk = false; }   // unknown: counts as dropped
                 Push(r, null, hh, false);
+                mPk = false;
             }
             Drain();
             if (staticTypes != null) foreach (Type t in staticTypes) { if (!Slice()) break; Statics(t); Drain(); }
@@ -175,7 +182,7 @@ namespace Atlas
             if (mDepth + 1 > MaxDepth) { DepthCut++; return; }
             if (mSeen.Count >= MaxObjects) { Truncated = true; return; }
             mSeen[o] = true;
-            Work w; w.O = o; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Depth = mDepth + 1;
+            Work w; w.O = o; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Pk = mPk; w.Depth = mDepth + 1;
             mQ.Enqueue(w);
         }
 
@@ -202,9 +209,9 @@ namespace Atlas
                 Work w = mQ.Dequeue();
                 Objects++;
                 if (!Slice()) { mQ.Clear(); return; }
-                mDepth = w.Depth;
+                mDepth = w.Depth; mPk = w.Pk;
                 try { Visit(w); } catch (Exception) { Errors++; }
-                mDepth = -1;
+                mDepth = -1; mPk = false;
             }
         }
 
@@ -342,7 +349,7 @@ namespace Atlas
             if (hh) row.Household++;
             bool exact = Exact(x, Dx) && Exact(z, Dz);
             if (!exact) row.Inexact++;
-            if (!In((float)(x + Dx), (float)(z + Dz))) row.Dropped++;
+            if (!In((float)(x + Dx), (float)(z + Dz))) { if (mPk) row.Parked++; else row.Dropped++; }
             if (Mode == 0) { if (Record && row.Kind == Kind.Shift && exact) { Rec r = new Rec(); r.L = l; r.X = x; r.Z = z; mRec.Add(r); } return; }
             if (row.Kind == Kind.Leave || row.Kind == Kind.Refuse || row.Kind == Kind.Derived) return;
             if (!exact) { Skipped++; return; }
@@ -564,7 +571,7 @@ namespace Atlas
             foreach (Row r in a.Rows.Values)
             {
                 Row o; if (!b.Rows.TryGetValue(r.Key, out o)) return "row " + r.Key + " only in the first walk";
-                if (o.Kind != r.Kind || o.Hits != r.Hits || o.Dropped != r.Dropped || o.Inexact != r.Inexact || o.Household != r.Household)
+                if (o.Kind != r.Kind || o.Hits != r.Hits || o.Dropped != r.Dropped || o.Parked != r.Parked || o.Inexact != r.Inexact || o.Household != r.Household)
                     return "row " + r.Key + ": hits " + r.Hits + " vs " + o.Hits + ", dropped " + r.Dropped + " vs " + o.Dropped + ", household " + r.Household + " vs " + o.Household;
             }
             foreach (string k in b.Rows.Keys) if (!a.Rows.ContainsKey(k)) return "row " + k + " only in the second walk";
