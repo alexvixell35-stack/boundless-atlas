@@ -38,6 +38,15 @@
 //                         camera's square, at most MaxClouds (48) effects, rebuilt when the camera changes square,
 //                         removed at world quit, outside live mode, in map view and on switch-off. A visual only; no
 //                         World_SetUnchartedLot (its radius never shrinks and discovery hands the lot over).
+// [Rings] FogStages=1     docs/022 §8.8.29 item 5 step 4 (script half Fog.cs, pure part FogCore.cs): progressive fog per
+//                         2048 m tile: general (terrain not ready) -> terrain (ground clear, a cloud per pending lot) ->
+//                         lot-ready; "Fog tile", "Fog lot" and "Fog cost" lines. Native keeps the switch, the clouded-lot
+//                         table the script half pushes every pager update (AtlasFogLotClouded: lane D's loader budget) and
+//                         the producers' terrain marks (AtlasFogMarkTile: R-9 strip build, tile-local load).
+// [Rings] CrossGate=1     step 5: SimRoutingComponent / CarRoutingComponent.DoRoute hold a route into a pending lot or tile
+//                         (script half only; "Edge hold" lines). Household never moved; see FogCore.Gate.
+// [Rings] Prefetch=1      step 6: pending terrain tiles first (AtlasFogNextTerrain for the producer), then the nearest born
+//                         lots, paged in by Born.Tick as speculative work; prefetch hits on the cost line.
 // [Rings] Verbose=1       one set line per pager update and a fog read-back per minute. Default 0: lines only on change.
 // [Pixels] Table=1        docs/066 PX-1: the pixel table (64 m pixels: lot -> centre pixel, pixel -> lots) built once per
 //                         world load from every lot's centre (the script half walks LotManager.AllLots) and the world
@@ -84,6 +93,7 @@
 
 #define RINGS_VERSION 7  // 7: pager hook on the shown test 0xAEB34F (frees lots shown before D0), save guard travel = isTravelSave only; 2: the save guard decides in the managed SaveBracket gate; 0x742A50 is the backstop; 3: [Pixels] Table (docs/066 PX-1); 4: [Pixels] Rings (PX-2); 5: MapHold, MapClouds (PX-4); 6: Fill (PX-3)
 extern const int g_verRings = RINGS_VERSION;  // atlas.cpp start line
+static const int kFogVersion = 1;  // [Rings] FogStages / CrossGate / Prefetch (docs/022 §8.8.29 item 5), read back by the start line
 typedef unsigned __int64 u64;
 
 void AtlasLogV(const char* fmt, va_list a);  // atlas.cpp
@@ -701,11 +711,90 @@ static void Str(const void* ms, char* out, size_t cap) {  // EA's MonoString {vt
   for (; i < (size_t)n && i + 1 < cap; i++) out[i] = w[i] >= 0x20 && w[i] < 0x7F ? (char)w[i] : '_';
   out[i] = 0;
 }
+// ---- docs/022 §8.8.29 item 5: progressive fog, crossing gate, prefetch (switches; clouded-lot table; terrain marks) ----
+static int g_fsOn, g_cgOn, g_pfOn;            // boot values of FogStages, CrossGate, Prefetch
+static bool g_fsLive, g_cgLive, g_pfLive;
+static const int kFogLotCap = 8192, kFogTileCap = 256;
+static u64 g_fogLot[kFogLotCap], g_fogStageLot[kFogLotCap];
+static unsigned char g_fogLotState[kFogLotCap], g_fogStageState[kFogLotCap];
+static int g_fogLotN, g_fogStageN;
+struct FogMark { int tx, tz, pending, terrainMs, routingMs; };
+static FogMark g_fogMarks[kFogTileCap], g_fogTaken[kFogTileCap];
+static int g_fogMarkN, g_fogTakenN, g_fogMarkDropped;
+static int g_fogNextOk, g_fogNextTx, g_fogNextTz;
+// lane D (loader A budget): 0 not clouded (or fog off), 1 clouded, 2 clouded and a Sim waits to enter it. Any thread.
+int AtlasFogLotClouded(unsigned long long lotId) {
+  int r = 0;
+  EnterCriticalSection(&g_cs);
+  for (int i = 0; i < g_fogLotN; i++) if (g_fogLot[i] == lotId) { r = g_fogLotState[i]; break; }
+  LeaveCriticalSection(&g_cs);
+  return r;
+}
+// lanes A / E (tile-local load, R-9 strip build): terrain of window tile (tx, tz) = floor(metres / 2048) pending (1) or
+// done (0, with the producer's own terrain and routing ms, -1 unknown). Any thread; the script half takes the marks
+// every pager update (a done mark is delivered once, then dropped).
+void AtlasFogMarkTile(int tx, int tz, int pending, int terrainMs, int routingMs) {
+  EnterCriticalSection(&g_cs);
+  int i = 0;
+  for (; i < g_fogMarkN; i++) if (g_fogMarks[i].tx == tx && g_fogMarks[i].tz == tz) break;
+  if (i == g_fogMarkN) { if (g_fogMarkN < kFogTileCap) g_fogMarkN++; else { i = -1; g_fogMarkDropped++; } }
+  if (i >= 0) { FogMark m = { tx, tz, pending ? 1 : 0, terrainMs, routingMs }; g_fogMarks[i] = m; }
+  LeaveCriticalSection(&g_cs);
+  Log("atlas:fog mark tile %d,%d %s terrain %d ms routing %d ms%s", tx, tz, pending ? "pending" : "done", terrainMs, routingMs, i < 0 ? " DROPPED (table full)" : "");
+}
+// the producer asks which terrain tile prefetch wants next: 1 and (tx, tz), or 0 none
+int AtlasFogNextTerrain(int* tx, int* tz) {
+  EnterCriticalSection(&g_cs);
+  int ok = g_fogNextOk; if (ok) { *tx = g_fogNextTx; *tz = g_fogNextTz; }
+  LeaveCriticalSection(&g_cs);
+  return ok;
+}
+static void FogClear() {
+  EnterCriticalSection(&g_cs); g_fogLotN = 0; g_fogStageN = 0; g_fogMarkN = 0; g_fogTakenN = 0; g_fogNextOk = 0; LeaveCriticalSection(&g_cs);
+}
+static int __cdecl IcFogSwitch(int which) { return which == 0 ? g_fsOn : which == 1 ? g_cgOn : which == 2 ? g_pfOn : -1; }
+static void __cdecl IcFogBegin() { g_fogStageN = 0; }  // sim thread only (script half)
+static int __cdecl IcFogLot(DWORD lo, DWORD hi, int state) {
+  if (g_fogStageN >= kFogLotCap) return 0;
+  g_fogStageLot[g_fogStageN] = lo | (u64)hi << 32; g_fogStageState[g_fogStageN++] = (unsigned char)(state == 2 ? 2 : 1);
+  return 1;
+}
+static int __cdecl IcFogCommit() {
+  EnterCriticalSection(&g_cs);
+  memcpy(g_fogLot, g_fogStageLot, sizeof(u64) * g_fogStageN); memcpy(g_fogLotState, g_fogStageState, g_fogStageN); g_fogLotN = g_fogStageN;
+  LeaveCriticalSection(&g_cs);
+  return g_fogLotN;
+}
+static void __cdecl IcFogMark(int tx, int tz, int pending, int terrainMs, int routingMs) { AtlasFogMarkTile(tx, tz, pending, terrainMs, routingMs); }
+// takes a snapshot of the marks for FogTileAt; done marks leave the live table
+static int __cdecl IcFogTiles() {
+  EnterCriticalSection(&g_cs);
+  memcpy(g_fogTaken, g_fogMarks, sizeof(FogMark) * g_fogMarkN); g_fogTakenN = g_fogMarkN;
+  int k = 0; for (int i = 0; i < g_fogMarkN; i++) if (g_fogMarks[i].pending) g_fogMarks[k++] = g_fogMarks[i];
+  g_fogMarkN = k;
+  LeaveCriticalSection(&g_cs);
+  return g_fogTakenN;
+}
+static int __cdecl IcFogTileAt(int i, int what) {  // 0 tx, 1 tz, 2 pending, 3 terrain ms, 4 routing ms
+  if (i < 0 || i >= g_fogTakenN) return -1;
+  const FogMark& m = g_fogTaken[i];
+  return what == 0 ? m.tx : what == 1 ? m.tz : what == 2 ? m.pending : what == 3 ? m.terrainMs : what == 4 ? m.routingMs : -1;
+}
+static void __cdecl IcFogNext(int ok, int tx, int tz) { EnterCriticalSection(&g_cs); g_fogNextOk = ok; g_fogNextTx = tx; g_fogNextTz = tz; LeaveCriticalSection(&g_cs); }
+static void FogReread() {
+  static const char* const k[] = { "FogStages", "CrossGate", "Prefetch" };
+  const int* on[] = { &g_fsOn, &g_cgOn, &g_pfOn }; bool* live[] = { &g_fsLive, &g_cgLive, &g_pfLive };
+  for (int i = 0; i < 3; i++) {
+    int v = (int)GetPrivateProfileIntA("Rings", k[i], 0, g_ini);
+    if (*on[i] == 1 && (v == 1) != *live[i]) { *live[i] = v == 1; Log("atlas:fog switch %s=%d", k[i], v); }
+  }
+}
 static int g_ticks;
 static void Reread() {  // runtime switch-off (and back on) of Fog and ImposterPager
   int fog = (int)GetPrivateProfileIntA("Rings", "Fog", 0, g_ini), imp = (int)GetPrivateProfileIntA("Rings", "ImposterPager", 0, g_ini);
   int clouds = (int)GetPrivateProfileIntA("Rings", "EdgeClouds", 0, g_ini);
   if (g_cloudsOn == 1 && (clouds == 1) != g_cloudsLive) { g_cloudsLive = clouds == 1; Log("atlas:clouds switch EdgeClouds=%d", clouds); }
+  FogReread();
   if (g_fogOk && !g_fogFaulted && (fog == 1) != g_fogLive) { g_fogLive = fog == 1; Log("atlas:fog switch Fog=%d", fog); if (!g_fogLive) FogRestore("switch-off"); }
   if (g_impHooked && !g_impFaulted && (imp == 1) != g_impLive) { g_impLive = imp == 1; Log("atlas:imp switch ImposterPager=%d", imp); if (!g_impLive) Commit(6); }
 }
@@ -718,7 +807,8 @@ static int __cdecl IcTick() {
     if (g_verbose && g_fogLive && g_ticks % 3600 == 0 && g_fog.have) FogReadback(g_fog.sky);
   } __except (Fault("fog", "tick", GetExceptionInformation())) { g_fogLive = false; g_fogFaulted = true; Log("atlas:fog FAULT fog writes off for the session"); }
   return (g_fogLive ? 1 : 0) | (g_impLive ? 2 : 0) | (g_guardLive ? 4 : 0) | (g_cloudsLive ? 8 : 0) | (g_pxLive ? 16 : 0) | (g_pxLive && (g_pxRingsOn == 1 || g_pxCloudsOn == 1 || g_pxFillOn == 1) ? 32 : 0)
-       | (g_pxLive && (g_pxHoldOn == 1 || g_pxFillOn == 1) ? 64 : 0) | (g_pxLive && g_pxCloudsOn == 1 ? 128 : 0);
+       | (g_pxLive && (g_pxHoldOn == 1 || g_pxFillOn == 1) ? 64 : 0) | (g_pxLive && g_pxCloudsOn == 1 ? 128 : 0)
+       | (g_fsLive ? 256 : 0) | (g_cgLive ? 512 : 0) | (g_pfLive ? 1024 : 0);
 }
 // PX-3: a fill starts when the map view closes and ends when every ring is in, after FillMaxS or when the map opens
 static void PxFillBegin() {
@@ -871,6 +961,7 @@ static void __cdecl IcWorldStart() {
     ClearBlocks();
     EnterCriticalSection(&g_cs); g_pagedN = 0; g_owedN = 0; LeaveCriticalSection(&g_cs);
     g_droppedClear = 1; g_cloudCount = 0;
+    FogClear();
     if (g_impLive) Commit(1);
     PxReset();
   } __except (Fault("rings", "world-start", GetExceptionInformation())) {}
@@ -879,8 +970,8 @@ static int __cdecl IcRefused() { return (int)InterlockedExchange(&g_refusePendin
 static void __cdecl IcClouds(int n) { g_cloudCount = n; }
 // a switch write into atlas.ini, as a player edits it (harness switch-off step); Reread picks it up within 200 ticks
 static int __cdecl IcIniSet(int which, int value) {
-  static const char* const k[] = { "Fog", "ImposterPager", "EdgeClouds" };
-  if (which < 0 || which > 2) return 0;
+  static const char* const k[] = { "Fog", "ImposterPager", "EdgeClouds", "FogStages", "CrossGate", "Prefetch" };
+  if (which < 0 || which > 5) return 0;
   BOOL ok = WritePrivateProfileStringA("Rings", k[which], value ? "1" : "0", g_ini);
   Log("atlas:rings ini-set %s=%d %s", k[which], value ? 1 : 0, ok ? "written" : "FAILED");
   return ok ? 1 : 0;
@@ -893,6 +984,7 @@ static void __cdecl IcQuit() {
     g_droppedClear = 1;
     EnterCriticalSection(&g_cs); g_pagedN = 0; g_owedN = 0; LeaveCriticalSection(&g_cs);
     PxReset();
+    FogClear();
   } __except (Fault("rings", "world-quit", GetExceptionInformation())) {}
   Summary("world-quit");
 }
@@ -927,6 +1019,9 @@ static DWORD WINAPI Boot(LPVOID) {
   g_verbose = (int)GetPrivateProfileIntA("Rings", "Verbose", 0, g_ini);
   g_cloudsOn = (int)GetPrivateProfileIntA("Rings", "EdgeClouds", 0, g_ini);
   g_maxClouds = (int)GetPrivateProfileIntA("Rings", "MaxClouds", 48, g_ini);
+  g_fsOn = (int)GetPrivateProfileIntA("Rings", "FogStages", 0, g_ini);
+  g_cgOn = (int)GetPrivateProfileIntA("Rings", "CrossGate", 0, g_ini);
+  g_pfOn = (int)GetPrivateProfileIntA("Rings", "Prefetch", 0, g_ini);
   if (g_maxClouds < 1 || g_maxClouds > 256) g_maxClouds = 48;
   g_squareM = (int)GetPrivateProfileIntA("Rings", "SquareM", 512, g_ini);
   g_d1Rings = (int)GetPrivateProfileIntA("Rings", "D1Rings", 4, g_ini);
@@ -953,7 +1048,9 @@ static DWORD WINAPI Boot(LPVOID) {
             RINGS_VERSION, g_fogOn, g_impOn, g_guardOn, g_cloudsOn, g_maxClouds, g_verbose, g_squareM, g_d1Rings, g_fogStart, g_fogEnd);
   Log("atlas:pixels start Table=%d Rings=%d R0=%d R1=%d R2=%d MapHold=%d MapClouds=%d Fill=%d FillLots=%d FillM=%d FillMaxS=%d FogStepM=%d", g_pxTableOn, g_pxRingsOn,
       g_pxCfg.r0, g_pxCfg.r1, g_pxCfg.r2, g_pxHoldOn, g_pxCloudsOn, g_pxFillOn, g_fillLots, g_fillM, g_fillMaxS, g_fogStepM);
-  if (g_fogOn != 1 && g_impOn != 1 && g_guardOn != 1 && g_cloudsOn != 1 && !pxOn) { Log("%s: off", head); return 0; }
+  Log("atlas:fog stages start version %d FogStages=%d CrossGate=%d Prefetch=%d tile 2048 m", kFogVersion, g_fsOn, g_cgOn, g_pfOn);
+  const bool fsWant = g_fsOn == 1 || g_cgOn == 1 || g_pfOn == 1;
+  if (g_fogOn != 1 && g_impOn != 1 && g_guardOn != 1 && g_cloudsOn != 1 && !pxOn && !fsWant) { Log("%s: off", head); return 0; }
   const BYTE* img = (const BYTE*)GetModuleHandleA(NULL);
   const BYTE* nt = img + *(const LONG*)(img + 0x3C);
   DWORD stamp = *(const DWORD*)(nt + 8), size = *(const DWORD*)(nt + 0x50);
@@ -974,6 +1071,7 @@ static DWORD WINAPI Boot(LPVOID) {
   g_fogLive = g_fogOk = fogShape;
   g_impHooked = g_impLive;
   g_cloudsLive = g_cloudsOn == 1;
+  g_fsLive = g_fsOn == 1; g_cgLive = g_cgOn == 1; g_pfLive = g_pfOn == 1;
   if (pxOn) {  // pure checks only (no game bytes): a FAIL keeps every Pixels switch off, the rest of rings is unaffected
     PxSelfCheck(PxBootChk);
     if (g_pxFails) { Log("atlas:pixels SKIP self-check failed (first: %s): pixels off", g_pxFirstFail); pxOn = false; }
@@ -984,7 +1082,7 @@ static DWORD WINAPI Boot(LPVOID) {
       g_fogLive ? "on" : g_fogOn == 1 ? "SKIP" : "off", g_impLive ? "on" : g_impOn == 1 ? "SKIP" : "off", g_guardLive ? "on" : g_guardOn == 1 ? "SKIP" : "off",
       g_cloudsLive ? "on" : "off", g_pxLive ? "on" : pxWant ? "SKIP" : "off");
   if (g_fogLive) Log("atlas:fog apex=%s: we set EA's fog inputs only; what the bridge draws is Apex's (look job screenshots)", GetModuleHandleA("ApexRadiance.asi") ? "present" : "absent");
-  if (!g_fogLive && !g_impLive && !g_guardLive && !g_cloudsLive && !g_pxLive) return 0;
+  if (!g_fogLive && !g_impLive && !g_guardLive && !g_cloudsLive && !g_pxLive && !fsWant) return 0;
   static const AtlasIcall kIcs[] = {
     { "Atlas.RingsNative::Tick", (const void*)IcTick }, { "Atlas.RingsNative::SquareM", (const void*)IcSquareM },
     { "Atlas.RingsNative::Begin", (const void*)IcBegin }, { "Atlas.RingsNative::Viewer", (const void*)IcViewer },
@@ -1000,7 +1098,11 @@ static DWORD WINAPI Boot(LPVOID) {
     { "Atlas.RingsNative::PxBuild", (const void*)IcPxBuild }, { "Atlas.RingsNative::PxView", (const void*)IcPxView },
     { "Atlas.RingsNative::PxAsk", (const void*)IcPxAsk }, { "Atlas.RingsNative::PxClouds", (const void*)IcPxClouds },
     { "Atlas.RingsNative::PxCloudAt", (const void*)IcPxCloudAt }, { "Atlas.RingsNative::PxFillLots", (const void*)IcPxFillLots },
-    { "Atlas.RingsNative::PxFillNext", (const void*)IcPxFillNext } };
+    { "Atlas.RingsNative::PxFillNext", (const void*)IcPxFillNext }, { "Atlas.RingsNative::FogSwitch", (const void*)IcFogSwitch },
+    { "Atlas.RingsNative::FogBegin", (const void*)IcFogBegin }, { "Atlas.RingsNative::FogLot", (const void*)IcFogLot },
+    { "Atlas.RingsNative::FogCommit", (const void*)IcFogCommit }, { "Atlas.RingsNative::FogMark", (const void*)IcFogMark },
+    { "Atlas.RingsNative::FogTiles", (const void*)IcFogTiles }, { "Atlas.RingsNative::FogTileAt", (const void*)IcFogTileAt },
+    { "Atlas.RingsNative::FogNext", (const void*)IcFogNext } };
   if (!AtlasIcallsAdd(kIcGroupRings, "rings", kIcs, (int)(sizeof kIcs / sizeof kIcs[0]))) { Log("atlas:rings FAULT step=icalls not registered (script half idle; hooks stay inert)"); return 0; }
   Log("atlas:rings icalls %d registered", (int)(sizeof kIcs / sizeof kIcs[0]));
   return 0;

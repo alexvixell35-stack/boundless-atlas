@@ -205,6 +205,13 @@ namespace Atlas
             List<ulong> order = predict ? Predict.Plan(far) : null;
             int fillLots = Rings.FillLots();                   // docs/066 PX-3: a map-to-live fill runs: the camera's lots go in its order
             int count = predict ? order.Count : Native.BornCount();
+            string jwhy; ulong jump = Fog.QueueJump(out jwhy);   // docs/022 §8.8.29 7c: a lot a Sim waits to enter goes first
+            if (jump != 0 && !BackedOff(jump, now))
+            {
+                int jep = sQuitEpoch, jrc; string jline = PageIn(jump, jwhy, out jrc);
+                if (jep == sQuitEpoch) Failed(jump, jwhy, jrc, jline, now); else Say(jline);
+                return;
+            }
             for (int i = 0; i < count; i++)
             {
                 ulong id = predict ? order[i] : Native.BornId(i);
@@ -236,8 +243,19 @@ namespace Atlas
                 done++;
                 if (done == fillLots) return;
             }
-            if (!predict) return;
-            if (!Rings.PxAsk(Rings.kWorkSpeculative)) return;   // PX-4: the planner's queue waits; nothing is taken from it
+            if (!Rings.PxAsk(Rings.kWorkSpeculative)) return;   // PX-4: the planner's and the prefetch queue wait; nothing is taken
+            if (Predict.Allowed())                               // [Rings] Prefetch (Fog.cs): nearest pending lots, speculative
+                for (int k = 0; k < 8; k++)
+                {
+                    ulong pf = Fog.PrefetchNext(k);
+                    if (pf == 0) break;
+                    if (BackedOff(pf, now)) continue;
+                    Fog.Prefetched(pf);
+                    int fep2 = sQuitEpoch, frc2; string fl2 = PageIn(pf, "predict fog prefetch", out frc2);
+                    if (fep2 == sQuitEpoch) Failed(pf, "predict fog prefetch", frc2, fl2, now); else Say(fl2);
+                    return;
+                }
+            if (!predict) return;   // PX-4: the planner's queue waits; nothing is taken from it
             string pwhy;
             ulong next = Predict.Next(out pwhy);       // no reactive reason: the planner's head lot, budgeted (speculative)
             if (next == 0 || BackedOff(next, now)) return;
@@ -318,6 +336,7 @@ namespace Atlas
                         Predict.Recheck(fl, id, nowMs);
                         if (Predict.Hurry(fl, nowMs)) { hurried = true; Native.LoadAHurry("predict: household wait"); }
                     }
+                    if (!saving && !hurried && Fog.Hurry(id)) { hurried = true; Native.LoadAHurry("fog gate: household Sim held > 10 s"); }   // §8.8.29: top priority
                     if (ep != sQuitEpoch) { Native.LoadAAbort(); rc = -33; break; }   // F17: the world quit while we yielded
                     rc = Native.LoadAStep(); steps++;
                 }
