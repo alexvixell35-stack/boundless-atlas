@@ -89,3 +89,4 @@ walking on cleared terrain while a lot is clouded; a Sim held at the edge then r
 visible; decode on the worker.
 
 Owned by other lanes, stay out: parking, grid keys, routing rebuild, R-7, HoldFallback, the pond lookup holder.
+- Rd bounded slide tick (docs/022 §8.8.39, `[Rebase] RdDelta`): census before the tick with adaptive slack, the tick re-checks only what changed; `Rd tick` on the `Rd cost:` line.

@@ -287,7 +287,20 @@ namespace Atlas
                     // slide (no yield between here and the native call); a change restarts the census, three tries.
                     RebaseWalk pre = null;
                     string block = "heap-changed between the walk's slices (3 tries)";
-                    for (int tries = 1; tries <= 3; tries++)
+                    bool delta = (int)RebaseNative.Window(24) == 1;
+                    if (delta)
+                    {
+                        // §8.8.39: census in slices (background prep), catch-up deltas in slices while many roots are new,
+                        // then the slide tick re-checks only what changed (no census retry)
+                        long p0 = ClockUs();
+                        sDeltaKeep = true;
+                        try { pre = RdWalk(dx, dz, 0, "precheck", true); } finally { sDeltaKeep = false; }
+                        sPrepMs = (int)((ClockUs() - p0) / 1000);
+                        Say("Rd prep: census done in " + sPrepMs + " ms, " + SlackLine());
+                        block = pre.Block();
+                        for (int ci = 0; ci < 5 && block == null; ci++) { if (pre.Delta(RdRoots(), RootScope, kSliceMs) <= kTickNewRoots) break; block = pre.Block(); }
+                    }
+                    for (int tries = 1; tries <= 3 && !delta; tries++)
                     {
                         long print = RootPrint();
                         pre = RdWalk(dx, dz, 0, "precheck", true);
@@ -302,13 +315,25 @@ namespace Atlas
                     ParkObjects(dx, dz);
                     string again = SlideRefusal(dx, dz, false);
                     if (again != null) return Refuse(again + " (second check, right before the slide)");
+                    if (delta)
+                    {
+                        // §8.8.39 the Rd tick: only what changed since the census, right before the native slide (nothing
+                        // managed runs between this re-read and Apply)
+                        long k0 = ClockUs();
+                        pre.Delta(RdRoots(), RootScope, -1);
+                        sTickUs = ClockUs() - k0; sRootUs = pre.RootCheckUs;
+                        string late = pre.Block();
+                        if (late != null) return Refuse("one-way-unmapped-script: " + late + " (Rd tick)");
+                    }
                     r = RebaseNative.Slide(dx, dz, 0);
                     // the shift rows move right after the native PASS, before this task yields
                     if (r == 1)
                     {
+                        long a0 = ClockUs();
                         int moved = pre.Apply();
                         int bad; string derived = Derived(null, out bad);   // same tick: the sim never sees the old cache
                         tIn = ClockUs();
+                        if (delta) { sTickUs += tIn - a0; long shiftUs = sTickUs - sRootUs; sRdLine = "Rd tick " + (sTickUs / 1000.0).ToString("0.0") + " ms (shift " + (shiftUs / 1000.0).ToString("0.0") + " ms, budget " + kTickBudgetMs + " ms" + (shiftUs > kTickBudgetMs * 1000 ? ", OVER" : "") + "; root check " + (sRootUs / 1000.0).ToString("0.0") + " ms), instances " + pre.Recorded + " recorded holders of " + pre.RootCount + " roots (new " + pre.NewRoots + ", gone " + pre.GoneRoots + ", refreshed " + pre.Refreshed + ", gone holders " + pre.GoneHolders + "), prep " + sPrepMs + " ms"; }
                         tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + derived + ", " + PageInEntered(dx, dz) + ", " + RestoreParked(dx, dz) + ", " + (RestoreParkedObjects(dx, dz) ?? "parked objects: none");
                         if (moved != pre.Recorded || pre.Errors > 0 || bad > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", errors " + pre.Errors + ", " + derived + " (native side already moved: session damaged)"); }
                     }
@@ -337,8 +362,8 @@ namespace Atlas
                 if (tIn >= 0) sLastInWindowMs = (int)((tIn - t0) / 1000);
                 // cost (§8.8.29): the in-window part (drain + native gate + in-window Rd), the black layer as shown
                 Say("Rd cost: in-window " + (tIn >= 0 ? ((tIn - t0) / 1000).ToString() : "-") + " ms, black layer " + (black ? ((t1 - t0) / 1000) + " ms" : useBlack ? "0 ms" : "0 ms (" + (noBlack && splitPath ? "NoBlackLayer" : "skipped") + ")")
-                    + ", registry " + (sRegLine ?? "none") + ", pending at commit 0 (LazyOutside not built)");
-                sBlackNow = true;
+                    + ", registry " + (sRegLine ?? "none") + ", " + (sRdLine ?? "Rd tick ms - (RdDelta off)") + ", pending at commit 0 (LazyOutside not built)");
+                sBlackNow = true; sRdLine = null;
             }
             // -5: the binade or physics-root precheck (nothing written; allowed for a round trip on a 2048 m world)
             string line = r == 1 ? "RESULT PASS " + text + tail : r == 0 ? "RESULT FAIL " + text + tail : r == -99 ? "RESULT FAIL fault (damaged)"
@@ -913,6 +938,37 @@ namespace Atlas
             }
             return w;
         }
+        // §8.8.39 RdDelta: the census keeps its roots; the slide tick walks only roots new since, at most kTickNewRoots
+        // after the catch-up slices; kTickBudgetMs is the bound the queue checks ('Rd tick N ms')
+        const int kTickNewRoots = 64, kTickBudgetMs = 5;
+        static bool sDeltaKeep; static int sPrepMs; static long sTickUs, sRootUs; static string sRdLine;
+        // §8.8.39 adaptive slack (Rodney 12-04): with the world on screen the census slice is the slack the rest of the
+        // tick left under kTickTargetMs (measured as the time the walk spent yielded), capped at kSlackCapMs; a heavy tick
+        // gives 0 (one object, then yield). Logged: slack used, cap hits, heavy ticks, time until the census is done.
+        // shortcut: kTickTargetMs is a fixed 33 ms (two 60 Hz frames) [inferred]; take s3's measured tick cost once wired
+        const int kTickTargetMs = 33, kSlackCapMs = 8;
+        static int sSlackTicks, sSlackCap, sSlackZero; static long sSlackUsedUs;
+        static void Slack(RebaseWalk w)
+        {
+            sSlackTicks = sSlackCap = sSlackZero = 0; sSlackUsedUs = 0;
+            long run0 = ClockUs();
+            w.BudgetMs = kSlackCapMs;
+            w.Yield = delegate
+            {
+                long y0 = ClockUs(); sSlackUsedUs += y0 - run0;
+                Simulator.Sleep(0);
+                long y1 = ClockUs(); run0 = y1;
+                int other = (int)((y1 - y0) / 1000), slack = kTickTargetMs - other;
+                if (slack >= kSlackCapMs) { slack = kSlackCapMs; sSlackCap++; } else if (slack <= 0) { slack = 0; sSlackZero++; }
+                sSlackTicks++; w.BudgetMs = slack;
+            };
+        }
+        static string SlackLine() { return "slack " + (sSlackUsedUs / 1000) + " ms in " + sSlackTicks + " ticks (target " + kTickTargetMs + " ms, cap " + kSlackCapMs + " ms, cap hits " + sSlackCap + ", heavy ticks " + sSlackZero + ")"; }
+        static List<object> RdRoots()
+        {
+            List<object> all = Roots();
+            return AtlasNative.Has(AtlasNative.kRebase) && (int)RebaseNative.Window(10) != 0 ? RebaseWalk.RegistryRoots(all) : all;
+        }
         static RebaseWalk Walk(int dx, int dz, int mode, string what) { return Walk(dx, dz, mode, what, false); }
         static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record) { return Walk(dx, dz, mode, what, record, Roots(), StaticTypes(), false); }
         static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record, List<object> roots, List<Type> statics, bool prune)
@@ -922,7 +978,8 @@ namespace Atlas
             bool dry = what == "dry run";
             w.X0 = b[0]; w.X1 = b[1]; w.Z0 = b[2]; w.Z1 = b[3]; w.Dx = dx; w.Dz = dz; w.Mode = mode;
             w.Record = record; w.BudgetMs = dry || !sBlackNow ? kSliceMs : kBlackSliceMs; w.MaxTotalMs = dry ? 120000 : 60000;
-            w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); }; w.Prune = prune;
+            w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); }; w.Prune = prune; w.KeepRoots = sDeltaKeep;
+            if (sDeltaKeep && !sBlackNow) Slack(w);
             if (record) w.Parking = delegate(object r) { return WillPark(r, b, dx, dz); };   // the one-way precheck: entities parked right before the slide
             w.Run(roots, RootScope, statics);
             Say("pass Rd " + what + " (script half): " + w.Line());
