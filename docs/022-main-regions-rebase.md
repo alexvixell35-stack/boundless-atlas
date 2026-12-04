@@ -2784,6 +2784,52 @@ thread is covered by the Drain wait, not the gate wait].
 EA's whole-graph rebuild 0xC6BCCC -> 0xC6BE53 first), `one-way-unmapped` (map each remaining holder), R-7 cells skipped
 while the run continues (find the owner in the gate, not only from key builds).
 
+### 8.8.28 Rd script half: every live key classified, the walk finishes (2026-12-04, branch `feature/rd-script-half-1204`; built, no game run)
+
+Live failure (SV, 12-04, two jobs): the native gate passed (`RESULT PASS identity step (0, 0)`), then `rebase 0 0` failed
+on the script half: `TRUNCATED, 20017 ms in 758 slices (max 416 ms)` after 235,916 objects, statics never reached
+(`statics read 0 in 0 types`), and 22-25 unclassified keys. `TRUNCATED` was the walk's 20 s time cap, not the log: the
+`Rd row` lines listed every key (25 over both jobs, under the 40-row limit) [verified, job logs].
+
+**Classification** (decompiled Steam 1.67 scripts, local only; writers and readers of each field read):
+
+| Key | Class | Why |
+|---|---|---|
+| Lot.mPosition, Lot.mLotEntryPnts[], Lot.mBestRouteIntoLotLocation, Corners.mPoints[] | shift | corner average / edge midpoints / route target; Corners is built only from LotCorners, Rect or world points [verified] |
+| Lot.mWorldToLotTransform | derived | cache of `World.LotGetWorldToLotTransform(lot id)`, set in UpdateCornersAndPosition, no script reader besides its getter [verified]; refetched for every non-world lot (its pos row is an inverse translation, often outside the window, so the walk cannot find it) |
+| StreetParking+ParkingSpot.Position, CarOwnable.mGetInChirpSoundPosition, DynamicRegionBase.mFootprintPosition, PetManager.FavoriteSleepingSpotPosition, BandInstrument.mInstrumentPos, Cabinetry.mBuildBuyPosition (+ ChairSectional, same code) | shift | world positions: car matrix pos row, sound position, footprint SetPosition, compared with object Position [verified] |
+| SkatableTerrain.mOuterRouteVerts[][] / mInnerRouteVerts[][] / mCornerVectors[] (+ SkatingRink, same code) | shift | built from Position (CreateRinkBounds, lane builders) [verified]; SkatableTerrain.mShorelinePoints[] shift [inferred: name, not seen live] |
+| VisualEffect.mPos | shift unless `mParentId` set | world position from SetPosAndOrient; slot offset when parented (ParentTo) [verified] |
+| VisualEffect.mTargetPos, mFwd, mUp; Quaternion.v; Cabinetry.mBuildBuyForward / mNewForward; SwingSet.mBuildBuyForward; BandInstrument.mInstrumentFwd; CASFairyData.mWingColor; ThoughtBalloonManager+BalloonData.mOffset | leave | slot offsets, directions, rotation, a colour, a slot offset [verified] |
+
+Counts: 25 live keys = shift 14 (one with an `unless` rule; plus 5 same-code siblings not seen live), derived 1, leave 10
+(refuse 0, unclassified 0). Refuse stays only for a position used as a dictionary or set key (safety net).
+
+**Handling.** `RebaseWalk` gains `Kind.Derived` (counted, never moved, never blocks) and `shift <key> unless <field>`
+(a hit whose holder has that sibling field set goes to the leave row `<key> (<field> set)`). One-way slide: the
+recorded shift holders move and every lot transform is refetched from the native lot in the slide's own tick, right
+after the native PASS and before the task yields, so the sim never sees a mixed frame (the managed fields are S-set
+readers in §8.8.26 terms: sim-thread, atomic with the gate). Round trip: lot transforms are read before the native pass
+and must come back bit for bit (a difference fails the run); nothing is written.
+
+**Walk cost.** No allocation per walked field any more (locations built only for hits, per-type field keys cached),
+the game clock (an internal call) read every 64 objects: offline bench 4.1-4.7 -> 2.9-3.6 us per object (.NET 4;
+the game's Mono is slower and its GC gains more [inferred]). Under the black layer (precheck, round trip) slices are
+50 ms (were 8 ms: two thirds of the 20 s went to 758 yields) and the cap is 60 s; the dry-run census 8 ms / 120 s.
+Truncation still fails the run (safety net: an unwalked part is unchecked).
+
+**Larger scale (open).** (1) The census covered only the first 236k objects in BFS order and no statics: more keys can
+show once the walk finishes; they log as `Rd row` (limit raised to 200) and an unclassified one blocks a one-way slide
+until classified. (2) Hits are filtered to the live window. On a 2048 m world the window holds the whole world; on
+4096 / 8192 a shift-class value outside the window (a script target in a paged region) is not moved by a slide
+[inferred risk, I-022-108]; design needed with the far store before one-way slides on large worlds.
+
+Self-check `tools/selftest/rebasewalk`: 33 checks (27 before; new: all 25 live keys classified and none refuse, derived
+and unless rows, +d/-d bit-exact over every exact value in [0, 2048) at 5 steps, one-way with derived and unless, the
+bench mode `rebasewalk-test.exe bench`).
+
+Claims: I-022-108 a shift-class script value outside the live window is not moved by a slide (large worlds) [inferred]. I-022-109 `World.LotGetWorldToLotTransform` reads the native lot after the L pass, so the refetch is the slid inverse [inferred; live check: the one-way line `derived: lot transforms N refetched, changed M` with M = N on a real step, and the round trip `differs 0`].
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,

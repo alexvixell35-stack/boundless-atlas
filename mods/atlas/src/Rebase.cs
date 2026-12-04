@@ -269,19 +269,23 @@ namespace Atlas
                     if (r == 1)
                     {
                         int moved = pre.Apply();
-                        tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + PageInEntered(dx, dz);
-                        if (moved != pre.Recorded || pre.Errors > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", errors " + pre.Errors + " (native side already moved: session damaged)"); }
+                        int bad; string derived = Derived(null, out bad);   // same tick: the sim never sees the old cache
+                        tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + derived + ", " + PageInEntered(dx, dz);
+                        if (moved != pre.Recorded || pre.Errors > 0 || bad > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", errors " + pre.Errors + ", " + derived + " (native side already moved: session damaged)"); }
                     }
                 }
                 else
                 {
+                    Dictionary<ulong, Matrix44> before = LotTransforms();
                     r = RebaseNative.Run(dx, dz);
                     if (r == 1)
                     {
+                        // derived rows: the native round trip must give every lot transform back bit for bit (nothing written)
+                        int bad; string derived = Derived(before, out bad);
                         RebaseWalk m = Walk(dx, dz, dx != 0 || dz != 0 ? 2 : 0, "round trip");
-                        tail = ", script half: " + m.Line();
+                        tail = ", script half: " + m.Line() + ", " + derived;
                         // a walk that did not finish under the fade checked only part of the heap
-                        if (m.Mismatches > 0 || m.Truncated) r = 0;
+                        if (m.Mismatches > 0 || m.Truncated || bad > 0) r = 0;
                     }
                 }
             }
@@ -536,24 +540,68 @@ namespace Atlas
         // Sims are roots of their own); statics count as household inside RebaseWalk
         static bool RootScope(object r) { Sim s = r as Sim; return s != null && HouseholdScope(s); }
 
-        // mode 0 count, 1 one-way shift rows, 2 round trip; only the "dry run" command yields (a precheck must not: the
-        // world may change between the census and the slide)
-        // slices: 8 ms of walking per tick, at most 20 s in all (the black layer stays on for the round trip and the
-        // precheck); the dry run command walks the same way with the world running
-        const int kSliceMs = 8;
+        // ---- derived rows (RebaseWalk kTable "derived"): refetched from the native side, never shifted ----
+        // Lot.mWorldToLotTransform is EA's cache of World.LotGetWorldToLotTransform (set in UpdateCornersAndPosition; no
+        // script reader besides the public getter) [verified]. Its pos row is an inverse translation, so it is often
+        // outside the window and the walk cannot see it: every non-world lot is refetched, whether the walk hit it or not.
+        static FieldInfo sW2L;
+        static FieldInfo W2L() { if (sW2L == null) sW2L = typeof(Lot).GetField("mWorldToLotTransform", BindingFlags.Instance | BindingFlags.NonPublic); return sW2L; }
+        static Dictionary<ulong, Matrix44> LotTransforms()
+        {
+            Dictionary<ulong, Matrix44> d = new Dictionary<ulong, Matrix44>();
+            foreach (Lot lot in LotManager.AllLots) if (lot != null && !lot.IsWorldLot) d[lot.LotId] = World.LotGetWorldToLotTransform(lot.LotId);
+            return d;
+        }
+        static bool Same(Vector4 a, Vector4 b) { return Bits(a.x) == Bits(b.x) && Bits(a.y) == Bits(b.y) && Bits(a.z) == Bits(b.z) && Bits(a.w) == Bits(b.w); }
+        static bool Same(Matrix44 a, Matrix44 b) { return Same(a.right, b.right) && Same(a.up, b.up) && Same(a.at, b.at) && Same(a.pos, b.pos); }
+        static int Bits(float f) { return BitConverter.ToInt32(BitConverter.GetBytes(f), 0); }
+        // before == null (one-way slide): write the native transform into every lot's cache, in the slide's tick.
+        // before != null (round trip): compare the native transforms with the ones read before the native pass, write nothing.
+        // bad: a lot missing or differing on the round trip, or the cache field gone (safety nets)
+        internal static string Derived(Dictionary<ulong, Matrix44> before, out int bad)
+        {
+            bad = 0;
+            FieldInfo f = W2L();
+            if (f == null) { bad = 1; return "derived: Lot.mWorldToLotTransform not found"; }
+            int n = 0, changed = 0;
+            foreach (Lot lot in LotManager.AllLots)
+            {
+                if (lot == null || lot.IsWorldLot) continue;   // EA never sets the world lot's (UpdateLotPosition world branch)
+                n++;
+                Matrix44 now = World.LotGetWorldToLotTransform(lot.LotId);
+                if (before != null)
+                {
+                    Matrix44 was;
+                    if (!before.TryGetValue(lot.LotId, out was) || !Same(was, now)) bad++;
+                    continue;
+                }
+                if (!Same((Matrix44)f.GetValue(lot), now)) changed++;
+                f.SetValue(lot, now);
+            }
+            if (before != null && n != before.Count) bad++;
+            return before != null ? "derived: lot transforms " + n + ", round trip differs " + bad : "derived: lot transforms " + n + " refetched, changed " + changed;
+        }
+
+        // mode 0 count, 1 one-way shift rows, 2 round trip; the precheck re-validates its record in the slide's tick
+        // slices: under the black layer (precheck, round trip) 50 ms of walking per tick, at most 60 s; the dry run command
+        // walks with the world running, 8 ms per tick, at most 120 s (a census, nothing written). The live SV round trip
+        // spent two thirds of its 20 s cap in 758 yields of 8 ms slices and stopped at 236k objects (12-04).
+        const int kSliceMs = 8, kBlackSliceMs = 50;
         static RebaseWalk Walk(int dx, int dz, int mode, string what) { return Walk(dx, dz, mode, what, false); }
         static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record)
         {
             float[] b = Box();
             RebaseWalk w = new RebaseWalk();
+            bool dry = what == "dry run";
             w.X0 = b[0]; w.X1 = b[1]; w.Z0 = b[2]; w.Z1 = b[3]; w.Dx = dx; w.Dz = dz; w.Mode = mode;
-            w.Record = record; w.BudgetMs = kSliceMs; w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); };
+            w.Record = record; w.BudgetMs = dry ? kSliceMs : kBlackSliceMs; w.MaxTotalMs = dry ? 120000 : 60000;
+            w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); };
             w.Run(Roots(), RootScope, StaticTypes());
             Say("pass Rd " + what + " (script half): " + w.Line());
             int n = 0;
             foreach (RebaseWalk.Row r in w.Sorted())
             {
-                if (++n > 40) { Say("Rd row: and " + (w.Rows.Count - 40) + " more keys"); break; }
+                if (++n > 200) { Say("Rd row: and " + (w.Rows.Count - 200) + " more keys"); break; }   // every key the census saw (25 on SV 12-04)
                 Say("Rd row: " + r.Kind.ToString().ToLowerInvariant() + " " + r.Key + " hits " + r.Hits + " (household scope " + r.Household + ", dropped column " + r.Dropped
                     + ", inexact " + r.Inexact + ") first (" + r.X + ", " + r.Z + ")");
             }
