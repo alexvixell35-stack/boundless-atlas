@@ -1,0 +1,91 @@
+# 070. Position-holder checklist (2026-12-04)
+
+Every kind of game state that holds a world position or a world-keyed index, what the slide does with it, the self-check
+that covers it and the live log line that proves it. It runs before every live slide, rebase or paging run:
+`node tools/holder-coverage.ts <s3 queue.json>` (interface: `docs/handoff/holder-coverage-1204.md`). The machine list is
+`docs/data/holder-kinds.json`; this table explains it. Proof lines are the format strings exactly as in the source on main
+`491628b` (native: the `atlas:rebase` prefix is added by `Log`; script: by `Say`).
+
+Why: on 2026-12-04 each live failure was one holder kind that got missed: one-way binade (physics shapes, UH holders),
+unread script statics, dropped-column parked shapes, objects straddling the window edge. Each cost a live run and a triage.
+
+Method: static only, no game run. Sources: docs/022 §8.2 census, §8.7.7-§8.7.8, §8.8.10-§8.8.45 (UH-1..8, R-7, R-8, R-9, G
+keys, Rd), docs/049 §3.5; the Atlas sources on main (`native/atlas/rebase*.inl`, `rebase.cpp`, `mods/atlas/src/Rebase*.cs`);
+a script census of the local decompile (field types that can hold a world position, spawners, broadcasters). The native
+writer census was not redone here: the gap sweeps of §8.8.19-§8.8.21 are the latest one (open question Q-070-1).
+
+Counts: 46 kinds: **36 covered, 6 gaps, 4 not in scope.**
+
+## Table
+
+Method: S = shift in place, R = rebuild, P = park, I = ignore. Self-checks are `AtlasRebaseSelfCheck` labels (native) or
+`tools/selftest/rebasewalk` labels (script), quoted by their head.
+
+| id | kind | writer (tag) | slide | self-check | proof line (source) | status |
+|---|---|---|---|---|---|---|
+| obj-transform | object and Sim transforms | object service `[0x11DC350]` Transform `+0x20`, getter `0x958EE0` [verified §8.7.1] | S, pass O | `objects: listed` | `verify: slots %d, mismatches %d, physics drops %ld` (rebase.cpp:3205) | covered |
+| obj-pass | per-pass counts | rebase.cpp `kPass` | log only | `split: every pass in exactly one phase` | `pass %s done dir %d: items %d, shifted %d` (rebase.cpp:1040) | covered |
+| phys-shape | physics shapes, loose quadtree, top binade | realm `[0x11CF490]+8`, insert `0x6818F0` [verified 006] | S pass P + re-insert; one-way edge values rounded (§8.8.40, §8.8.43) | `§8.8.43 precheck: one-way +256 rounds` | `precheck: exact %d, inexact %d, rounded (one-way) %d` (rebase.cpp:3094) | covered |
+| uh-binade | UH holders in the top binade | UH-7 route points | S, rounded one-way | `§8.8.43 UH: one-way rounds a route point` | `UH-7 gate: routes %ld, points in the window %ld, values %d, rounded one-way values so far %ld` (rebase-uh.inl:310) | covered |
+| rig-pose | rig pose root | animation component `+0x24` block, compare and publish `0x940430` -> `0x959670` [verified V-022-15] | none found in rebase*.inl [inferred] | none | none | **gap G-687** |
+| steer-history | steering avoidance history list | field `+0x10C`, history `+0x14`; teleport notice `0x85B430` [verified V-022-13] | none: no call of the notice in the sources [inferred] | none | none | **gap G-688** |
+| audio | audio emitter cache | audio component `+0x10..+0x1C`; `0x9436A0` re-reads the transform [verified V-022-33] | I: EA corrects it next audio update | `objects: listed` | pass O line | covered |
+| scene-model | scene models, scene quadtree placement | writer `0x6FCF50` [verified §8.7.7] | S through EA's writer, pass V / SplitRender | `split view: models in view` | `lists P2: scene models %d roots` (rebase.cpp:3083) | covered |
+| culls | culls and frustums | main, mirror, shadow, reflection culls (§8.8.36, PR #56) | view test, commit frame | `no stale model in mirror, shadow and reflection culls` | `Rd passes: unmoved models in mirror / shadow / reflection culls %d` (rebase-split.inl:139) | covered |
+| fog-scene-maps | fog centres, scene maps (UH-5) | writer `0x701EA0` [verified §8.8.17] | S | `UH-5 fog: centre moved` | `UH-5 dir %d: fog records shifted %d` (rebase.cpp:1027) | covered |
+| frame-db | FrameDatabase (UH-4) | publish `0x593600` | consume blocked at the gate | `UH-4: no FrameDatabase` | `UH-4: FrameDatabase consume %s (%s)` (rebase-uh.inl:633) | covered |
+| effects | effects, VFX (UH-6) | `EffectsWorld_Update 0x91BAB0` | S or restart | `UH-6 forward: particles, emitter, bbox` | `UH-6 dir %d: effects shifted %d` (rebase-uh.inl:833) | covered |
+| routes | finished routes, goals, portals (UH-7) | RouteManager `[0x11D40C4]` | S | `UH-7 forward: every point moved once` | `UH-7 gate: routes %ld` (rebase-uh.inl:310) | covered |
+| routes-held | routes held across the gate | gap sweep G-612 | registry, refuse | `G-612 HeldRoutes registry` | `held routes planned %ld` (rebase-gaps.inl:325) | covered |
+| world-lot-tree | world-lot trees, footprint polygons (UH-1, UH-2) | planner `0x627100`, fill `0x80E570` | S, origin re-pick | `UH-1 forward: child box moved` | `UH-1 gate: world lot entry 0x%08lX, trees %d, footprints %d` (rebase-uh.inl:347) | covered |
+| footprints-loose | footprints in no tree (UH-8) | `0x6669A7`, `0x80EC30` | S via own registry | `UH-8 forward: points and bounds` | `UH-8 gate: footprints in no tree %ld` (rebase-uh.inl:316) | covered |
+| lot-entries | lot planner entries (UH-3) | `0x630CF0`; builders `0xAB2F00` / `0xAB2E30` | R by EA's builders | `UH-3 forward: matrices` | `UH-3 gate: lot entries %d` (rebase-uh.inl:360) | covered |
+| lots | lot bounds, origin, hash grid, lot renderer | `WM+0x9C`, hash `0xC688A0`, lot-moved `0xAB8CF0` | S pass L + EA's lot-moved message | `lots: found under layer nodes` | `lists: objects %d roots (%d children left), shapes %d, lots %d` (rebase.cpp:3087) | covered |
+| routing-chunks | chunk table, colour index | graph `world+0x54` | P pass Rt, wrapped column cleared | `Rt pass: switch on marks under the lock` | `slide: routing chunks cleared %d` (rebase.cpp:3224) | covered |
+| seam-links | seam links (R-3) | P3 | compact, stash | `seam: no bad reference` | `seam: %d records compacted` (rebase.cpp:1001) | covered |
+| grid-keys | G maps, water grid keys | P3 GridKeys | re-key, dropped entries erased | `G erase: nothing left in the dropped column` | `precheck slide P3: seam bounds scan bad %d, aliasing %d; seam stash %d; G keys` (rebase.cpp:3143) | covered |
+| terrain-cells | terrain cells, resource keys (R-7) | table `0xC2C0D0`, key `0xC2EDF2` | S + key I-patches | `r7: reset frees the old table` | `lists R-7: terrain cells %d` (rebase.cpp:3067) | covered |
+| terrain-tables | heights, paint, type map, blend (R-8) | `0xAA8640`, paint vtable `0x1076334`, `0xC2B580` | P on whole-cell steps | `r8` checks | `R-8 dir %d: terrain tables moved by` (rebase.cpp:1020) | covered |
+| entered-strip | entered strip (R-9) | EA builders `0xC86170` / `0xC83D00` / `0xC2A040` / `0xC2A840` | R | `r9` checks | `R-9: entered strip built, %d cells` (rebase-strip.inl:391) | covered |
+| sea | sea tiles | `WM+0x60`, rebuild `0xC0E670` | R | `sea` checks | `sea step: %d of %d tiles rebuilt` (rebase-sea.inl:83) | covered |
+| ponds | ponds | `WM+0x100`, lookup `pond+0x480` | S + follow-up sites | `known cases: pond follow-up per move` | `ponds: follow-up sites %d/%d` (rebase.cpp:3688) | covered |
+| roads | roads, bridges, stickers, rail | `0xB7446A..0xB7F9F9` | S pass T | `slide: stickers mapped` | `rail track points %d, road elements %d (bridges %d)` (rebase.cpp:3083) | covered |
+| loco-bodies | locomotion bodies | factory `0x956850` | S pass M | `bodies: rail and stairs listed` | `locomotion bodies %d (other kinds %d)` (rebase.cpp:3083) | covered |
+| camera | camera slots, copies, speed ring | `[0x11E9400]` | S pass L, velocities zeroed | `slide: camera velocities zeroed` | `camera velocities zeroed %d` (rebase.cpp:3224) | covered |
+| script-fields | script fields, arrays, structs (Vector3, Matrix44) | any managed writer | S, Rd registry walk | `statics: its positions move with the slide` | `Rd cost: in-window ` (Rebase.cs:409) | covered |
+| script-statics | statics behind type initializers | `.cctor` | read via the native init bit (§8.8.45) | `statics: nothing unread blocks the slide` | `Rd statics: native init reader ` (Rebase.cs:1068) | covered |
+| script-keyed | collections keyed by a position | `Route.AddDestinationLocationCallbacks` and 2 more (§8.2) [verified] | refused (RebaseWalk `refuse`), re-key not built | none | none | **gap G-689** |
+| task-locals | locals of yielded script tasks | task stack cells `state+0x3C` [verified s3 130] | §8.5 stack scan not built [verified: no code] | none | none | **gap G-690** |
+| sim-positions | Sims in the dropped column | script hub | wait for household, NPC park | `slide precheck: nothing in the dropped column` | `hub: slide check: window x [` (Rebase.cs:728) | covered |
+| sim-destinations | saved targets, route goals | `InteractionInstance.mSavedTargetPosition` etc. | S by Rd + UH-7 | `UH-7 gate: route, goal, two nodes` | `Rd cost: in-window ` (Rebase.cs:409) | covered |
+| broadcasters | broadcasters, reaction volumes | no stored position: live `mBroadcastingObject.Position` [verified ReactionBroadcaster.cs:426, 574] | I (follows pass O) | `objects: listed` | verify line | covered |
+| spawners | spawners | no Vector3 member in the `*Spawner*` classes [verified, grep] | I (spawned objects in pass O) | `objects: listed` | verify line | covered |
+| parked-dropped | parked dropped-column objects, their shapes and models | §8.8.37 | P, follow | `§8.8.37: the parked object's three items` | `park follow: object %016I64x moved by` (rebase.cpp:895) | covered |
+| straddle | objects straddling the window edge | §8.8.44 | one decision per owner | `§8.8.44 keep` | `precheck slide owners: straddling objects %d` (rebase.cpp:3124) | covered |
+| sidecar | sidecar window records | SaveBracket `rebase` | written after a save | `§8.8.37: sidecar parked line` | `window: saved key %s ticks` (rebase-p3.inl:507) | covered (save jobs) |
+| save-records | `.sims3` positions at load | load `0xC6CF80` | window restore, design A | `wr` checks | none until the live compare passes | gap G-606 (open) |
+| vacated-scan | unknown holders | all | §8.3 vacated-range scan not run after live slides | none | none | **gap G-691** |
+| rings-records | Atlas ring, fog, imposter records | rings.cpp | I: keyed by lot id [inferred] | - | - | not in scope |
+| cross-slot | world-wide decision lists (049 §3.5) | services, autonomy | multi-window only | - | - | not in scope |
+| world-bounds | world and camera bounds | `0xC65E00`, camera `+0x840` | unchanged extent [verified 006] | - | - | not in scope |
+| paged-lot-store | paged lot pages, born manifests | P1 | keyed by lot id [inferred 016] | - | - | not in scope |
+
+## New gaps (docs/030)
+
+- G-687 rig pose root: no rebase code touches the pose block; `0x940430` publishes the pose root to the transform on the
+  next animation update, so an animated object may snap back by the step. Fix: shift the pose root in pass O (§8.7.2 row).
+- G-688 steering history: the teleport notice `0x85B430` is not called after the slide; the history list keeps old-frame
+  points. Fix: call the notice per moved agent in pass O (§8.2 steering row).
+- G-689 position-keyed collections: refused, not re-keyed; a live save with an entry refuses a one-way slide. Fix: re-key
+  (take out, shift, insert) the three known dictionaries, clear the routable cache.
+- G-690 task-stack locals: the §8.5 household stack scan is not built, so a household task's local position is not checked.
+  Fix: build the scan (two in-range floats 8 bytes apart) as a veto in the hub.
+- G-691 completeness: the vacated-range scan of §8.3 runs only in window restore H2. Fix: run it after each one-way slide in
+  correctness jobs and require a `vacated-range scan ... 0 bad` line.
+
+## Open questions
+
+- Q-070-1: native writer census of world-position fields (REA over TS3W.exe 1.67) not redone in this pass; the gap sweeps
+  §8.8.19-§8.8.21 are the last one. G-691 is the runtime net for what a census misses.
+- Q-070-2: G-687 and G-688 are inferred from the sources only; confirm in the disassembly or with a one-way slide next to an
+  animated Sim.
