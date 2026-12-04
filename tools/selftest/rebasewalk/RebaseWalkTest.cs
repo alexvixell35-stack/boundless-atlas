@@ -30,6 +30,9 @@ namespace Fake
     public class Bag { public object mItem; }
     public class Box<T> { public T mV; }
     public class Late { public Box<Base> mBox; }
+    // §8.8.39 delta: a lean node for the 1M-object synthetic heap
+    public class Node { public Vector3 mPos; public Node mNext; public Leaf mLeaf; }
+    public class BigArr { public Vector3[] mPts; }
 }
 
 static class RebaseWalkTest
@@ -255,10 +258,88 @@ static class RebaseWalkTest
         Chk(Atlas.SlideParkCore.FollowText(2 | 0 << 8 | 1 << 16 | 1 << 24) == "2 found, 0 there, 1 shapes written, 1 models pending EA's posted move" && Atlas.SlideParkCore.FollowText(-4) == "not read (code -4)",
             "park follow: the restore line's text for the native answer");
     }
+    // §8.8.39 RdDelta: census with kept roots, heap changes, then the tick delta; bounded, equal to a fresh walk, +d/-d exact
+    static long Us(System.Diagnostics.Stopwatch sw) { return sw.ElapsedTicks * 1000000L / System.Diagnostics.Stopwatch.Frequency; }
+    static List<Fake.Node> Chain(int n, ref int seq)
+    {
+        List<Fake.Node> l = new List<Fake.Node>(); Fake.Node prev = null;
+        for (int i = 0; i < n; i++)
+        {
+            Fake.Node x = new Fake.Node(); x.mLeaf = new Fake.Leaf(); x.mNext = prev; prev = x; l.Add(x);
+            if (++seq % 500 == 0) x.mPos = new Sims3.SimIFace.Vector3(100.25f + seq % 1700, 0, 200.5f + seq % 1500);
+        }
+        return l;
+    }
+    static int InWin(List<Fake.Node> c) { int n = 0; foreach (Fake.Node x in c) if (x.mPos.x >= 64) n++; return n; }
+    static readonly System.Diagnostics.Stopwatch sClk = System.Diagnostics.Stopwatch.StartNew();
+    static Atlas.RebaseWalk Census(List<object> roots, int dx, bool keep)
+    {
+        Atlas.RebaseWalk w = New(0, dx); w.AddRow("shift Fake.Node.mPos"); w.Record = true; w.KeepRoots = keep; w.MaxObjects = 4000000; w.NowUs = delegate { return Us(sClk); };
+        w.Run(roots, null, null);
+        return w;
+    }
+    static void DeltaTick()
+    {
+        int seq = 0;
+        List<object> roots = new List<object>(); List<List<Fake.Node>> chains = new List<List<Fake.Node>>();
+        for (int i = 0; i < 20000; i++) { List<Fake.Node> c = Chain(25, ref seq); chains.Add(c); roots.Add(c[c.Count - 1]); }
+        Atlas.RebaseWalk w = Census(roots, 32, true);
+        Chk(w.Objects >= 1000000 && w.Block() == null && w.RootCount == 20000, "delta: census over the 1M-object heap (" + w.Objects + " objects, " + w.Recorded + " recorded, block " + w.Block() + ")");
+        // changes after the census: 50 new roots, 100 roots gone, 20 recorded values moved in the window, 5 moved out
+        int extra = 0;
+        for (int i = 0; i < 100; i++) { extra += InWin(chains[i]); roots.Remove(chains[i][24]); }
+        for (int i = 0; i < 50; i++) { List<Fake.Node> c = Chain(25, ref seq); chains.Add(c); roots.Add(c[24]); }
+        int moved = 0, outN = 0;
+        for (int i = 200; i < chains.Count && (moved < 20 || outN < 5); i++)
+            foreach (Fake.Node x in chains[i]) if (x.mPos.x >= 64) { if (moved < 20) { x.mPos.x += 3.5f; moved++; } else if (outN < 5) { x.mPos.x = 5000; outN++; } break; }
+        // the tick: delta + apply, timed
+        System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+        int added = w.Delta(roots, null, -1);
+        string blk = w.Block();
+        Atlas.RebaseWalk fresh = Census(roots, 32, false);   // the full walk on the changed heap (untimed)
+        List<string> dk = w.RecordedKeys(), fk = fresh.RecordedKeys();
+        HashSet<string> fs = new HashSet<string>(fk); int missing = 0; foreach (string k in fk) if (!dk.Contains(k)) missing++;
+        int over = 0; foreach (string k in dk) if (!fs.Contains(k)) over++;
+        Chk(added == 50 && w.NewRoots == 50 && w.GoneRoots == 100 && w.Refreshed == 25 && blk == null, "delta: new 50, gone 100, refreshed 25 (" + added + ", " + w.NewRoots + ", " + w.GoneRoots + ", " + w.Refreshed + ", block " + blk + ")");
+        Chk(missing == 0 && over == extra, "delta: recorded holders equal the full walk (missing " + missing + ", extra " + over + " = gone roots' " + extra + ")");
+        // +d then -d returns every value bit for bit
+        Dictionary<Fake.Node, float[]> before = new Dictionary<Fake.Node, float[]>();
+        foreach (List<Fake.Node> c in chains) foreach (Fake.Node x in c) before[x] = new float[] { x.mPos.x, x.mPos.z };
+        sw.Reset(); sw.Start();
+        w.Delta(roots, null, -1);
+        int ap = w.Apply();
+
+        long tickUs = Us(sw), shiftUs = tickUs - w.RootCheckUs;
+        // the atomic shift (re-read + write of every recorded in-window holder) is the 5 ms budget; the new-root check is
+        // reported (O(roots in the window), not O(heap))
+        Console.WriteLine("delta tick: shift " + shiftUs + " us, root check " + w.RootCheckUs + " us, holders " + ap);
+        Chk(shiftUs <= 5000, "delta: atomic shift of " + ap + " holders under 5 ms on the 1M-object heap: " + shiftUs + " us (root check " + w.RootCheckUs + " us, tick " + tickUs + " us)");
+        Atlas.RebaseWalk back = Census(roots, -32, false); back.X0 += 32; back.X1 += 32;
+        back = New(0, -32); back.AddRow("shift Fake.Node.mPos"); back.Record = true; back.MaxObjects = 4000000; back.X0 += 32; back.X1 += 32; back.Run(roots, null, null);
+        back.Apply();
+        int diff = 0, n = 0;
+        foreach (List<Fake.Node> c in chains) foreach (Fake.Node x in c)
+        {
+            if (!roots.Contains(c[24])) continue;
+            n++; float[] b0 = before[x];
+            if (Bits(x.mPos.x) != Bits(b0[0]) || Bits(x.mPos.z) != Bits(b0[1])) diff++;
+        }
+        Chk(diff == 0 && n > 0, "delta: +32 then -32 gives every value back bit for bit (" + n + " nodes, " + diff + " differ)");
+        // a census slice stays bounded inside one big array (SV 12-04: one 437 ms slice)
+        Fake.BigArr big = new Fake.BigArr(); big.mPts = new Sims3.SimIFace.Vector3[1000000];
+        for (int i = 0; i < big.mPts.Length; i++) big.mPts[i] = new Sims3.SimIFace.Vector3(5000, 0, 5000);
+        Atlas.RebaseWalk s = New(0, 32); s.BudgetMs = 4; s.Yield = delegate { }; s.MaxTotalMs = 600000;
+        System.Diagnostics.Stopwatch c2 = System.Diagnostics.Stopwatch.StartNew(); s.NowUs = delegate { return Us(c2); };
+        s.Run(new object[] { big }, null, null);
+        Console.WriteLine("slice bound: " + s.Slices + " slices, max " + s.MaxSliceMs + " ms");
+        Chk(s.Slices > 1 && s.MaxSliceMs <= 12 && !s.Truncated, "delta: slices bounded inside a 1M-element array (" + s.Slices + " slices, max " + s.MaxSliceMs + " ms, " + s.Ms + " ms)");
+    }
+    static int Bits(float f) { return BitConverter.ToInt32(BitConverter.GetBytes(f), 0); }
 
     static int Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "bench") return Bench();
+        DeltaTick();
         Fake.Holder a = new Fake.Holder(), b = new Fake.Holder();
         a.mPos = new Sims3.SimIFace.Vector3(100, 1, 200);
         a.mFar = new Sims3.SimIFace.Vector3(5000, 0, 5000);                   // outside the window: not a hit

@@ -48,7 +48,7 @@ namespace Atlas
         // (a struct inside a struct, written back through it). Built only for hits: no allocation per walked field.
         sealed class LocBox { public Loc L; }
         struct Loc { public object H; public FieldInfo F; public int I; public LocBox P; }
-        sealed class Rec { public Loc L; public float X, Z; }
+        sealed class Rec { public Loc L; public float X, Z; public bool Pk; public object Box, P; public FieldInfo PosF, Fx, Fz; }   // Box..Fz: read by Refresh for Apply in the same tick
         // per type: the walked fields, their keys and whether a collection field name says "key"
         sealed class TypeInfo { public FieldInfo[] F; public string[] Key; public bool[] KeyName; public bool Inner; public bool[] Reach; }
 
@@ -130,7 +130,7 @@ namespace Atlas
         int TotalMs() { return (int)((Now() - mTotal0) / 1000); }
 
         static readonly Dictionary<Type, TypeInfo> sFields = new Dictionary<Type, TypeInfo>();
-        public static void Forget() { sFields.Clear(); }
+        public static void Forget() { sFields.Clear(); sF.Clear(); }
         public static int CachedTypes { get { return sFields.Count; } }
 
         readonly Dictionary<object, bool> mSeen = new Dictionary<object, bool>(new RefEq());
@@ -169,6 +169,7 @@ namespace Atlas
                 bool hh = true;
                 try { hh = scope == null || scope(r); } catch (Exception) { hh = true; }
                 try { mPk = Parking != null && Parking(r); } catch (Exception) { mPk = false; }   // unknown: counts as dropped
+                if (KeepRoots) mRoots[r] = true;
                 Push(r, null, hh, false);
                 mPk = false;
             }
@@ -195,6 +196,12 @@ namespace Atlas
         {
             if (Yield == null || BudgetMs < 0) return true;
             if (BudgetMs > 0 && (++mTick & 63) != 0) return true;   // the game's clock is an internal call: read it every 64 objects
+            return Pause();
+        }
+        // the clock part of Slice: also called every 256 array elements (§8.8.39: one big array was a 437 ms slice on SV)
+        bool Pause()
+        {
+            if (Yield == null || BudgetMs < 0) return true;
             if (Truncated && TotalMs() > MaxTotalMs) return false;
             int ms = SliceMs();
             if (ms < BudgetMs) return true;
@@ -275,6 +282,7 @@ namespace Atlas
                     object v = a.GetValue(lo + i);
                     if (v == null) continue;
                     Value(v, At(a, null, lo + i, null), lab, w.Hh, w.Keyed, 0);
+                    if ((i & 255) == 255 && !Pause()) return;   // truncated past MaxTotalMs
                 }
                 return;
             }
@@ -322,7 +330,15 @@ namespace Atlas
             return (v == null ? zero == null : v.Equals(zero)) ? key : key + " (" + g + " set)";
         }
 
-        static FieldInfo F(Type t, string n) { return t.GetField(n, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic); }
+        // cached: Read / Hit look up x, z, pos for every hit (§8.8.39: the lookups were most of the slide tick's cost)
+        static readonly Dictionary<Type, Dictionary<string, FieldInfo>> sF = new Dictionary<Type, Dictionary<string, FieldInfo>>();
+        static FieldInfo F(Type t, string n)
+        {
+            Dictionary<string, FieldInfo> m; FieldInfo f;
+            if (!sF.TryGetValue(t, out m)) sF[t] = m = new Dictionary<string, FieldInfo>();
+            if (!m.TryGetValue(n, out f)) m[n] = f = t.GetField(n, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            return f;
+        }
 
         bool In(float x, float z) { return x >= X0 && x < X1 && z >= Z0 && z < Z1; }
         static bool Exact(float v, float d) { if (d == 0f) return true; float a = (float)(v + d); float b = (float)(a - d); return b == v && (double)a == (double)v + (double)d; }
@@ -354,7 +370,7 @@ namespace Atlas
             bool exact = Exact(x, Dx) && Exact(z, Dz);
             if (!exact) row.Inexact++;
             if (!In((float)(x + Dx), (float)(z + Dz))) { if (mPk) row.Parked++; else row.Dropped++; }
-            if (Mode == 0) { if (Record && row.Kind == Kind.Shift && exact) { Rec r = new Rec(); r.L = l; r.X = x; r.Z = z; mRec.Add(r); } return; }
+            if (Mode == 0) { if (Record && row.Kind == Kind.Shift && exact) { Rec r = new Rec(); r.L = l; r.X = x; r.Z = z; r.Pk = mPk; mRec.Add(r); } return; }
             if (row.Kind == Kind.Leave || row.Kind == Kind.Refuse || row.Kind == Kind.Derived) return;
             if (!exact) { Skipped++; return; }
             Write(box, posF, p, fx, fz, l, (float)(x + Dx), (float)(z + Dz));
@@ -394,6 +410,8 @@ namespace Atlas
             foreach (Rec r in mRec)
             {
                 object box, p; FieldInfo posF, fx, fz;
+                // §8.8.39: Refresh read this holder in the same tick (nothing managed runs between it and the native slide)
+                if (r.Box != null) { box = r.Box; p = r.P; posF = r.PosF; fx = r.Fx; fz = r.Fz; r.Box = r.P = null; try { Write(box, posF, p, fx, fz, r.L, (float)(r.X + Dx), (float)(r.Z + Dz)); n++; } catch (Exception) { Errors++; } continue; }
                 try { if (!Read(r, out box, out posF, out p, out fx, out fz)) { Errors++; continue; } Write(box, posF, p, fx, fz, r.L, (float)(r.X + Dx), (float)(r.Z + Dz)); n++; }
                 catch (Exception) { Errors++; }
             }
@@ -592,6 +610,7 @@ namespace Atlas
         // null: a one-way slide may run; else why not
         public string Block()
         {
+            if (mLate != null) return mLate;
             if (Truncated) return "walk-truncated at " + MaxObjects + " objects";
             int un = Count(Kind.Unclassified), rf = Count(Kind.Refuse);
             if (un > 0) return "unclassified script positions: " + un + " hits in " + Keys(Kind.Unclassified) + " fields";
@@ -602,6 +621,61 @@ namespace Atlas
             if (dropped > 0) return "shift positions in the dropped column: " + dropped + " (household scope " + hh + ")";
             if (inexact > 0) return "shift positions not exact by the step: " + inexact;
             return null;
+        }
+
+        // ---- delta (docs/022 §8.8.39, [Rebase] RdDelta): the census runs in slices before the slide tick; the tick only
+        // re-checks what changed since. KeepRoots makes Run keep its root set. Delta walks the roots that are new since
+        // (the visited set is kept, so only objects the census did not see are entered) and re-reads every recorded holder:
+        // a gone holder is dropped, a value that moved is taken as it is now (dropped when it left the window, a block when
+        // it is now inexact or in the dropped column and not parked). The result is the census a fresh walk would record
+        // for every root and holder the census or the delta reached; a removed root's holders stay recorded (shifting a
+        // destroyed object is harmless). Gap [inferred]: a holder attached after the census under an object the census
+        // already visited (not a new root) is not seen: the same gap as the sliced census with its root check.
+        public bool KeepRoots;
+        readonly Dictionary<object, bool> mRoots = new Dictionary<object, bool>(new RefEq());
+        string mLate;
+        public int NewRoots, GoneRoots, Refreshed, GoneHolders; public long RootCheckUs;   // new-root check + walk of the last Delta
+        public int RootCount { get { return mRoots.Count; } }
+        // budgetMs < 0: in one go (the slide tick); else in slices with Yield (the catch-up before the tick)
+        public int Delta(List<object> current, Scope scope, int budgetMs)
+        {
+            // current is a set (the game's object list): matched = current minus new, gone = kept roots not matched.
+            // Gone roots stay in the kept set until the next census (their holders stay recorded: harmless, see above).
+            long t0 = Now();
+            List<object> add = new List<object>(); int live = 0;
+            foreach (object r in current) { if (r == null) continue; live++; if (!mRoots.ContainsKey(r)) add.Add(r); }
+            GoneRoots = mRoots.Count - (live - add.Count); NewRoots += add.Count;
+            int ms = Ms, b = BudgetMs, total = MaxTotalMs; BudgetMs = budgetMs; if (budgetMs < 0) MaxTotalMs = int.MaxValue;
+            Run(add, scope, null);
+            Ms = ms; BudgetMs = b; MaxTotalMs = total;
+            RootCheckUs = Now() - t0;
+            Refresh();
+            return add.Count;
+        }
+        void Refresh()
+        {
+            for (int i = mRec.Count - 1; i >= 0; i--)
+            {
+                Rec r = mRec[i];
+                object box, p; FieldInfo posF, fx, fz; float x, z;
+                try { if (!Read(r, out box, out posF, out p, out fx, out fz)) { mRec.RemoveAt(i); GoneHolders++; continue; } x = (float)fx.GetValue(p); z = (float)fz.GetValue(p); }
+                catch (Exception) { mRec.RemoveAt(i); GoneHolders++; continue; }
+                r.Box = box; r.P = p; r.PosF = posF; r.Fx = fx; r.Fz = fz;
+                if (Bits(x) == Bits(r.X) && Bits(z) == Bits(r.Z)) continue;
+                Refreshed++;
+                if (!In(x, z)) { r.Box = r.P = null; mRec.RemoveAt(i); continue; }   // left the window: a fresh walk would not see it as a hit
+                r.X = x; r.Z = z;
+                if (!(Exact(x, Dx) && Exact(z, Dz))) { if (mLate == null) mLate = "shift position not exact by the step after the census: (" + x + ", " + z + ")"; continue; }
+                if (!In((float)(x + Dx), (float)(z + Dz)) && !r.Pk && mLate == null) mLate = "shift position moved into the dropped column after the census: (" + x + ", " + z + ")";
+            }
+        }
+        // recorded holders as (holder identity, x, z) for the self-check: equal sets = equal shifts
+        public List<string> RecordedKeys()
+        {
+            List<string> l = new List<string>();
+            foreach (Rec r in mRec) l.Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(r.L.H ?? (object)"") + "/" + (r.L.F != null ? r.L.F.Name : "") + "/" + r.L.I + "/" + r.X + "/" + r.Z);
+            l.Sort(StringComparer.Ordinal);
+            return l;
         }
 
         public string Line()

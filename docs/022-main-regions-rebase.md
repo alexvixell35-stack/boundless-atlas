@@ -4440,3 +4440,38 @@ G check read 3/5 and `GridKeys=1` never took effect on Steam [verified: capstone
 the 11-27 main smoke atlas.log]. Rows now: `0x66F8E2` (9 bytes, unchanged) and `0x66F8F0` (10 bytes, from the loop head).
 `node tools/shape-rows-check.ts` checks every Steam shape row of native/atlas against TS3W.exe (173 rows, 0 off; the old
 rows fail it). Every queue run with `GridKeys=1` before this fix ran with G off (`R-8 off ... (G shape bad)`).
+
+### 8.8.39 Rd bounded slide tick: census before, delta in the tick, adaptive slack (branch `feature/slide-bounds-1204`, 2026-12-04; offline only, no game run)
+
+Live input: SV rerun2 p2 (03:05, full walk, RdRegistry off): `objects 713667 ... 21665 ms in 267 slices (max 437 ms)`
+[verified, log]. Two problems: the census time (21.7 s) and one 437 ms slice (a big array walked in one visit). That
+log has no `Rd cost:` line because its build predates PR #21 (line added 09:29) [inferred from the commit time].
+
+**Design (`[Rebase] RdDelta`, default 0, read-back `Window(24)`, startup line `RdDelta=%d`).** Option 2 of the brief:
+1. *Prep (background):* the registry census (RdRegistry) runs in slices with the world running and keeps its root set
+   and visited set (`KeepRoots`). With the world on screen each slice gets the **adaptive slack**: the time the rest of
+   the tick took while the walk was yielded is measured, the next slice gets `33 ms - that`, capped at 8 ms, 0 in a
+   heavy tick (one object, then yield). Log `Rd prep: census done in N ms, slack S ms in T ticks (target 33 ms, cap 8
+   ms, cap hits C, heavy ticks H)`. The 33 ms target is [inferred]; s3's measured tick cost is the upgrade.
+2. *Catch-up (sliced):* up to 5 deltas while more than 64 roots are new.
+3. *Tick (atomic, right before `RebaseNative.Slide`, after parking and the second refusal check):* `Delta`: roots new
+   since the census walked (only objects the census did not see), every recorded holder re-read (gone: dropped; moved
+   in the window: taken as it is now; moved out: dropped; now inexact or in the dropped column and not parked: the slide
+   is refused as a fresh census would). The re-read keeps the boxed value, so `Apply` after the native PASS writes
+   without reading again (nothing managed runs between). No more "heap changed, census again, 3 tries" refusal.
+4. Slices are bounded inside big arrays: the clock is read every 256 elements (`Pause`).
+
+Cost line: `Rd cost: ... registry ..., Rd tick T ms (shift S ms, budget 5 ms[, OVER]; root check R ms), instances H
+recorded holders of N roots (new a, gone b, refreshed c, gone holders d), prep P ms, pending at commit 0`. Without
+RdDelta: `Rd tick ms - (RdDelta off)`. The queue fails on OVER or a missing `Rd tick`.
+
+Self-check (`tools/selftest/rebasewalk`, 63 PASS): 1M-object synthetic heap (20k roots x 25 nodes + leaves, 997 shift
+holders): after 50 new roots, 100 gone, 20 values moved, 5 moved out, the delta's recorded set equals a fresh full
+walk (extras = exactly the gone roots' holders); atomic shift 3.1 ms, root check 2.0 ms (.NET 4 offline, loaded
+machine) [verified offline]; +32 then -32 bit-exact on every node; a 1M-element array walks in 191 slices of max 4 ms
+at a 4 ms budget. No leak: the walk object (roots, visited set, records) is dropped after the slide.
+
+Unproven / gaps: game Mono speed (SV ~5.7k in-window values; shift holders are a subset) [inferred under 5 ms, not
+measured]; the root check is O(roots in the window), not O(heap); a holder attached after the census under an object
+the census already visited is not seen (same gap as the old sliced census) [inferred]; lazy shifting of far/idle
+holders by visibility (Rodney's priority order) is not built: every recorded holder shifts atomically.
