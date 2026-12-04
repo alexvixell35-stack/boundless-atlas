@@ -53,7 +53,7 @@
 #include "atlas_oop.h"
 #include "../atlas-oop/apex/oop_plugin.h"
 
-#define FD_VERSION 2  // 2: the store in the Atlas host (protocol 5), file store as the fallback
+#define FD_VERSION 3  // 2: the store in the Atlas host (protocol 5), file store as the fallback; 3: byte[] bound at +8 (G-720)
 extern const int g_verFd = FD_VERSION;  // atlas.cpp start line
 
 static const DWORD kFdHostStamp = 0x52DEC247, kFdHostSize = 0x00E5A000;  // TS3W.exe Steam 1.67

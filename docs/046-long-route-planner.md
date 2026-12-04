@@ -660,6 +660,63 @@ Checks (F5 / F20): `native/atlas/test-longroute/build.cmd` PASS 81 checks (13 ne
 is refused, world quit clears the set and the records; read-back whole, never sent, short buffer, another epoch, host
 lost, no pack after a loss, tile dropped by the host). `atlas.asi` builds clean (`/W4 /WX`).
 
+### 4.10 LR-6a: corridor calls and the leg rule (2026-12-04, branch `feature/sims-next-1204`, offline, no game run)
+
+The first slice of LR-6: the script half can ask the host for a corridor and pick the next in-window leg from it.
+Read-only. No Sim is planned, moved, held or refused; the leg driver itself (who gets legs, the leg loop, H-2) is not
+built. Switch `[LongRoute] Legs=0` (default off, needs `[PagedLots] Oop=1`).
+
+**Why it does not wait for LR-3:** in the sliding release the window is whole after every slide (every slot live), and
+the far graph is the offline LRS1 store that LR-9 cuts from the set (`tiles.lrts`). So a walk across the set needs the
+store loaded in the host (op 29), the corridor (op 31) and a rule that turns hops into in-window plans. LR-3 (tiles
+leaving and entering one by one) is only needed once windows are smaller than their graph.
+
+**Native** (`native/atlas/longroute.cpp`, internal-call group 13, registered with `Guard=1` or `Legs=1`):
+
+| Call | Answer |
+|---|---|
+| `LegsOn()` | 1 when on |
+| `Route(mode, float[4] q, float[] out, cap)` | q = start x, z, goal x, z in world metres; out = cost, then x, z per hop. `found | hops << 8` (found = `AoLrFound`), -1 arguments (NaN or infinite, mode, cap above 64, an array too short for the cap), -2 off or the host not armed, -3 the call failed or its answer does not add up (count above cap, a hop that is not finite) |
+| `Store()` | `state | tiles << 8` of the host's tile store (0 none, 1 loading, 2 ready, 3 bad), -2, -3 |
+| `StoreLoad(name)` | asks the host to read `<page root>lr\store\<name>.lrts`: 1 asked (poll `Store()`), 0 no such file, -1 name (1 to 64 of `A-Z a-z 0-9 _ -`, so a name is never a path), -2, -3 |
+
+Arrays are bounded by EA's layout (max_length `+8`, G-720). The start line reads `fd=3 lr=2` from this build on (was
+`fd=2 lr=1`): queue rules that pin the old numbers change at the repin, and a job that needs G-720 or these calls
+should require the new ones. Counters on a `world quit: lrRoutes .. (refused ..), lrStoreLoads ..` line. The store folder `lr\store\` and the file name are a proposal [open, G-721]: nothing installs a
+store there yet.
+
+**Leg rule** (`mods/atlas/src/LongRouteCore.cs`, pure, `Pick`). Inputs: the hops (world metres, route order), the Sim's
+spot, the goal, and the window as origin and size read at use (no world-size constant). Answer, with X, Z in the
+window frame:
+
+| Kind | When | The caller would |
+|---|---|---|
+| `direct` | the goal is inside the window | leave EA's plan alone (T-L4, vanilla equality) |
+| `leg` | a hop ahead lies 3 chunks (96 m, §4.8) inside the window | plan to the last such hop before the corridor first leaves the window |
+| `edge` | hops ahead are in the window, none 3 chunks inside | plan to the last one (the window-side entrance), then wait for the slide |
+| `wait` | the Sim stands on its last hop in the window | wait for the slide (the slide's own edge hold, docs/022 §8.8.29) |
+| `none` | bad numbers, a damaged answer, a window no larger than two margins, or no hop in the window and none reached | keep EA's own result (failure pass-through) |
+
+Hops within 4 m of the Sim are behind it (`kReachedM` [inferred, G-721]), up to the last such hop, so an answer kept
+from the earlier leg gives the same point as a fresh query. A corridor that leaves the window and comes back is cut at
+the first exit. `wait` is only for a Sim on an entrance: a Sim is never told to stand still away from the edge.
+
+**Harness calls** (`LongRouteLegs`): `Load(name)`, `Store()`, `Probe(sx, sz, gx, gz)` (world metres, walk). The probe
+logs `atlas:longroute legs probe found=.. hops=.. cost=.. window=ox,oz WxH leg=.. hop=.. at=x,z first=.. last=..`.
+Window size = `World.GetTerrainExtents()`, origin = minus the slide's shift (`RebaseNative.Window(4 / 5)`; `window =
+world + shift`, rebase-p3.inl) [inferred sign and frame, G-721: the probe job checks it against a known road gate].
+
+Checks: `tools/selftest/longroute/run.ts` PASS 34 checks, 15 / 15 mutants caught (margin, exit cut, reached rule, frame,
+wait away from the edge, damaged answers, bounds). `native/atlas/test-longroute/build.cmd` PASS 120 (17 new: off and
+host-lost answers, hops equal to the host's and nothing written past the array, cap 1, short arrays, the pad word, NaN
+never sent, a missing store file not asked for, a name that is a path refused); a mutation of the array bound and the
+NaN test fails 8. `atlas.asi` `/W4 /WX`, `build-mod.ts`, icall-guard pass.
+
+Game job (not written): T-L5a on `AtlasSlide4096` with `Legs=1`, `Oop=1`: copy `tiles.lrts` to `lr\store\`, `Load`,
+`Store()` until state 2, `Probe` from a lot in region (1,0) to a lot in region (1,1): expect `found=1`, a hop at the road
+gate (3169, 2048), `leg=leg` or `edge`; slide +z, probe again: the window origin moved by 1024 and the leg is the next
+hop. Left for LR-6 proper: the driver (household test, leg loop, H-2 hold, failure pass-through) and T-L4 / T-L5.
+
 ## 5. Hard stops
 
 | Candidate | Result | Tag |
@@ -685,7 +742,7 @@ no realistic big-world judgments yet).
 | LR-3 | re-key-on-enter incl. §4.4 steps 3-7, `[RouteSnap]` discard | 5-8 | 1 (T-L2) |
 | LR-4 | host tile graph: entrances, per-tile distance tables, per-mode graphs, query (**built 2026-11-27, §4.8**) | 4-6 | 0 (offline vs full A*) |
 | LR-5 | native guard (option B): far goal refused + counter (**built 2026-11-27, §4.8**) | 1-2 | 0 |
-| LR-6 | script leg driver for walking (decision, leg loop, failure pass-through, household test) | 7-11 | 2 (T-L4, T-L5) |
+| LR-6 | script leg driver for walking (decision, leg loop, failure pass-through, household test) (**LR-6a built 2026-12-04, §4.10: corridor calls, leg rule, probe; the driver is left**) | 7-11 (about 5-8 left) | 2 (T-L4, T-L5) + 1 probe job (T-L5a) |
 | LR-7 | car and service-vehicle legs, off-screen exits handed to far-sim | 7-11 | 2 (T-L6) |
 | LR-8 | far-Sim arrival times from the tile graph into the far-sim state machine | 3-5 | 1 |
 | LR-9 | (**built 2026-11-27, §4.8**) cut module (region graph -> tiles, seam links), seam bands from square CAW window builds cut by the ring rule (`tools/seam-band.ts`, built 2026-11-27), block output shared with docs/047 CW-4 (CW-4's join becomes this module's output A) | 3-5 | 0 (+1 CAW job per window: 8 for a 4 x 4 block, checkerboard, §4.7.2) |

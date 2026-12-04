@@ -32,9 +32,11 @@ bool AtlasOopArmed() { return g_armed != 0; }
 static wchar_t g_pageRoot[MAX_PATH];  // a scratch page root under %TEMP% (G-655 tile files), never the player's folder
 const wchar_t* AtlasPageRoot() { return g_pageRoot[0] ? g_pageRoot : NULL; }
 static std::vector<BYTE> g_chan(256u << 10);
+static std::wstring g_loadAsked;  // op 29 is plugin.cpp's (path rule, worker): the fake records the path it was asked for
 bool AtlasOopTerCall(uint32_t op, uint32_t arg, const void* in, uint32_t inLen, void* out, uint32_t cap, uint32_t* outLen, const char*) {
   if (outLen) *outLen = 0;
   if (!g_armed || inLen > g_chan.size()) return false;
+  if (op == kAoLrLoad) { g_loadAsked = inLen == kAoPath * sizeof(wchar_t) ? (const wchar_t*)in : L"(short request)"; return true; }
   memcpy(g_chan.data(), in, inLen);
   uint32_t n = 0;
   g_calls++;
@@ -262,6 +264,56 @@ int main(int argc, char** argv) {
   }
   CHECK(Route(kLrWalk, 100, 100, 5000, 100).found == kLrNoTile);
   CHECK(Route(7, 100, 100, 400, 100).found == kLrBadMode);
+  {  // LR-6a: the script half's corridor calls (EA's Mono float[]: max_length +8, pad, data +16; string: length +4, chars +8)
+    struct { void* vt; void* bounds; uint32_t max; uint32_t pad; float d[4]; } q = {0, 0, 4, 0, {100, 100, 1400, 1400}};
+    static struct { void* vt; void* bounds; uint32_t max; uint32_t pad; float d[1 + 2 * 64 + 1]; } o;
+    o.max = 1 + 2 * 64, o.d[1 + 2 * 64] = -7.0f;
+    CHECK(IcLrLegsOn() == 0 && IcLrRoute(kLrWalk, (const BYTE*)&q, (BYTE*)&o, 64) == -2 && IcLrStore() == -2);   // Legs=0: nothing asked
+    g_legs = 1;
+    std::vector<AoLrHop> hops;
+    const AoLrRouteOut want = Route(kLrWalk, 100, 100, 1400, 1400, &hops);
+    const int legCalls = g_calls;
+    const int rc = IcLrRoute(kLrWalk, (const BYTE*)&q, (BYTE*)&o, 64);
+    CHECK(want.count >= 2 && rc == (int)(kLrPath | (want.count << 8)) && o.d[0] == want.cost && g_calls - legCalls == 1 && c_routes == 1);
+    bool same = rc >= 0;
+    for (uint32_t i = 0; same && i < want.count; i++) same = o.d[1 + 2 * i] == hops[i].x && o.d[2 + 2 * i] == hops[i].z;
+    CHECK(same && o.d[1 + 2 * 64] == -7.0f);                                        // the host's hops in order, nothing past the array's end
+    CHECK((IcLrRoute(kLrWalk, (const BYTE*)&q, (BYTE*)&o, 1) >> 8) == 1 && o.d[1] == hops[0].x && o.d[2] == hops[0].z);  // cap 1: the first hop
+    o.max = 2 * 64;
+    CHECK(IcLrRoute(kLrWalk, (const BYTE*)&q, (BYTE*)&o, 64) == -1);                // out array one float short of the cap
+    o.pad = 0xFFFFFFFF;
+    CHECK(IcLrRoute(kLrWalk, (const BYTE*)&q, (BYTE*)&o, 64) == -1);                // the pad word is not the bound
+    o.max = 1 + 2 * 64, o.pad = 0, q.max = 3;
+    CHECK(IcLrRoute(kLrWalk, (const BYTE*)&q, (BYTE*)&o, 64) == -1);                // query array too short
+    q.max = 4;
+    CHECK(IcLrRoute(kLrWalk, (const BYTE*)&q, (BYTE*)&o, 65) == -1 && IcLrRoute(kLrWalk, (const BYTE*)&q, (BYTE*)&o, -1) == -1 && IcLrRoute(kLrWalk, NULL, (BYTE*)&o, 4) == -1);
+    const int argCalls = g_calls;
+    CHECK(IcLrRoute(7, (const BYTE*)&q, (BYTE*)&o, 64) == -1);                      // a mode the host does not have
+    q.d[2] = NAN;
+    CHECK(IcLrRoute(kLrWalk, (const BYTE*)&q, (BYTE*)&o, 64) == -1 && g_calls == argCalls);  // NaN never reaches the host
+    q.d[2] = 5000, q.d[3] = 100;
+    CHECK(IcLrRoute(kLrWalk, (const BYTE*)&q, (BYTE*)&o, 64) == (int)kLrNoTile);    // a goal in a tile the host does not hold: its answer, 0 hops
+    CHECK((IcLrStore() >> 8) == (int)host::g_lr.tiles.size() && (IcLrStore() & 0xFF) <= kLrBad);
+    // the offline store: a name becomes <page root>lr\store\<name>.lrts, asked only when the file is there
+    struct { void* vt; int len; wchar_t s[80]; } nm = {0, 14, L"AtlasSlide4096"}, bad = {0, 5, L"..\\ab"}, dot = {0, 3, L"a.b"}, none = {0, 0, L""}, longn = {0, 65, L""};
+    wchar_t dir[MAX_PATH], file[MAX_PATH];
+    _snwprintf(dir, MAX_PATH, L"%slr", g_pageRoot), CreateDirectoryW(dir, NULL);
+    _snwprintf(dir, MAX_PATH, L"%slr\\store", g_pageRoot), CreateDirectoryW(dir, NULL);
+    _snwprintf(file, MAX_PATH, L"%slr\\store\\AtlasSlide4096.lrts", g_pageRoot);
+    CHECK(IcLrStoreLoad((const BYTE*)&nm) == 0 && g_loadAsked.empty());             // no such file: the host is not asked
+    FILE* sf = _wfopen(file, L"wb");
+    CHECK(sf != NULL);
+    if (sf) fclose(sf);
+    CHECK(IcLrStoreLoad((const BYTE*)&nm) == 1 && g_loadAsked == file && c_storeLoads == 1);
+    g_loadAsked.clear();
+    CHECK(IcLrStoreLoad((const BYTE*)&bad) == -1 && IcLrStoreLoad((const BYTE*)&dot) == -1 && IcLrStoreLoad((const BYTE*)&none) == -1
+          && IcLrStoreLoad((const BYTE*)&longn) == -1 && IcLrStoreLoad(NULL) == -1 && g_loadAsked.empty());   // a name is never a path
+    g_armed = 0;
+    CHECK(IcLrRoute(kLrWalk, (const BYTE*)&q, (BYTE*)&o, 64) == -2 && IcLrStore() == -2 && IcLrStoreLoad((const BYTE*)&nm) == -2);  // host lost: off
+    g_armed = 1;
+    DeleteFileW(file), RemoveDirectoryW(dir);
+    g_legs = 0;
+  }
   // drop one tile on the only gap: walk west -> east across the wall has no route then
   {
     const AoLrKey k{1, 0};

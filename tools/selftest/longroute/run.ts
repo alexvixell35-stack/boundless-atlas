@@ -1,0 +1,53 @@
+// Offline self-check of the long-route leg rule (mods/atlas/src/LongRouteCore.cs, docs/046 §4.10): direct, leg, edge,
+// wait and none on a strip of tiles with a sliding window, then mutation runs: each mutant of LongRouteCore.cs must
+// compile and fail the check.
+//   node tools/selftest/longroute/run.ts
+// Windows-only by nature: the .NET Framework C# compiler (TS3_CSC names another).
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+const ROOT = resolve(import.meta.dirname, '..', '..', '..');
+const CSC = process.env.TS3_CSC ?? 'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe';
+const out = join(ROOT, 'mods', 'atlas', 'out', 'selftest');
+mkdirSync(out, { recursive: true });
+const core = join(ROOT, 'mods', 'atlas', 'src', 'LongRouteCore.cs'), test = join(import.meta.dirname, 'LongRouteTest.cs');
+const build = (exe: string, src: string) =>
+  execFileSync(CSC, ['/nologo', '/optimize+', '/platform:x86', '/langversion:5', '/warnaserror+', `/out:${exe}`, test, src], { stdio: 'inherit' });
+
+const exe = join(out, 'longroute-test.exe');
+build(exe, core);
+const a = spawnSync(exe, [], { encoding: 'utf8' });
+process.stdout.write(a.stdout);
+if (a.status !== 0) process.exit(a.status ?? 1);
+
+const mutants: [string, string, string][] = [
+  ['{ r.Kind = kDirect; r.X = goalX - ox; r.Z = goalZ - oz; return r; }', '{ }', 'a goal in the window gets a leg'],
+  ['r.Kind = kDirect; r.X = goalX - ox;', 'r.Kind = kDirect; r.X = goalX;', 'direct goal left in the world frame'],
+  ['if (!In(x, z, ox, oz, w, h, 0f)) break;', 'if (!In(x, z, ox, oz, w, h, 0f)) continue;', 're-entry after an exit used'],
+  ['if (In(x, z, ox, oz, w, h, m)) leg = i;', 'leg = i;', 'margin ignored'],
+  ['float m = kMarginChunks * kChunkM;', 'float m = kChunkM;', 'margin of one chunk'],
+  ['if (dx * dx + dz * dz <= kReachedM * kReachedM) first = i + 1;', 'if (dx * dx + dz * dz < 0f) first = i + 1;', 'a reached hop is planned again'],
+  ['if (dx * dx + dz * dz <= kReachedM * kReachedM) first = i + 1;', 'if (dx * dx + dz * dz <= kReachedM * kReachedM && first == 0) first = i + 1;', 'only the first reached hop counts'],
+  ['else r.Kind = first > 0 ? kWait : kNone;', 'else r.Kind = kWait;', 'wait away from the window edge'],
+  ['r.X = hops[2 * r.Hop] - ox; r.Z = hops[2 * r.Hop + 1] - oz;', 'r.X = hops[2 * r.Hop]; r.Z = hops[2 * r.Hop + 1];', 'leg handed over in the world frame'],
+  ['for (int i = 0; i < 2 * count; i++) if (Bad(hops[i])) return r;', '', 'a damaged answer used'],
+  ['hops.Length < 2 * count ||', '', 'count past the array read'],
+  ['count > kMaxHops ||', '', 'more hops than one answer taken'],
+  ['|| !(w > 2f * m) || !(h > 2f * m)) return r;', ') return r;', 'a window smaller than its margins used'],
+  ['x <= ox + w - m && z <= oz + h - m;', 'x <= ox + w - m;', 'north edge not tested'],
+  ['Bad(w) || Bad(h) || !(w > 0f) || !(h > 0f)) return r;', 'Bad(w) || Bad(h)) return r;', 'empty window used'],
+];
+const src = readFileSync(core, 'utf8').replace(/\r\n/g, '\n');  // patterns use \n; the working copy may be CRLF
+let caught = 0;
+for (const [i, [from, to, what]] of mutants.entries()) {
+  if (src.split(from).length !== 2) throw new Error(`mutant ${i} (${what}): pattern not found exactly once`);
+  const f = join(out, `LongRouteCore.m${i}.cs`), e = join(out, `longroute-m${i}.exe`);
+  writeFileSync(f, src.replace(from, to));
+  build(e, f);
+  let failed = false;
+  try { execFileSync(e, [], { stdio: 'pipe' }); } catch { failed = true; }  // a mutant may also throw: that counts as caught
+  if (failed) caught++; else console.log(`MUTANT SURVIVED ${i}: ${what}`);
+}
+console.log(`longroute mutations: ${caught}/${mutants.length} caught`);
+if (caught !== mutants.length) process.exit(1);
