@@ -553,6 +553,16 @@
       "status": "covered",
       "runs": ["lazy"]
     },
+    { "id": "rd-script-fields",
+      "kind": "Script fields the Rd walk met unclassified (EA, NRaas, s3 mods; constant, offset and direction rules, leaf skip)",
+      "half": "script",
+      "literal": "leaf references not entered (",
+      "sample": "atlas:rebase Rd leaves script half: 41200 leaf references not entered (§8.8.51), 1575000 objects walked in 52000 ms",
+      "regex": "Rd leaves .*: \\d+ leaf references not entered",
+      "selfCheck": "known cases 12-04: 72 logged keys all in the table; leaves equal the NoLeafSkip walk (tools/selftest/rebasewalk)",
+      "status": "covered",
+      "runs": ["slide"]
+    },
     { "id": "world-bounds",
       "kind": "World and camera bounds (WM+0xB4..+0xC4, camera box +0x840 / +0x850)",
       "status": "not-in-scope",

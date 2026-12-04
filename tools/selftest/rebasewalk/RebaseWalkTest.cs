@@ -48,6 +48,10 @@ namespace Fake
     public struct Hit { public HitType mType; public Vector3 mPoint; }
     public class HitHolder { public Hit mHit; public Vector3 mPrev; public Vector3 mFacingDirection; public Vector3 mOther; public Vector3[] mPts; }
     // §8.8.47 RdDirty: a static that is re-pointed after the census (no type initializer)
+    // §8.8.51 known cases 12-04: constants, offset family, leaves
+    public class KcConst { public static readonly Vector3 kConst = new Vector3(5, 0, 5); public static Vector3 sMutable = new Vector3(6, 0, 6); }
+    public class KcLeaf { public int mA; public string mS; }
+    public class KcHolder { public Vector3 mSlotOffset; public Vector3[] mBackOffsets; public KcLeaf mLeaf; public float[] mF; public int[] mInts; public string[] mNames; public Vector3 mPos; }
     public class LateStatic { public static Holder sHolder; public static Vector3 sPoint; }
 }
 
@@ -301,6 +305,56 @@ static class RebaseWalkTest
     // does not refuse the Rd precheck; its shift holders move with the native side; while parked (outside the window)
     // Rd neither shifts nor refuses it; the parked record comes back inside the window with the steps applied
     // §8.8.41: "if <tag>" rows, zero-unset rows, fixed (world frame) holders and the family rule
+    // §8.8.51: every key the known-cases rerun2 logged unclassified is in the table or under a rule; the constant rule,
+    // the offset family and leaf skipping, each with its mutation (the rule off gives the old verdict)
+    static readonly string[] kKc1204 = {
+        "Ts3Fixes.Fixes.sViewers[]", "Ts3Fixes.Fixes.sUsePos", "Ts3Fixes.Fixes.sOwnPosB", "Ts3Fixes.Fixes.sOwnPosA", "Ts3Fixes.Fixes.sDartPos", "Ts3Fixes.Fixes.sCePos",
+        "Ts3Fixes.Fixes.sCamTarget", "Ts3Fixes.Fixes.sCamPos", "Ts3Fixes.Fixes+UfLotGeo.m3", "Ts3Fixes.Fixes+UfLotGeo.m2", "Ts3Fixes.Fixes+UfLotGeo.m1", "Ts3Fixes.Fixes+UfLotGeo.m0",
+        "Ts3Fixes.Fixes+UfLotGeo.C", "Ts3Fixes.Fixes+UfFill.Start", "Ts3Fixes.Fixes+UfFill.Goal", "Ts3Fixes.Fixes+RlCall.From", "Ts3Fixes.Fixes+LotReq.Target", "Ts3Fixes.Fixes+LotReq.HbPos[]",
+        "Ts3Fixes.Fixes+HcBoat.From", "Ts3Fixes.Fixes+EnvRes.At", "Ts3Fixes.Fixes+BcRes.At", "Ts3Agent.Handlers.sSwSpot", "Ts3Agent.Handlers.sSwBinOn", "Ts3Agent.Handlers.sSwBinOff",
+        "Ts3Agent.Handlers.sSrGoal", "Ts3Agent.Handlers.sScSamPark", "Ts3Agent.Handlers.sScNpcHome", "Ts3Agent.Handlers.sPrSpot", "Ts3Agent.Handlers.sPrLastPos", "Ts3Agent.Handlers.sIswSpot",
+        "Ts3Agent.Handlers.sHbStart", "Ts3Agent.Handlers.sCalibCamTarget", "Ts3Agent.Handlers.sCalibCamPos", "Sims3.Store.Objects.TreeOfProsperity.kFreshFruitFXOffsetTree",
+        "Sims3.SimIFace.RoutePlanResult.mDestination", "Sims3.SimIFace.RoutePlanResult.mBlockerLocation", "Sims3.Gameplay.Tutorial.IntroTutorial.mCouchStartPos",
+        "Sims3.Gameplay.Objects.Vehicles.BikeRack.kScooterOffset", "Sims3.Gameplay.Objects.Jetpack.mJigStartLocation", "Sims3.Gameplay.Core.PlumbBob+SlotOffset.Offset",
+        "Sims3.Gameplay.Core.Camera.mPreviousTarget", "Sims3.Gameplay.Core.Camera.mPreviousPosition", "Sims3.Gameplay.Core.Camera.mLastCutawayFocusPos", "Sims3.Gameplay.CAS.CASLogic.mPosition",
+        "Sims3.Gameplay.ActorSystems.MoodManager.kColorForWorstMood", "Sims3.Gameplay.ActorSystems.BuffFrozenSolid+BuffInstancFrozenSolid.mResetPos", "ScriptCore.Route.mPlanStartPoint",
+        "ScriptCore.Route.mOriginalStartPoint", "ScriptCore.Route.mDestinationPoint", "ScriptCore.Route.mCurrentStartPoint", "NRaas.OverwatchSpace.Alarms.StuckCheck+StuckSimData.mLastPosition",
+        "Ts3Fixes.Fixes+StuckWatchdog+Still.Pos", "Ts3Fixes.Fixes+StuckWatchdog+Seen.Pos", "Ts3Fixes.Fixes+SpotVerdicts.NoSpotNear", "Ts3Fixes.Fixes+SpotVerdicts.LotPos", "Ts3Fixes.Fixes+SflUse.LaneB",
+        "Ts3Fixes.Fixes+SflUse.LaneA", "Ts3Fixes.Fixes+SemLot.LotPos", "Ts3Fixes.Fixes+SemLot.Corner2", "Ts3Fixes.Fixes+SemLot.Corner0", "Ts3Fixes.Fixes+NseTrack.Pos",
+        "Sims3.SimIFace.Simulator+ObjectInitParameters.mCreateFacing", "Sims3.Gameplay.Situations.PromSituation.kBackdropOffsets[]", "Sims3.Gameplay.Routing.RouteContext.mPrevDestObjPosition",
+        "Sims3.Gameplay.Routing.PortalAction.mPortalStartPos", "Sims3.Gameplay.Objects.Entertainment.PhotoBooth.kBackdropOffsets[]", "Sims3.Gameplay.ObjectComponents.PetSurfaceData.mContainmentOffset",
+        "Sims3.Gameplay.Interactions.TerrainInteraction.Destination", "Sims3.Gameplay.Core.SocialGroupDiscourageRegion.mPoints[]", "Sims3.Gameplay.Core.LotManager+RunStuckCheckHelper.kDirections[]",
+        "Sims3.Gameplay.Core.Camera+PersistedData.mTarget", "Sims3.Gameplay.Core.Camera+PersistedData.mPosition" };
+    static int KcInit(int op, System.Reflection.FieldInfo f, int i) { return op == 0 ? 1 : op == 3 ? -1 : 0; }
+    static void KnownCases1204()
+    {
+        Atlas.RebaseWalk t = new Atlas.RebaseWalk(); int missing = 0; string first = null;
+        foreach (string k in kKc1204) if (!t.Table.ContainsKey(k)) { missing++; if (first == null) first = k; }
+        Chk(kKc1204.Length == 72 && missing == 0, "known cases 12-04: 72 logged keys (plus 6 Vector3 constants) all in the table, missing " + missing + " (first " + first + ")");
+        Chk(t.Table["Ts3Fixes.Fixes+BcRes.At"] == Atlas.RebaseWalk.Kind.Shift && t.Table["Ts3Fixes.Fixes+BcRes.At (zero, unset)"] == Atlas.RebaseWalk.Kind.Leave
+            && t.Table["Ts3Fixes.Fixes+SpotVerdicts.LotPos"] == Atlas.RebaseWalk.Kind.Leave && t.Table["ScriptCore.Route.mDestinationPoint (zero, unset)"] == Atlas.RebaseWalk.Kind.Leave
+            && t.Table["Sims3.Gameplay.Core.Camera.mPreviousPosition"] == Atlas.RebaseWalk.Kind.Shift, "known cases 12-04: own caches shift with zero unset, lot records left, EA route points shift");
+        // constant rule: a static readonly in the window is leave (family constant); the mutable static next to it is not
+        Atlas.RebaseWalk c = SW(0, -256); c.Init = KcInit; c.Run(new object[0], null, new Type[] { typeof(Fake.KcConst) });
+        Atlas.RebaseWalk.Row rc, rm;
+        Chk(c.Rows.TryGetValue("Fake.KcConst.kConst", out rc) && rc.Kind == Atlas.RebaseWalk.Kind.Leave && rc.Family == "constant"
+            && c.Rows.TryGetValue("Fake.KcConst.sMutable", out rm) && rm.Kind == Atlas.RebaseWalk.Kind.Unclassified,
+            "constant rule: static readonly kConst leave (constant), static sMutable unclassified");
+        // offset family: a field or array named ...Offset(s) is leave, a plain position is still unclassified
+        Fake.KcHolder h = new Fake.KcHolder(); h.mSlotOffset = new Sims3.SimIFace.Vector3(1, 0, 1); h.mBackOffsets = new Sims3.SimIFace.Vector3[] { new Sims3.SimIFace.Vector3(2, 0, 2) };
+        h.mPos = new Sims3.SimIFace.Vector3(700, 0, 700); h.mLeaf = new Fake.KcLeaf(); h.mF = new float[100]; h.mInts = new int[50]; h.mNames = new string[] { "a" };
+        Atlas.RebaseWalk o = SW(0, -256); o.Run(new object[] { h }, null, null);
+        Chk(o.Rows["Fake.KcHolder.mSlotOffset"].Kind == Atlas.RebaseWalk.Kind.Leave && o.Rows["Fake.KcHolder.mSlotOffset"].Family == "offset"
+            && o.Rows["Fake.KcHolder.mBackOffsets[]"].Kind == Atlas.RebaseWalk.Kind.Leave && o.Rows["Fake.KcHolder.mPos"].Kind == Atlas.RebaseWalk.Kind.Unclassified,
+            "offset family: mSlotOffset and mBackOffsets[] leave, mPos unclassified");
+        Chk(Atlas.RebaseWalk.Family("X.kDirections[]") == "direction" && Atlas.RebaseWalk.Family("X.mOffsetTree") == null, "family: Directions plural is a direction, Offset mid-name is not");
+        // leaves: the leaf object, its float[], the int[] and the string[] are not entered; rows, hits and the record equal the
+        // reference walk (NoLeafSkip, the mutation), which enters all four
+        Atlas.RebaseWalk a = SW(0, -256); a.Record = true; a.Run(new object[] { h }, null, null);
+        Atlas.RebaseWalk b = SW(0, -256); b.Record = true; b.NoLeafSkip = true; b.Run(new object[] { h }, null, null);
+        Chk(a.Leaves == 4 && b.Leaves == 0 && b.Objects - a.Objects == 4 && a.InWindow == b.InWindow && a.Rows.Count == b.Rows.Count && a.Recorded == b.Recorded && a.Line().Replace("objects " + a.Objects, "") == b.Line().Replace("objects " + b.Objects, ""),
+            "leaves: 4 not entered (objects " + a.Objects + " vs " + b.Objects + "), same rows and record");
+    }
     static Atlas.RebaseWalk SW(int mode, int dx)
     {
         Atlas.RebaseWalk w = new Atlas.RebaseWalk();
@@ -958,6 +1012,7 @@ static class RebaseWalkTest
         Chk(u1.Block() == null && u1.Validate() && u1.Apply() == 1 && e1.mPos.x == 132 && e2.mPos.x == 110 && lot.mInv.pos.x == 120, "one-way: only the unparented effect moves; derived and parented do not block");
 
         Sentinels();
+        KnownCases1204();
         Rekey();
         TaskLocals();
         Registry();
