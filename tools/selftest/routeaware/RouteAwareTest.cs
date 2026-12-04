@@ -61,6 +61,11 @@ static class RouteAwareTest
         Chk(RouteAwareCore.Decide(new int[] { N, T }, new bool[] { true, true }, false).IndexOf("mark is not live") >= 0, "mark refused: the deferral names the mark");
         Chk(RouteAwareCore.Decide(new int[] { N, N }, new bool[] { true, true }, false) == null, "mark refused, no through route: page");
         Chk(RouteAwareCore.Decide(new int[] { hhThroughAround }, new bool[] { true }, false) != null, "household through route, mark refused: deferred, never paged under it");
+        // household destination always wins, whatever the mark did (job atlas-p1-ra-hh-target, 2026-12-04)
+        int hhTarget = Cls(50, 110, 110, 110, false);
+        Chk(RouteAwareCore.Decide(new int[] { hhTarget }, new bool[] { true }, false) == "a route targets the lot", "household Sim heading to the lot, mark refused: deferred as target");
+        Chk(RouteAwareCore.Decide(new int[] { hhTarget }, new bool[] { true }, true) == "a route targets the lot", "household Sim heading to the lot, mark live: still deferred as target");
+        Chk(RouteAwareCore.Decide(new int[] { RouteAwareCore.kThrough, hhTarget }, new bool[] { true, true }, true) == "a route targets the lot", "a through route never hides a household target");
     }
 
     static void Shape()
