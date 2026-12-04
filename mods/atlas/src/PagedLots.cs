@@ -312,6 +312,7 @@ namespace Atlas
                     if (n % 300 == 0) Oop.NoticeIfNeeded(); // a host loss in play
                     Born.Tick();                               // paced on Native.Micros inside; Edit Town and build mode at once
                     Recloud.Tick();                            // [Stream] Recloud=1 (docs/071): once a second, off = returns at once
+                    TilePage.Tick();                           // [Stream] TilePageOut=1 (docs/071): census every 5 s, off = returns at once
                     if (++n % 3 == 0)
                     {
                         int cmd = Native.Poll();
