@@ -696,6 +696,10 @@ static int MarkLotsDirty(DWORD wm) {
 
 // R-8: pass T runs in one slice when the terrain tables move with it (no frame sees the cells half moved)
 static bool Atomic(int p) { return kPass[p].atomic || (p == PS_T && g_ttActive); }
+// [Rebase] SplitRender (rebase-split.inl): the passes of the current phase; the others are skipped (another phase runs them)
+static int g_passMask = (1 << PS_N) - 1;
+static int g_split;            // [Rebase] SplitRender, default 0
+static int SplitUhS(struct RunState& r, float dx, float dz);   // rebase-split.inl
 // One slice from the cursor: returns 1 when the whole run is done. budget 0 = no limit. Every 256 items the clock is read.
 static int Slice(double budgetMs) {
   RunState& r = g_r;
@@ -705,7 +709,8 @@ static int Slice(double budgetMs) {
     int p = PassAt(r.dir, r.step);
     Stats& st = r.st[r.dir][p];
     const float dx = r.d[r.dir][0], dz = r.d[r.dir][1];
-    if (!kPass[p].built) {
+    if (!(g_passMask & (1 << p))) r.step++;
+    else if (!kPass[p].built) {
       if (!r.stubLogged[p]) { r.stubLogged[p] = 1; Log("pass %s not built (%s)", kPass[p].tag, kPass[p].name); }
       r.step++;
     } else {
@@ -715,6 +720,8 @@ static int Slice(double budgetMs) {
       if (!mirror && worked && budgetMs > 0 && g_now() - t0 >= budgetMs) return 0;
       if (Atomic(p) && worked && !mirror && budgetMs > 0) return 0;  // budget 0 = one stall, no slices
       if (p == PS_L && r.dir == 0 && r.cursor == 0 && g_beforeL && !r.load) g_beforeL();
+      // split: effects (UH-6) and fog (UH-5) are not proven render-only, so they go with the S-set's main job (L is atomic)
+      if (g_split && p == PS_L && r.cursor == 0 && !r.load && SplitUhS(r, dx, dz) < 0) return 0;
       double ps = g_now();
       r.wrote = 1;
       if (r.cursor == 0) Log("pass %s start dir %d step (%g, %g): %d items", kPass[p].tag, r.dir, dx, dz, p == PS_RT ? 1 : r.n[p]);
@@ -731,7 +738,7 @@ static int Slice(double budgetMs) {
       }
       else {
         Item* it = r.items[p]; int n = r.n[p], k = 0;
-        if (p == PS_V && r.cursor == 0 && !r.load && UhFxApply(r.win[r.dir], dx, dz, r.dir, r.oneWay) < 0) { r.abortWhy = "uh6-effects-shape"; Log("ERROR pass V dir %d: effect lists of unexpected shape", r.dir); return 0; }
+        if (p == PS_V && r.cursor == 0 && !r.load && !g_split && UhFxApply(r.win[r.dir], dx, dz, r.dir, r.oneWay) < 0) { r.abortWhy = "uh6-effects-shape"; Log("ERROR pass V dir %d: effect lists of unexpected shape", r.dir); return 0; }
         g_modelWin = r.win[0]; g_modelBack = r.nDirs == 2 && r.dir == 1;
         while (r.cursor < n) {
           const Item& x = it[r.cursor];
@@ -748,14 +755,14 @@ static int Slice(double budgetMs) {
               r.dir, dx, dz, g_tt.cols * g_tt.rows, g_tt.nModel, g_tt.nRecs, g_tt.tStride * g_tt.tRows, g_tt.nLay, g_ttShift[0], g_ttShift[1]);
         }
         if (p == PS_T && r.cursor >= n) RoadsDirty(r.rn);
-        if (p == PS_V && r.cursor >= n && g_uhScene && !r.load) {   // UH-5: regional fog records, re-walked here (main-thread map)
+        if (p == PS_V && r.cursor >= n && g_uhScene && !r.load && !g_split) {   // UH-5: regional fog records, re-walked here (main-thread map)
           int f = UhFogShift(RD(kUhSomPP), dx, dz);
           if (f < 0) { r.abortWhy = f == -2 ? "uh5-fog-binade" : "uh5-fog-shape"; Log("ERROR pass V dir %d: fog map %s", r.dir, r.abortWhy); return 0; }
           g_uhFog += f; if (r.dir == 0) Log("UH-5 dir %d: fog records shifted %d", r.dir, f);
         }
         // the way back runs T before O: a bridge recomputed there read its still-moved object, so all bridges are
         // recomputed once more after O of the last direction
-        if (p == PS_O && r.cursor >= n && r.nDirs == 2 && r.dir == 1) {
+        if (p == PS_O && r.cursor >= n && r.nDirs == 2 && r.dir == 1 && !g_split) {   // split: T runs after O anyway
           int b = 0;
           for (int i = 0; i < r.n[PS_T]; i++) if (r.items[PS_T][i].holder == H_BRIDGE) { if (g_elemFix) g_elemFix(r.items[PS_T][i].p); b++; }
           if (b) { RoadsDirty(r.rn); Log("bridges recomputed after O: %d", b); }
@@ -800,8 +807,13 @@ static int SnapItems(const Item* it, int lo, int hi, int only, Snap* out, int ca
   return m;
 }
 static int SnapTake(const Item* it, int n, int only) {
-  const int m = SnapItems(it, 0, n, only, g_snap + g_nSnap, g_capSnap - g_nSnap);
-  if (m < 0) { g_nSnap = g_capSnap; return -1; }
+  int m = SnapItems(it, 0, n, only, g_snap + g_nSnap, g_capSnap - g_nSnap);
+  while (m < 0) {   // more slots than the room rule: grow (doubling) and take the list again; -1 only out of memory
+    Snap* b = (Snap*)realloc(g_snap, (size_t)g_capSnap * 2 * sizeof(Snap));
+    if (!b) { g_nSnap = g_capSnap; return -1; }
+    g_snap = b; g_capSnap *= 2;
+    m = SnapItems(it, 0, n, only, g_snap + g_nSnap, g_capSnap - g_nSnap);
+  }
   g_nSnap += m;
   return 0;
 }
@@ -990,7 +1002,7 @@ static int SnapTakePar(const Item* it, int n, int only) {
   if (ok) ParRun(parts, SnapPartRun, p);
   int tot = 0;
   for (int k = 0; k < parts && ok; k++) { ok = !p[k].fault && p[k].n >= 0; tot += p[k].n; }
-  ok = ok && g_nSnap + tot <= g_capSnap;
+  ok = ok && g_nSnap + tot <= g_capSnap;   // no room: the serial path below grows the buffer
   if (ok) for (int k = 0; k < parts; k++) { memcpy(g_snap + g_nSnap, p[k].s, (size_t)p[k].n * sizeof(Snap)); g_nSnap += p[k].n; }
   for (int k = 0; k < parts; k++) free(p[k].s);
   if (!ok) { g_parRedo++; return SnapTake(it, n, only); }
@@ -1130,6 +1142,7 @@ static void Chk(bool ok, const char* what) { g_checks++; if (!ok) { g_fails++; i
 #include "rebase-uh-check.inl"
 static void SelfCheckWr();   // rebase-wr-check.inl (included with rebase-wr.inl before Session)
 static void SelfCheckSea();  // rebase-sea-check.inl
+static void SelfCheckSplit();   // rebase-split.inl
 #include "rebase-gaps-check.inl"
 static double g_fakeT;
 static double FakeNow() { return g_fakeT += 0.01; }   // 0.01 ms per read
@@ -1538,6 +1551,7 @@ static bool SelfCheck() {
     SelfCheckSea();
     SelfCheckGs();
     SelfCheckLotFoot();
+    SelfCheckSplit();
     g_seamTaken = c0; g_seamRestored = c1; g_seamDropped = c2; g_seamUndone = c3; }
 
   free(objItems); free(shItems); free(lItems); free(g_snap); g_snap = NULL; g_capSnap = 0;
@@ -1989,7 +2003,7 @@ static volatile LONG g_hold;     // 0 none, 1 asked (job posted), 2 held, 3 rele
 static DWORD g_holdTid;          // the thread that asked (the sim thread)
 static HANDLE g_holdKick, g_holdIn;
 static LONG g_holdRuns, g_holdCeil;
-static double g_holdT0;
+static double g_holdT0, g_holdMs;   // g_holdMs: how long the main thread was held in the last run
 static const double kHoldCeilingMs = 60000.0;
 static void HoldLoop() {
   g_holdT0 = g_now();
@@ -2128,7 +2142,7 @@ static int HoldTake(double* waitMs) {
     if ((now - tFrame >= StillMs(g_r) || now - t0 >= kCeilingMs) && InterlockedCompareExchange(&g_hold, 0, 1) == 1) { *waitMs = now - t0; return 0; }
   }
 }
-static void HoldRelease() { if (InterlockedCompareExchange(&g_hold, 3, 2) != 2) InterlockedCompareExchange(&g_hold, 0, 1); }
+static void HoldRelease() { if (InterlockedCompareExchange(&g_hold, 3, 2) == 2) g_holdMs = g_now() - g_holdT0; else InterlockedCompareExchange(&g_hold, 0, 1); }
 
 // ---- the gate ----
 
@@ -2209,6 +2223,7 @@ static void FreeRun() {
 }
 
 static int R9SplitShapes(RunState& r, const Win& win, float dx, float dz);   // G-621, below
+#include "rebase-split.inl"
 #include "rebase-wr.inl"
 #include "rebase-wr-check.inl"
 #include "rebase-sea.inl"
@@ -2238,7 +2253,9 @@ static Cost g_cost;
 // 1 pass, 0 fail, < 0 refused (nothing written), -99 fault (world may be damaged)
 // oneWay: 0 identity or round trip, 1 slide, 2 slide dry run (stops after the precheck)
 static int Session(int dx, int dz, int oneWay) {
+  if (SplitWaitIdle() < 0) { Log("RESULT REFUSED split-r-pending: the last run's R-set did not finish in %.0f ms (main thread not running frames)", kCeilingMs); return -6; }
   RunState& r = g_r; memset(&r, 0, sizeof r); r.lastAtomic = -1; g_mis = 0; g_nSnap = 0; r.oneWay = oneWay;
+  memset(&g_sc, 0, sizeof g_sc); g_holdMs = 0;
   const char* why = NULL;
   double t0 = g_now(); LONG f0 = Frame();
   memset(&g_cost, 0, sizeof g_cost); g_cost.t0 = t0; g_cost.f0 = f0;
@@ -2265,9 +2282,12 @@ static int Session(int dx, int dz, int oneWay) {
   // HoldMain: the main thread held before the lists are read, released at the run end (RunImpl)
   if (g_holdMain) {
     const int hk = HoldTake(&g_cost.holdWaitMs);
-    if (hk <= 0) { Log("RESULT REFUSED %s: the main thread did not take the hold in %.0f ms (frame %ld); nothing written", hk < 0 ? "hold-inline" : "main-not-running", g_cost.holdWaitMs, Frame()); return -6; }
-    g_cost.held = 1;
-    Log("hold: main thread held at its remote-call job after %.2f ms (frame %ld)", g_cost.holdWaitMs, Frame());
+    // no script thread: EA runs every remote call on the poster, so no other thread runs frames and there is nothing to
+    // hold; the gate goes on unheld (the slices run inline, as without HoldMain)
+    if (hk < 0) Log("hold: none needed (EA runs remote calls inline: one thread); gate runs unheld");
+    else if (hk == 0) { Log("RESULT REFUSED main-not-running: the main thread did not take the hold in %.0f ms (frame %ld); nothing written", g_cost.holdWaitMs, Frame()); return -6; }
+    else { g_cost.held = 1;
+    Log("hold: main thread held at its remote-call job after %.2f ms (frame %ld)", g_cost.holdWaitMs, Frame()); }
   }
   // lists: one walk each (Walk), never counted by one walk and filled by another
   int nonRoot = 0, other = 0, attached = 0, otherBodies = 0;
@@ -2285,7 +2305,8 @@ static int Session(int dx, int dz, int oneWay) {
   wn[W_P] = Walk([&](Item* o, int c) { return EnumShapes(realm, o, c); }, &wb[W_P], &wc[W_P], kWalkMax);
   wn[W_L] = Walk([&](Item* o, int c) { return EnumLots(wm, kLotVt, o, c, &other); }, &wb[W_L], &wc[W_L], kAtlasMaxLots);
   wn[W_C] = Walk([&](Item* o, int c) { return EnumCams(cs, kCamVt, o, c); }, &wb[W_C], &wc[W_C], 64);
-  wn[W_V] = Walk([&](Item* o, int c) { return EnumModels(som, o, c, &attached); }, &wb[W_V], &wc[W_V], kWalkMax);
+  if (g_split) wb[W_V] = (Item*)calloc(1, sizeof(Item));   // the R-set is walked on the main thread (rebase-split.inl)
+  else wn[W_V] = Walk([&](Item* o, int c) { return EnumModels(som, o, c, &attached); }, &wb[W_V], &wc[W_V], kWalkMax);
   wn[W_TR] = Walk([&](Item* o, int c) { return EnumTracks(lm, o, c); }, &wb[W_TR], &wc[W_TR], kWalkMax);
   wn[W_RD] = Walk([&](Item* o, int c) { return EnumRoads(rn, o, c); }, &wb[W_RD], &wc[W_RD], kWalkMax);
   wn[W_PD] = Walk([&](Item* o, int c) { return EnumPonds(wm, o, c); }, &wb[W_PD], &wc[W_PD], kWalkMax);
@@ -2422,7 +2443,7 @@ static int Session(int dx, int dz, int oneWay) {
   r.camSkip = 0;
   UhFrameBlock();   // UH-4: no render frame interpolates the old frame ring while the slide runs
   const double tW = g_now(); g_cost.proofsMs = tW - g_cost.tProofs;
-  int d = Drive();
+  int d = g_split ? SplitDriveS() : Drive();
   g_cost.writeMs = g_now() - tW;
   if (d == 1) UhFrameEnd(0);
   if (d == 1) { Log("RESULT REFUSED main-not-running: frame %ld frozen for %d ms before the first slice (%d frame moves before it); nothing written", Frame(), StillMs(r), g_refuseMoves); return -6; }
@@ -2473,8 +2494,10 @@ static int Session(int dx, int dz, int oneWay) {
       RouteMarkChanged(rw);   // R is rotated: EA's next save must carry it
       Log("window: shift (%d, %d), epoch %ld, seam stash %d records (taken %ld, restored %ld, dropped %ld)", g_shift[0], g_shift[1], g_epoch, g_nSeam, g_seamTaken, g_seamRestored, g_seamDropped);
     }
+    Log("RESULT PASS %s step (%d, %d) slots %d%s", mode, dx, dz, slots, g_split ? " (S-set; R-set handed to the main thread)" : "");
+    if (g_split) { g_rRes = 1; InterlockedExchange(&g_rq, 1); return 1; }   // the frame block ends with the R-set
     UhFrameEnd(oneWay != 0 && g_uhFrame);   // FrameBlock=0: released at the run end, as before the hold
-    Log("RESULT PASS %s step (%d, %d) slots %d", mode, dx, dz, slots); return 1;
+    return 1;
   }
   // FAIL: every snapshot value back, as one more slice under the same rules
   const char* fwhy = r.fault ? "fault" : r.abortWhy ? r.abortWhy : d == 2 ? "ceiling" : r.workerWoke ? "route-worker-woke" : "mismatch";
@@ -2500,13 +2523,19 @@ static int Session(int dx, int dz, int oneWay) {
 // one line per run, always (Verbose=0): what the gate cost, by phase
 static void CostLine(int res) {
   const RunState& r = g_r; double passes = 0;
-  for (int d = 0; d < 2; d++) for (int p = 0; p < PS_N; p++) passes += r.st[d][p].ms;
+  double pm[PS_N] = {}, sMs = 0;
+  for (int d = 0; d < 2; d++) for (int p = 0; p < PS_N; p++) { passes += r.st[d][p].ms; pm[p] += r.st[d][p].ms; if (p != PS_V) sMs += r.st[d][p].ms; }
   Log("cost: result %d, wall %.2f ms, frames %ld, slices %d (main %d, sim %d), hold %s (wait %.2f ms), enumerate %.2f ms (%d walks), snapshot %.2f ms (%d slots), "
       "proofs %.2f ms, write %.2f ms (passes %.2f ms), verify %.2f ms, rollback %.2f ms, offload %d (snapshot %ld, verify %ld, redone %ld); "
       "objects %d shapes %d models %d lots+camera %d T %d bodies %d",
-      res, g_now() - g_cost.t0, Frame() - g_cost.f0, r.slices, r.slicesMain, r.simSlices, g_cost.held ? "held" : g_holdMain ? "not taken" : "off", g_cost.holdWaitMs,
+      res, g_now() - g_cost.t0, g_frame() - g_cost.f0, r.slices, r.slicesMain, r.simSlices, g_cost.held ? "held" : g_holdMain ? "not taken" : "off", g_cost.holdWaitMs,
       g_cost.enumMs, g_cost.walks, g_cost.snapMs, g_nSnap, g_cost.proofsMs, g_cost.writeMs, passes, g_cost.verifyMs, g_cost.rbMs, Parts() < 2 ? 0 : Parts(),
       g_parSnap, g_parVerify, g_parRedo, r.n[PS_O], r.n[PS_P], r.n[PS_V], r.n[PS_L], r.n[PS_T], r.n[PS_M]);
+  // per class (docs/022 §8.8.26 table): S = every pass but V, R = V (+ the camera with SplitRender); hold = main held
+  Log("cost classes: result %d, split %d, S %.2f ms (sim part %.2f wall, main job %.2f wall), R %.2f ms (wall %.2f, first frame %.2f, chunks %d, frames %d, models %d, mismatches %d, from sim %ld), "
+      "passes O %.2f P %.2f V %.2f T %.2f Rt %.2f M %.2f L %.2f, snapshot %.2f, verify %.2f, rollback %.2f, hold %.2f ms",
+      res, g_split, sMs, g_sc.sSimMs, g_sc.sMainMs, pm[PS_V], g_sc.rMs, g_sc.rFirstMs, g_sc.rChunks, g_sc.rFrames, g_sc.rModels, g_sc.rMis, g_rFromSim,
+      pm[PS_O], pm[PS_P], pm[PS_V], pm[PS_T], pm[PS_RT], pm[PS_M], pm[PS_L], g_cost.snapMs, g_cost.verifyMs, g_cost.rbMs, g_holdMs);
 }
 static int RunImpl(int dx, int dz, int oneWay) {
   if (!g_enabled || !g_shapeOk) { Log("RESULT REFUSED off"); return -1; }
@@ -2526,11 +2555,11 @@ static int RunImpl(int dx, int dz, int oneWay) {
     __try { r = Session(dx, dz, oneWay); }
     __except (Fault("gate", GetExceptionInformation())) { r = -99; Log("RESULT FAIL fault in the gate (damaged; do not save)"); }
     HoldRelease();
-    CostLine(r);
+    if (!g_rq) CostLine(r);   // split: the cost line comes at the R-set end (main thread)
   } __finally {  // any exception type: unpause, free, not busy
     HoldRelease();
     T1(aPauseClear, kClock, 8);
-    FreeRun();
+    if (!g_rq) FreeRun();   // split: g_r belongs to the main thread's R-set until its end (SplitEnd frees it)
     R9Free();
     InterlockedExchange(&g_busy, 0);
   }
@@ -2703,6 +2732,9 @@ static DWORD WINAPI Boot(LPVOID) {
   g_lotCells = (int)GetPrivateProfileIntW(L"Rebase", L"LotCells", 0, ini) == 1;
   g_holdMain = (int)GetPrivateProfileIntW(L"Rebase", L"HoldMain", 0, ini) == 1;
   g_offload = (int)GetPrivateProfileIntW(L"Rebase", L"Offload", 0, ini);
+  g_split = (int)GetPrivateProfileIntW(L"Rebase", L"SplitRender", 0, ini) == 1;
+  g_splitBudgetMs = (int)GetPrivateProfileIntW(L"Rebase", L"SplitBudgetMs", 2, ini);
+  if (g_splitBudgetMs < 1) g_splitBudgetMs = 1; if (g_splitBudgetMs > 16) g_splitBudgetMs = 16;
   if (g_offload < 0) g_offload = 0; if (g_offload > 8) g_offload = 8;
   GetPrivateProfileStringW(L"Rebase", L"StripPack", L"", g_r9Pack, MAX_PATH, ini);
   R9PackPath();   // a bare set name: the pack under the user's game folder (rebase-strip.inl)
@@ -2759,10 +2791,14 @@ static DWORD WINAPI Boot(LPVOID) {
   const int nIc = (int)(sizeof kIcs / sizeof kIcs[0]);
   if (!AtlasIcallsAdd(kIcGroupRebase, "rebase", kIcs, nIc)) { Log("SKIP internal calls not registered"); return 0; }
   g_enabled = 1;
+  // split: the frame-begin hook; without it the S-set alone would leave the render copy behind, so SplitRender stays off
+  // (a safety net for an unknown build: the exact bytes are checked)
+  if (g_split && !SplitHookInstall()) { g_split = 0; Log("ERROR SplitRender: frame-begin site 0x%08lX not as expected: SplitRender off", kFrameSite); }
+  else if (g_split) Log("SplitRender: frame-begin hook at 0x%08lX, R-set budget %d ms per frame", kFrameSite, g_splitBudgetMs);
   Log("shape: %d/%d, entries behind a ts3native detour:%s", ok, kShapeN + 1, g_detoured[0] ? g_detoured : " none");
   Log("on (Enable=1, SliceMs=%d, FallbackMs=%d, Verbose=%d), version %d, shape %d/%d, %d internal calls registered", g_sliceMs, g_fallbackMs, g_verbose,
       RB_VERSION, ok, kShapeN + 1, nIc);
-  Log("gate: HoldMain=%d Offload=%d, lists read in one walk each, one cost line per run", g_holdMain, g_offload);
+  Log("gate: HoldMain=%d Offload=%d SplitRender=%d SplitBudgetMs=%d, lists read in one walk each, one cost line per run", g_holdMain, g_offload, g_split, g_splitBudgetMs);
   return 0;
 }
 

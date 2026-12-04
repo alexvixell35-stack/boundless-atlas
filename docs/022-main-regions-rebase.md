@@ -2652,6 +2652,89 @@ ScriptThread service's wait on the sim thread (`0x76B330`, Sleep loop at `0x76B3
 a frame; the hold then waits for it and the 2 s refusal covers a sim thread that never returns [inferred: run-time
 service order not read].
 
+#### 8.8.26 SplitRender: the slide without holding the main thread (branch `feature/rebase-split-render-1204`, 2026-12-04; built, default off, no game run)
+
+Rodney's idea, refined: slide atomically only what the simulation reads; the render-only copy follows on the next frames
+from the main thread itself, nearest the camera first; paged data shifts at page-in.
+
+**Classification** (static, capstone over all 40,260 functions of Steam 1.67: "sim" = reachable by direct calls from the
+1,715 script icall roots; "main" = the main-thread function set; virtual and indirect calls not followed, so an R row
+means no direct sim path was found). Unproven stays S.
+
+| Item (holder, pass) | Class | Sim reader (example) | Main reads too | Structural write | Tag |
+|---|---|---|---|---|---|
+| objects H_OBJ, O | S | `IC_World_GetObjectsImpl` -> 0xAC8310 -> 0xAC5610 | yes | no | verified |
+| physics shapes H_SHAPE, P | S | `Routing_PhysicsRayVertical 0x6583E0`, ray 0x686FD0 <- CanSeeSky / CanSeeObject / PickWall / PickFloor | yes (terrain chunk build, camera rays [inferred]) | yes: reinsert 0x681E40 | verified |
+| lots H_LOT, L | S | `LotPath_ToWorldAndEdgeFlags 0x62F140` <- RoutingJob_Execute <- IC_Route_Plan | yes | lot index rebuilt lazily by the next querying thread | verified |
+| camera controllers H_CAM, L | S | +0x6A0 via IC_Camera_ActivatePhotographMode (0x962940), map tags (0x962F80) | yes | no | verified |
+| scene models H_MODEL, V | **R** | only SOM-hash read at houseboat lot creation 0xAE3CD0 (EA's own pattern, not positions) | yes | yes (writer, main-only) | verified anchors, virtual readers inferred |
+| rail track points H_TRACK, bodies H_BODY | S | `LotEdgePortals_Gather 0x654CC0`, IC_RouteManager rail icalls | yes | no | verified |
+| road elements H_ROAD, bridges H_BRIDGE, T | S | IsOkToIdle -> 0xB852F0 (rebuilds a dirty partition on the sim thread) | yes | yes | roads verified, bridges inferred |
+| ponds H_POND / lookup nodes H_PNODE, T | S / S (R candidate) | GetPondAtPoint -> 0xB5FC40 / nodes: main callers only | yes | no | verified path / inferred |
+| terrain cell keys H_CELL (R-7), R-8 cell rects, slot grid | S (R candidates) | per-frame readers main; save path thread not traced | yes | grid rotation | inferred |
+| routing chunk table, colour index, P3 seam / G keys, UH-1..3 world-lot tree, polygons, lot entries | S | sim and route worker | debug only / none | yes | verified |
+| FrameDatabase frame blocks (UH-4) | R (reader) | none; EA's writer is the sim thread | only main | no | verified |
+| fog / scene maps (UH-5) | S (R candidate) | sampler 0x6FE8C0 has no direct caller | yes | no | inferred |
+| effects (UH-6) | S | Swarm param icalls touch effect objects | yes | no | inferred |
+| imposters, sea tiles | R (candidates; the gate writes neither directly) | none found | yes | no | inferred |
+| model-hash writer 0x863580 | S (unproven) | only caller 0x865480, in neither graph | ? | ? | inferred |
+| P1 lot pages, far-desc store, born pages | D | page-in | no | no | inferred |
+
+Counts: S 18 (6 rest on inference, 4 R candidates), R 7 (one written by the gate: scene models), D 1. Biggest S items on
+SV (12-03 counts): shapes 36,319, objects 11,237, road elements 234; the R-set is the 11,236 root scene models.
+
+**Timing (always on).** A second line per run, `cost classes: result R, split s, S ms (sim part, main job), R ms (wall,
+first frame, chunks, frames, models, mismatches, from sim), passes O P V T Rt M L, snapshot, verify, rollback, hold ms`.
+`hold` is the time the main thread spent in HoldMain's loop (0 without HoldMain). With SplitRender both lines come at the
+R-set end (main thread), so they carry the R wall.
+
+**`[Rebase] SplitRender=1` (default 0), `SplitBudgetMs=2` (1..16).**
+- S-set, sim thread, budget 0: passes O, Rt, M. S-set, one main-thread job, budget 0 (the sim thread waits in the gate,
+  no hold, no frame between slots and their EA follow-ups): P (reinsert has main readers), T (road recompute is a main
+  caller), L (lots, camera with its re-read / compare / velocity zero, and UH-6 effects + UH-5 fog at its start).
+  Verify and rollback of the S-set as before; R-9's strip step as before.
+- R-set (scene models): after the S verify passes, `g_rq` hands it to the main thread and the gate returns (the
+  frame-block release waits for it). Frame-begin hook at MainLoop's first call `0xECA9B4 E8 77 C2 FF FF` (call
+  0xEC6C30; back-edge at 0xECA9B1) [verified, capstone]; no EA lock held there [inferred I-022-101]; not a ts3native,
+  S3SS or S3PP site. First frame: walk the models on the main thread, sort by distance to the camera point (controller
+  +0x650, already slid) [inferred proxy for "in view"], write within the budget; then one budget per frame. Each chunk
+  reads its own writes back in the same call; a write that did not land is written again, then the session is marked
+  damaged (saves blocked). Targets are absolute (gate value + step), so an EA rewrite from the slid object between frames
+  is never doubled. The next gate waits for the R-set (30 s ceiling: safety net for a main thread that runs no frames).
+- The sim thread never walks, reads or writes the R-set with SplitRender on (no V walk in Session; `R from sim` counter
+  on the cost line, 0 expected). A pending R item the sim thread reads is excluded by the table (models' only sim read
+  is the SOM hash at houseboat creation, EA's own cross-thread pattern).
+- D-set: P1 page positions are world-absolute (`LotObjects_LoadFromStream 0xC70320` sets the stream position through
+  object vt+0x68 unchanged; the lot origin rows are not read within 3 calls) [inferred I-022-102]. Pages do **not**
+  record the slide shift today, so a page written before a slide lands in the old frame. Not built in this branch
+  (PageHeader has no spare field: a format bump shared with atlas-oop's page core hash); plan in the handoff
+  (docs/handoffs/rebase-split-render-1204.md).
+
+Expected hold with SplitRender [inferred until the live queue]: main held 0 ms; the main thread does one S job of about
+P + T + L (SV: 8.56 + 3.73 + 0.42 ms ≈ 13 ms) in one frame instead of ~32 ms under HoldMain, then ~2 ms per frame for
+the models (V 2.87 ms on SV: about 2 frames). The sim thread waits lists + snapshot + O/Rt/M + one frame.
+
+Self-check: 735+ checks (725 before; new: class coverage, every pass in exactly one phase, R-set off the main thread
+counts and does nothing, chunked R completes for a slide and a round trip, R result equals the serial pass V for both,
+every chunk's read-back clean).
+
+**Refusal audit** (Rodney 2026-12-04: no refusal for a known case). Safety nets kept: off, damaged, not-sim-thread,
+busy, no-world / saving, graph-shape, list-shape, out-of-memory, main-not-running, split-r-pending, binade (inexact
+value: refusing is the exactness guarantee), physics-root (a shape would leave EA's tree), wr-sidecar-bad, wr-not-main,
+wr-busy, wr-old-save-routing, seam-refs-unsafe, uh6-effects-shape / uh5-fog-shape, r9-grid-* shape checks, lock
+timeouts, mono-worker-unknown, s3-ini-absent. Replaced in this branch: `hold-inline` (one thread: the gate runs unheld),
+`snapshot-full` (the snapshot grows). Known cases still to replace (plans in the handoff): `r7-table-full` (grow the
+side table with a reader-safe swap), R-7 cells skipped while the run continues, `grid-keys-in-dropped-column` (EA's
+erase), `routing-rebuild-pending` (run EA's rebuild first), `dropped-column-occupied` (parking design, household
+untouched), `one-way-unmapped` (each remaining unmapped holder mapped), `main-only-pass-on-sim` (gone with SplitRender:
+the main job is waited for), route/mono worker busy and born page-in in flight (wait for idle instead of refusing).
+
+Claims: I-022-101 no EA lock is held at 0xECA9B4 [inferred]. I-022-102 P1 page object positions are world-absolute
+[inferred]. I-022-103 physics rays run on the sim thread through 0x686FD0 [verified path]. I-022-104 road partitions
+are rebuilt lazily on the sim thread via 0xB852F0 [verified path]. I-022-105 camera +0x6A0 is read on the sim thread by
+photo-mode and map-tag icalls [verified path]. I-022-106 the SOM hash is read on the sim thread at houseboat lot
+creation 0xAE3CD0 [verified path].
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,
