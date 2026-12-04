@@ -83,6 +83,17 @@ static class SlideParkTest
         due = SlideParkCore.TakeDue(objs, b);
         Chk(due.Count == 1 && objs.Count == 0 && due[0].Z == 100f && due[0].Id == 0xF87500F5F88B72F0UL, "parked object back in the window: due at its old position (AddToWorld)");
 
+        // a slide refused after the park step never ran: the parked Sim is still inside the window, due at (0, 0)
+        List<SlideParkCore.Parked> late = new List<SlideParkCore.Parked>();
+        SlideParkCore.Add(late, new SlideParkCore.Parked(7UL, 10f, 0f, 500f, "npc"));
+        SlideParkCore.Shift(late, 0, 0, 0, 0);
+        due = SlideParkCore.TakeDue(late, b);
+        Chk(due.Count == 1 && late.Count == 0 && due[0].X == 10f && due[0].Z == 500f, "a Sim parked for a slide that did not run is due at once, at its place");
+        SlideParkCore.Parked tl = new SlideParkCore.Parked(8UL, 10f, 0f, 500f, "npc"); SlideParkCore.ToTile(tl, -256, 0); SlideParkCore.Add(late, tl);
+        SlideParkCore.Shift(late, 0, 0, -256, 0);
+        due = SlideParkCore.TakeDue(late, b);
+        Chk(due.Count == 1 && due[0].X == 10f && due[0].Z == 500f, "the same with a tile-local record at a slid window: placed where it stood");
+
         Console.WriteLine("slidepark self-check: " + (fails == 0 ? "PASS" : "FAIL") + " (" + checks + " checks, " + fails + " failed)");
         return fails == 0 ? 0 : 1;
     }

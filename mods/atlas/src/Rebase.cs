@@ -212,6 +212,9 @@ namespace Atlas
             finally { sBusy = false; }
             // §8.8.37: objects parked for a slide that did not happen are still inside the window: back into the world
             if (sParkedObj.Count > 0) { string back = RestoreParkedObjects(0, 0); if (back != null) Say("hub: after '" + text + "': " + back); }
+            // §8.8.31: the same for Sims parked for a slide that was then refused or failed: the actor was destroyed, so
+            // without this it stayed out of the world until the next slide that ran
+            if (sParked.Count > 0) { int was = sRestoredTotal + sRestoreSkipped; string sims = RestoreParked(0, 0); if (sRestoredTotal + sRestoreSkipped != was) Say("hub: after '" + text + "': " + sims); }
         }
 
         // SaveBracket gate "rebase" (order 20, after rings): a damaged session refuses every normal save until restart
