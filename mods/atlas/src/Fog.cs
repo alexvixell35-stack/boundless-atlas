@@ -134,6 +134,8 @@ namespace Atlas
         // ---- queries for other lanes ----
         // the lot has a cloud now (pending content); false when the fog is off
         public static bool LotClouded(ulong lotId) { return sT.LotPending(lotId); }
+        // FogStages live: PagedLots.LotClouded (loader A's clouded budget, step 7a) asks the fog instead of its camera rule
+        internal static bool Live { get { return sStages; } }
         // a producer's terrain mark for window tile (tx, tz) (floor(metres / 2048)); harness entry too
         public static string Mark(int tx, int tz, int pending, int terrainMs, int routingMs)
         {
@@ -269,13 +271,26 @@ namespace Atlas
                 wants.Add(w);
             }
             bool next = false;
+            ulong dropped = PagedLots.DroppedLot();
             foreach (FogCore.Want w in FogCore.PrefetchOrder(wants, horizon))
             {
                 if (w.Terrain) { if (!next) { next = true; RingsNative.FogNext(1, w.Tx, w.Tz); sT.PrefetchedTile(w.Tx, w.Tz); } }
+                else if (!w.TilePending && w.Lot == dropped) DecodeAhead(w.Lot);   // the P1 page: decoded on lane D's worker before loadA
                 else if (!w.TilePending) sPrefetchLots.Add(w.Lot);
             }
             if (!next) RingsNative.FogNext(0, 0, 0);
         }
+        // step 7b ([PagedLots] DecodeAhead=1): once per lot; 1 started, 2 done already, 0 busy (asked again next update), <0 off
+        static ulong sAheadLot;
+        static void DecodeAhead(ulong lotId)
+        {
+            if (lotId == sAheadLot || !AtlasNative.Has(AtlasNative.kP1)) return; // never call a missing internal call (icall-guard-check)
+            int r = Native.P1DecodeAhead(lotId);
+            if (r == 0) return;
+            sAheadLot = lotId; sT.Prefetched(lotId);
+            Say("atlas:fog prefetch decode-ahead lot=0x" + lotId.ToString("X16") + " rc=" + r);
+        }
+
         // Born.Tick: the nearest pending lot prefetch wants (0 none); Prefetched when its page-in starts
         internal static ulong PrefetchNext(int nth) { return sPrefetch && nth < sPrefetchLots.Count ? sPrefetchLots[nth] : 0; }
         internal static void Prefetched(ulong lotId) { sT.Prefetched(lotId); }
@@ -363,7 +378,7 @@ namespace Atlas
         }
 
         // ---- world start / quit, status ----
-        internal static void WorldStart() { CloudsClear(null); sT.Clear(); sHeld.Clear(); sPrefetchLots.Clear(); sCentre.Clear(); sNpcLines = 0; }
+        internal static void WorldStart() { CloudsClear(null); sT.Clear(); sHeld.Clear(); sPrefetchLots.Clear(); sCentre.Clear(); sNpcLines = 0; sAheadLot = 0; }
         internal static void Quit()
         {
             if (sT.Holds + sT.Hits > 0 || sHeld.Count > 0 || sNpcQuiet > 0)
@@ -371,7 +386,7 @@ namespace Atlas
                     + ", still held " + sHeld.Count + ", NPC hold lines not written " + sNpcQuiet + ", tiles tracked " + sT.TilesTracked);
             sGate = false;
             CloudsClear("world-quit");
-            sT.Clear(); sHeld.Clear(); sPrefetchLots.Clear(); sCentre.Clear(); sNpcQuiet = 0;
+            sT.Clear(); sHeld.Clear(); sPrefetchLots.Clear(); sCentre.Clear(); sNpcQuiet = 0; sAheadLot = 0;
         }
 
         // harness: counters

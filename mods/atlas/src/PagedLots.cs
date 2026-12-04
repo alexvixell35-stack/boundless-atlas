@@ -1487,11 +1487,13 @@ namespace Atlas
             return null;
         }
 
-        // Step 7a seam (docs/022 §8.8.29): is the lot clouded (not visible)? 1 yes, 0 no, -1 unknown. Lane C's fog query
-        // replaces this; until then: a lot loader A pages in still shows its imposter, and it counts as clouded only while
-        // the camera target is FarM or more away (the P1 camera refusal's notion of "not in view").
+        // Step 7a seam (docs/022 §8.8.29): is the lot clouded (not visible)? 1 yes, 0 no, -1 unknown. With [Rings] FogStages=1
+        // the fog's answer (Fog.LotClouded: the lot is pending and under its cloud); without it a lot loader A pages in still
+        // shows its imposter and counts as clouded only while the camera target is FarM or more away (the P1 camera refusal's
+        // notion of "not in view").
         internal static int LotClouded(Lot lot, float far)
         {
+            if (lot != null && Fog.Live) return Fog.LotClouded(lot.LotId) ? 1 : 0;
             if (lot == null || far <= 0f) return -1;
             try { return Dist(CameraController.GetTarget(), lot) >= far ? 1 : 0; } catch (Exception) { return -1; }
         }

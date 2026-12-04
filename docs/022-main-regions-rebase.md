@@ -2958,7 +2958,7 @@ Claims: I-022-110 the registry walk equals the full walk on an unchanged heap [i
 `Rd registry check: equal` with RdRegistry=2]. I-022-111 skipping the black layer shows no mixed frame for the S-set and
 the script half [inferred]. I-022-112 the only live content outside the window is script positions of I-022-108 [inferred].
 
-#### 5. Rodney's decision 2026-12-04: no black screen, clouds until ready, a crossing gate (designed, not built)
+#### 5. Rodney's decision 2026-12-04: no black screen, clouds until ready, a crossing gate (fog, gate, prefetch built 2026-12-04; strip build and black layer: other lanes)
 
 Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measuring step.
 - **Black layer off on the normal path.** The camera and in-view models move in the S commit's frame (SplitRender writes
@@ -2985,6 +2985,48 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
   on one tile, a Sim walking on terrain while a lot is still clouded.
 - Queue checks to add when built: no black-layer line on the normal path; a cloud over a pending tile; a Sim held at the
   edge, then released; household hold < 10 s; prefetch hits.
+
+**Built 2026-12-04 (branch `feature/progressive-fog-gate-1204`; offline, no game run): steps 4, 5, 6 and 7c.** Script
+half `Fog.cs`, pure part `FogCore.cs` (self-check `tools/selftest/fog`, 43 checks), native half `rings.cpp`
+(`kFogVersion` 1). All switches default 0, read back by `atlas:fog stages start version 1 FogStages=.. CrossGate=..
+Prefetch=.. tile 2048 m`.
+- **Pending** = a born lot still empty (the one in flight included), the P1 dropped lot, or a 2048 m window tile
+  (`floor(metres / 2048)`) whose terrain a producer marked pending (`AtlasFogMarkTile(tx, tz, pending, terrainMs,
+  routingMs)` native, `Fog.Mark` script / harness) [verified in code].
+- **`[Rings] FogStages`** (step 4): per tile `general` (terrain pending) -> `terrain` (ground clear, a cloud per pending
+  lot) -> `lot-ready`. Clouds: EdgeClouds' effect, one per pending lot on ready ground and a 256 m grid over general
+  tiles, inside the camera's D1 box, nearest first, at most MaxClouds, changed in place; off outside live mode, in map
+  view, before a save, at quit. The imposter of a pending lot shows under its cloud (no separate haze). Lines:
+  `Fog tile <tx>,<tz>: stage general|terrain|lot-ready [after N ms] (lots pending P/M)`, `Fog lot 0x<id>: clear after
+  N ms (tile <tx>,<tz>)`, `Fog lot 0x<id>: clouded (tile ..)`, and at lot-ready `Fog cost: tile <tx>,<tz> terrain N ms,
+  routing N ms, lots N/M, prefetch hits N, edge holds N (N ms, household max N ms)` (terrain / routing ms: the
+  producer's own, else terrain measured general -> terrain, routing `-`).
+- **`[Rings] CrossGate`** (step 5): swaps of `SimRoutingComponent.DoRoute` (ts3fixes BlockedUse swaps it too; the swaps
+  chain, as ts3fixes' own multi-hook sites do [inferred, not run]) and `CarRoutingComponent.DoRoute`, put in at world
+  load start before the game compiles them. A planned route whose end lies on a pending lot the Sim is not on, or in a
+  terrain-pending tile it is not in, waits before it starts; the Sim stands where it is. Route targets, autonomy
+  targets and travel all end in such a route; objects on a pending lot do not exist yet (born / paged lots are empty),
+  so autonomy cannot pick them [verified in code: born and P1 pages hold no objects until page-in]. Household,
+  selected and unknown-scope Sims: never failed, never moved; the lot jumps the load queue at once, top priority
+  (loader A hurried) after 10 s, the route goes as in vanilla after 30 s. NPCs: after 60 s the route fails through EA's
+  `ExitReason.RouteFailed` and they replan. A cancel, reset, save or travel ends a hold. Lines: `Edge hold: sim 0x<id>
+  lot 0x<id> household=<0|1> tile <tx>,<tz> why=lot|terrain held`, `... top priority after N ms`, `... released|gave
+  up|ceiling|ended (...) after N ms`. Shortcuts: only the route's end is checked (not a path through a pending tile);
+  boats are not gated; a save taken during a hold keeps the hook's frame (as BlockedUse's, docs/242 of s3).
+- **`[Rings] Prefetch`** (step 6): pending terrain tiles first (the nearest offered to the producer by
+  `AtlasFogNextTerrain`), then pending born lots on ready ground within 3 x FarM of the camera or a household Sim,
+  nearest first, paged in by `Born.Tick` as speculative work (`predict fog prefetch`; live, unpaused, no rebase, map
+  view hold respected); the P1 dropped lot goes to lane D's `Native.P1DecodeAhead`. A hit = prefetched and ready when
+  first needed (counted on the tile's cost line).
+- **Step 7c:** a lot a Sim waits to enter is Born's next page-in (household holds first); the page-in loop hurries
+  loader A for a household hold over 10 s. No change in loadera.inl.
+- **Queries for other lanes:** `AtlasFogLotClouded(lotId)` native (0 / 1 clouded / 2 clouded and a Sim waits) and
+  `Fog.LotClouded(lotId)`; with FogStages=1 `PagedLots.LotClouded` (step 7a's budget) answers from the fog instead of
+  its camera rule. Lane E marks the entered strip's tiles with `AtlasFogMarkTile(.., 1, ..)` and clears them with
+  `(.., 0, terrainMs, routingMs)`.
+- Claims: I-022-140 a held route starts only after its lot / tile is ready or a ceiling passes, and no Sim is moved
+  [verified offline: FogCore gate checks; live unproven]. I-022-141 the DoRoute swap chains with BlockedUse's [inferred].
+  I-022-142 clouds and lines appear in the stage order on a real tile [inferred until the queue].
 
 #### 6. Lot load speedups, step 7 a and b (built 2026-12-04, branch `feature/lot-load-speedups-1204`; offline, no game run)
 
