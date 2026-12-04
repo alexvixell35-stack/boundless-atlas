@@ -159,6 +159,7 @@ static void SelfCheckMaskTt() {
   g_tt = tt0; g_mk = m0; g_mkForce = f0; g_mkBack = b0; g_r.mkSet = set0; g_r.mkEx[0] = ex0; g_r.mkEx[1] = ex1; g_inferred = inf0; g_terrainSlide = ts0; g_ttActive = act0; g_ttShift[0] = sh0; g_ttShift[1] = sh1;
   g_r.win[0] = w0; g_modelWrite = mw0; g_ttRuns = runs0;
 }
+static int R9SplitShapes(RunState& r, const Win& win, float dx, float dz);   // rebase.cpp, below
 // R-9 on a rectangle: the 4 x 4 cell fake as two slots of 2 x 4 cells; the west one slides a cell west alone, one way.
 // Its strip is planned, built and rolled back inside the slot, with EA's builders faked as in SelfCheckR9.
 static void SelfCheckMaskR9() {
@@ -193,6 +194,13 @@ static void SelfCheckMaskR9() {
   Chk(gate && ready == 1 && g_r9.n == 4 && g_r9.c[0].slot == 1 && g_r9.c[3].slot == 13 && g_r9.c[0].x == 256 && g_r9.c[0].sx == 512 && g_r9.c[0].ox == -256 && g_r9.c[0].osx == 0,
       "mask R-9: the gate plans the slot's own entered column (cell column 1, source x 512; the whole window would enter column 3)");
   Chk(R9InLeaving(4, 4, -256, 0, 100, 300) && !R9InLeaving(4, 4, -256, 0, 300, 300) && !R9InLeaving(4, 4, -256, 0, 600, 300), "mask R-9: the leaving strip is the slot's west column; nothing of the other slot leaves");
+  { // G-621 with the slot's window: the east slot's cells stand outside it and are not leaving cells
+    Item* const t0 = g_r.items[PS_T]; const int nt0 = g_r.n[PS_T], pf0 = g_r.nPFull; Item sh2[kFc * kFr]; memcpy(sh2, sh, sizeof sh2);
+    g_r.items[PS_P] = sh2; g_r.n[PS_P] = n; g_r.items[PS_T] = ci; g_r.n[PS_T] = n;
+    bool own = R9SplitShapes(g_r, ws, -256.0f, 0.0f) == 4 && g_r.n[PS_P] == n - 4 && g_r.nPFull == n;
+    for (int i = n - 4; i < n; i++) own &= (sh2[i].id - 100) % 4 == 0;
+    Chk(own, "mask R-9: the strip step owns the shapes of the slot's leaving column only; the other slot's cells give none");
+    g_r.items[PS_P] = p0; g_r.n[PS_P] = np0; g_r.items[PS_T] = t0; g_r.n[PS_T] = nt0; g_r.nPFull = pf0; }
   for (int i = 0; i < n; i++) R7Add(ci[i].p, (int)RD(ci[i].p + 4), (int)RD(ci[i].p + 8));
   int movedCells = 0; for (int i = 0; i < n; i++) movedCells += Apply(ci[i], ws, -256.0f, 0.0f);
   const bool r8 = TtTables(-256.0f, 0.0f) && TtGrid(A32(a.G), 32, -256.0f, 0.0f);
@@ -331,6 +339,24 @@ static void SelfCheckMask() {
       g_spGrid = NULL;
       Chk(AtlasRebaseMask(4, 0, 0, 4, 4) == mwm::kNoGrid, "mask: no terrain grid, nothing armed");
       g_spGrid = gr0; g_quiet = q0; g_mk = m0; }
+    // ---- Session's window (MkWin): what the slide moves, and what RebaseNative.Window answers ----
+    { const MkState m0 = g_mk; const Win w0 = g_r.win[0]; const int f0 = g_mkForce, bk0 = g_mkBack; Win v; bool same = true;
+      g_mkForce = 0; g_mkBack = 0; g_mk.r = mwm::Full(4, 4); g_mk.cols = 4; g_mk.rows = 4;
+      for (int run = 0; run < 200; run++) {
+        const int w = 1 + rnd(1024), h = 1 + rnd(1024); const float ox = 32.0f * (rnd(65) - 32), oz = 0.25f * (rnd(4096) - 2048);
+        const Win a = { ox, ox + 32.0f * w, oz, oz + 32.0f * h };
+        g_mk.slot = run & 1;   // nothing armed, then the whole grid armed
+        same &= MkWin(ox, oz, w, h, &v) && !memcmp(&v, &a, sizeof a);
+      }
+      Chk(same, "mask window: nothing armed, or the whole grid: the routing window bit for bit as before, whatever the graph's origin and shape");
+      const mwm::Rect east = { 2, 0, 4, 4 }; g_mk.slot = 2; g_mk.r = east;
+      Chk(MkWin(0.0f, 0.0f, 32, 32, &v) && v.x0 == 512.0f && v.x1 == 1024.0f && v.z0 == 0.0f && v.z1 == 1024.0f, "mask window: a slot armed: its cells in metres");
+      g_r.win[0] = v; mwm::Rect e4;
+      Chk(MkTab(256, 256, &e4) && e4.i0 == 128 && MkPtIn(e4, 600.0f, 100.0f, 0.0f, 0.0f) && !MkPtIn(e4, 100.0f, 100.0f, 0.0f, 0.0f) && !MkPtIn(e4, 1100.0f, 100.0f, 0.0f, 0.0f),
+          "mask window: with the slot's own window as the run's, a G polygon point is the slot's by its place in the grid");
+      Chk(!MkWin(32.0f, 0.0f, 32, 32, &v) && v.x0 == 32.0f && v.x1 == 1056.0f && !MkWin(0.0f, 0.0f, 16, 16, &v) && v.x1 == 512.0f,
+          "mask window: a routing graph that is not the cell grid gives no slot window (Session refuses); the whole window is answered");
+      g_mk = m0; g_r.win[0] = w0; g_mkForce = f0; g_mkBack = bk0; }
     free(g_mkHBuf); g_mkH = h0; g_mkHBuf = b0; g_mkHCols = c0; g_mkHRows = r0; g_ttShift[0] = s0; g_ttShift[1] = s1; g_r7Src = src0; g_r7Calls[7] = calls0; }
   SelfCheckMaskRt();
   SelfCheckMaskTt();

@@ -50,6 +50,14 @@ const mutants: [string, string, string][] = [
   ['if (cols <= 0 || rows <= 0) return kNoGrid;', 'if (cols <= 0) return kNoGrid;', 'arm: a grid without rows'],
   ['if (!Valid(r, cols, rows)) return kBadRect;', 'if (!Valid(r, cols + 1, rows)) return kBadRect;', 'arm: a rectangle one column past the grid'],
   ['if (!ShiftOf(tab, cols, r, &ex, &ez)) return kMixed;', 'if (!ShiftOf(tab, cols, r, &ex, &ez) && slot < 0) return kMixed;', 'arm: a rectangle over two slots armed as one'],
+  ['if (!Valid(r, cols, rows) || ox != 0.0f || oz != 0.0f ||', 'if (ox != 0.0f || oz != 0.0f ||', 'slot window: a rectangle outside the grid gets a window'],
+  ['ox != 0.0f || oz != 0.0f || w != 8 * cols', 'ox != 0.0f || oz > 0.0f || w != 8 * cols', 'slot window: a routing origin north of the cell grid accepted'],
+  ['ox != 0.0f || oz != 0.0f || w != 8 * cols', 'ox < 0.0f || oz != 0.0f || w != 8 * cols', 'slot window: a routing origin east of the cell grid accepted'],
+  ['w != 8 * cols || h != 8 * rows) return false;', 'w != 8 * cols || h < 8 * rows) return false;', 'slot window: a graph of more rows accepted'],
+  ['w != 8 * cols || h != 8 * rows) return false;', 'w != 8 * cols || h != 8 * cols) return false;', 'slot window: the rows measured by the columns'],
+  ['w != 8 * cols || h != 8 * rows) return false;', 'w % (8 * cols) || h != 8 * rows) return false;', 'slot window: 16 chunks a cell side accepted'],
+  ['out[0] = 256.0f * r.i0; out[1] = 256.0f * r.i1;', 'out[0] = 256.0f * r.i0; out[1] = 256.0f * (r.i1 - r.i0);', 'slot window: the width given for the east edge'],
+  ['out[2] = 256.0f * r.j0; out[3] = 256.0f * r.j1;', 'out[2] = 256.0f * r.i0; out[3] = 256.0f * r.j1;', 'slot window: the west edge given for the north edge'],
 ];
 
 const out = join(dir, 'out');

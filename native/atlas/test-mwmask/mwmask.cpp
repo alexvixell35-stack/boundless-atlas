@@ -1,6 +1,6 @@
 // Offline self-check of native/atlas/mwmaskcore.h (docs/049 MW-2, the masked slide's pure core): the sub-grid rotation
 // against a whole-table reference, on the whole table and on a rectangle taken out as a table of its own; the wrapped
-// test; the R-9 strip plan of a rectangle; the per-cell site H table; the arm gate.
+// test; the R-9 strip plan of a rectangle; the per-cell site H table; the arm gate; the slot's window.
 //   native\atlas\test-mwmask\build.cmd          (mutants: node tools/selftest/mwmask/run.ts)
 #include <stdio.h>
 #include <stdlib.h>
@@ -210,11 +210,24 @@ static void ArmTests() {
   Chk(mwm::ArmVerdict(1, full, 16, 16, tab) == mwm::kArmed, "arm: an empty table arms the whole grid");
 }
 
+static void WinTests() {
+  const mwm::Rect east = { 8, 2, 16, 12 }, past = { 8, 0, 17, 16 }, low = { 2, 1, 4, 3 }; float v[4] = { -1.0f, -1.0f, -1.0f, -1.0f };
+  Chk(mwm::SlotWin(east, 16, 16, 0.0f, 0.0f, 128, 128, v) && v[0] == 2048.0f && v[1] == 4096.0f && v[2] == 512.0f && v[3] == 3072.0f, "slot window: 256 m a cell from the grid's origin, x and z apart");
+  Chk(mwm::SlotWin(mwm::Full(16, 16), 16, 16, 0.0f, 0.0f, 128, 128, v) && v[0] == 0.0f && v[1] == 4096.0f && v[2] == 0.0f && v[3] == 4096.0f, "slot window: the whole grid is the routing window (128 chunks of 32 m)");
+  Chk(mwm::SlotWin(low, 16, 8, 0.0f, 0.0f, 128, 64, v) && v[0] == 512.0f && v[1] == 1024.0f && v[2] == 256.0f && v[3] == 768.0f && !mwm::SlotWin(low, 16, 8, 0.0f, 0.0f, 128, 128, v),
+      "slot window: a grid that is not square is measured by its own rows");
+  Chk(!mwm::SlotWin(east, 16, 16, 32.0f, 0.0f, 128, 128, v) && !mwm::SlotWin(east, 16, 16, 0.0f, -256.0f, 128, 128, v), "slot window: a routing origin that is not the cell grid's is refused (x, z)");
+  Chk(!mwm::SlotWin(east, 16, 16, 0.0f, 0.0f, 64, 128, v) && !mwm::SlotWin(east, 16, 16, 0.0f, 0.0f, 128, 120, v) && !mwm::SlotWin(east, 16, 16, 0.0f, 0.0f, 256, 128, v),
+      "slot window: a graph that is not 8 chunks a cell side is refused (too few on x, on z; 16 a side on x)");
+  Chk(!mwm::SlotWin(past, 16, 16, 0.0f, 0.0f, 128, 128, v), "slot window: a rectangle outside the grid has no window");
+}
+
 int main() {
   RotTests();
   StripTests();
   ShiftTests();
   ArmTests();
+  WinTests();
   printf("mwmask self-check: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
   return g_fails ? 1 : 0;
 }

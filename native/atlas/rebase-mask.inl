@@ -11,6 +11,17 @@
 static const char* MkWhy(int v) {
   return v == mwm::kBadSlot ? "mask-slot" : v == mwm::kNoGrid ? "mask-no-grid" : v == mwm::kBadRect ? "mask-rect" : v == mwm::kMixed ? "mask-two-slots" : v == mwm::kPartial ? "mask-pass-unbuilt" : "mask";
 }
+// The window a slide moves and RebaseNative.Window(0..3) answers, in metres: the whole routing window (w x h chunks of
+// 32 m from (ox, oz)), or with a mask for part of the grid the armed slot's cells. False: such a mask is armed and the
+// routing graph is not the cell grid (mwm::SlotWin); *win is then the whole window, and Session refuses the slide.
+static bool MkWin(float ox, float oz, int w, int h, Win* win) {
+  const Win all = { ox, ox + 32.0f * w, oz, oz + 32.0f * h }; *win = all;
+  if (!MkPart()) return true;
+  float v[4];
+  if (!mwm::SlotWin(g_mk.r, g_mk.cols, g_mk.rows, ox, oz, w, h, v)) return false;
+  const Win slot = { v[0], v[1], v[2], v[3] }; *win = slot;
+  return true;
+}
 // slot > 0: arm it for the slides that follow (mwm::kArmed, or the refusal; a refusal leaves nothing armed).
 // slot 0: disarm. -1: the one slot the slides are limited to (0: none armed, or the whole grid: every slot moves).
 // -2: the armed slot id. -3: 1 once a masked step has moved a slot alone (the site H table exists). Sim thread (an internal call), as the slide itself.

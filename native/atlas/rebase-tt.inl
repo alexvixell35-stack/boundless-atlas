@@ -94,12 +94,13 @@ static int TtRotIn(DWORD base, int esz, int w, int h, int sx, int sz) {
   mwm::RotSub((void*)(DWORD_PTR)base, tmp, esz, w, e, sx, sz);
   return 1;
 }
-// MW-2: is a point in metres the slot's? e4: the slot in cells of 4 m from the window's corner. As MkKeyIn: undoing a
-// step, the point counts where the step puts it.
+// MW-2: is a point in metres the slot's? e4: the slot in cells of 4 m from the grid's origin, which is 0 for every
+// slide of a slot alone (Session's gate, mwm::SlotWin); the run's window is the slot's own, not the grid's. As MkKeyIn:
+// undoing a step, the point counts where the step puts it.
 static bool MkPtIn(const mwm::Rect& e4, float px, float pz, float dx, float dz) {
   if (g_mkForce) return true;
   if (g_mkBack) { px += dx; pz += dz; }
-  const float x = (px - g_r.win[0].x0) / 4.0f, z = (pz - g_r.win[0].z0) / 4.0f;
+  const float x = px / 4.0f, z = pz / 4.0f;
   return x >= (float)e4.i0 && x < (float)e4.i1 && z >= (float)e4.j0 && z < (float)e4.j1;
 }
 static int TtGrid(DWORD G, int rw, float dx, float dz) {

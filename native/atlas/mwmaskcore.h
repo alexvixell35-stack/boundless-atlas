@@ -96,6 +96,18 @@ inline bool ShiftOf(const int* tab, int cols, const Rect& r, int* ex, int* ez) {
   return true;
 }
 
+// ---- the slot's window (Session, RebaseNative.Window) ----
+// A slot's cells in metres (out: x0, x1, z0, z1): the window the item passes and the script half test in place of the
+// whole one. The terrain cells are counted from 0 (the strip plan's places are 256 x the cell index), so the routing
+// graph, w x h chunks of 32 m from (ox, oz), has to be the cell grid: 8 chunks a cell side from 0. False: it is not,
+// or r is not inside the grid; then no slot can slide alone.
+enum { kNotCellGrid = -96 };   // the slide's result for it (Session)
+inline bool SlotWin(const Rect& r, int cols, int rows, float ox, float oz, int w, int h, float out[4]) {
+  if (!Valid(r, cols, rows) || ox != 0.0f || oz != 0.0f || w != 8 * cols || h != 8 * rows) return false;
+  out[0] = 256.0f * r.i0; out[1] = 256.0f * r.i1; out[2] = 256.0f * r.j0; out[3] = 256.0f * r.j1;
+  return true;
+}
+
 // ---- the mask: the rectangle argument of the slide (blocker 2) ----
 // May the slides that follow be limited to slot `slot` with cell rectangle r? tab: the site H table (NULL = none).
 // kPartial is the state of the build, not of the design: the passes that work on whole tables do not take a rectangle

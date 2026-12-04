@@ -3219,13 +3219,16 @@ static int R9SplitShapes(RunState& r, const Win& win, float dx, float dz);   // 
 // G-621: with R-9 ready the leaving cells' physics shapes are freed by R-9's teardown and replaced by the build, so
 // they are not shifted (a shift would push them out of the physics root, a drop). They go to the end of pass P, out of
 // the slice and the snapshot, and come back into the list (nPFull) for R9Remap / R9Check at the strip step. Count moved.
+// MW-2: win is the armed slot's window then, and a cell of another slot stands outside it without leaving anything.
 static int R9SplitShapes(RunState& r, const Win& win, float dx, float dz) {
   Item* P = r.items[PS_P]; const Item* T = r.items[PS_T]; int k = r.n[PS_P];
   if (!P || !T) return 0;
+  const bool part = MkPart();
   for (int i = 0; i < k; ) {
     bool own = false;
     for (int t = 0; t < r.n[PS_T] && !own; t++)
-      own = T[t].holder == H_CELL && RD(T[t].p + 0x70) == P[i].p && !In(win, (float)(int)RD(T[t].p + 4) + dx, (float)(int)RD(T[t].p + 8) + dz);
+      own = T[t].holder == H_CELL && RD(T[t].p + 0x70) == P[i].p && !In(win, (float)(int)RD(T[t].p + 4) + dx, (float)(int)RD(T[t].p + 8) + dz)
+         && (!part || In(win, (float)(int)RD(T[t].p + 4), (float)(int)RD(T[t].p + 8)));
     if (own) { const Item x = P[i]; P[i] = P[--k]; P[k] = x; } else i++;
   }
   const int moved = r.n[PS_P] - k;
@@ -3267,7 +3270,16 @@ static int Session(int dx, int dz, int oneWay) {
   DWORD R = rw + 0x54; int w = (int)RD(R), h = (int)RD(R + 4);
   if (w <= 0 || h <= 0 || w > 1024 || h > 1024 || w != h) { Log("RESULT REFUSED graph-shape w %d h %d (square only, docs/99 §1.2 quirk)", w, h); return -1; }
   float ox = RF(wm + 0xB4), oz = RF(wm + 0xB8);
-  Win win = { ox, ox + 32.0f * w, oz, oz + 32.0f * h };
+  // MW-2: win is what this slide moves: with a mask for part of the grid the armed slot's cells (MkWin, the box
+  // RebaseNative.Window answers), so every item test below is the slot's. all is the whole routing window, for what
+  // tests the world's extent (R-8's gate: every terrain cell stands in it).
+  const Win all = { ox, ox + 32.0f * w, oz, oz + 32.0f * h }; Win win;
+  if (!MkWin(ox, oz, w, h, &win)) {
+    Log("RESULT REFUSED mask-not-cell-grid: slot %d is armed for cells x [%d, %d) z [%d, %d) of a %d x %d grid, the routing graph is %d x %d chunks from (%g, %g); a slot's window needs 8 chunks a cell side from 0; nothing written",
+        g_mk.slot, g_mk.r.i0, g_mk.r.i1, g_mk.r.j0, g_mk.r.j1, g_mk.cols, g_mk.rows, w, h, ox, oz);
+    return mwm::kNotCellGrid;
+  }
+  if (MkPart()) Log("mask: slot %d slides alone: its window is x [%g, %g) z [%g, %g) of the whole x [%g, %g) z [%g, %g)", g_mk.slot, win.x0, win.x1, win.z0, win.z1, all.x0, all.x1, all.z0, all.z1);
   r.nDirs = oneWay ? 1 : (dx || dz) ? 2 : 1;
   r.win[0] = win; r.d[0][0] = (float)dx; r.d[0][1] = (float)dz;
   r.win[1] = Moved(win, (float)dx, (float)dz); r.d[1][0] = (float)-dx; r.d[1][1] = (float)-dz;
@@ -3348,7 +3360,7 @@ static int Session(int dx, int dz, int oneWay) {
     Log("lists R-7: terrain cells %d (owner 0x%08lX), side table %ld entries", nCe, cellOwner, g_r7N);
   }
   // R-8: the terrain tables join this run (whole-cell step, every shape as read), or the run is refused before any write
-  if (TtGate(nCe ? cellOwner : 0, wm, r.G, dx, dz, win, r.items[PS_P], r.n[PS_P], r.items[PS_V], r.n[PS_V]) < 0) return -1;
+  if (TtGate(nCe ? cellOwner : 0, wm, r.G, dx, dz, all, r.items[PS_P], r.n[PS_P], r.items[PS_V], r.n[PS_V]) < 0) return -1;
   const double tS = g_now();
   memcpy(r.rt.tabCopy, (const void*)(DWORD_PTR)RD(R + 8), (size_t)w * h * 4);
   if (r.rt.idxN) memcpy(r.rt.idxCopy, (const void*)(DWORD_PTR)ib, (size_t)r.rt.idxN * 4);
@@ -3860,7 +3872,8 @@ static float __cdecl IcWindow(int i) {
   if (!wm || !rw || i < 0 || i > 3) return 0.0f;
   int w = (int)RD(rw + 0x54), h = (int)RD(rw + 0x58);
   float ox = RF(wm + 0xB4), oz = RF(wm + 0xB8);
-  float v[4] = { ox, ox + 32.0f * w, oz, oz + 32.0f * h };
+  Win s; MkWin(ox, oz, w, h, &s);   // MW-2: with a mask for part of the grid the armed slot's cells, as Session's window
+  float v[4] = { s.x0, s.x1, s.z0, s.z1 };
   return v[i];
 }
 static int __cdecl IcDamaged() { return (int)g_damaged; }
