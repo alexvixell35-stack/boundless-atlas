@@ -378,9 +378,12 @@
     { "id": "script-keyed",
       "kind": "Script collections keyed by a position (Vector3 dictionary or set keys)",
       "half": "script",
-      "selfCheck": null,
-      "status": "gap",
-      "gap": "G-689",
+      "literal": "route cells re-keyed ",
+      "sample": "atlas:rebase RESULT PASS slide 2048 0, script half: shifted 997 of 997 recorded holders, re-keyed 3 of 3 keys in 1 collections, route cells re-keyed 0 (widened 0), derived ok",
+      "regex": "RESULT PASS .*re-keyed (\\d+) of \\1 keys in \\d+ collections, route cells re-keyed \\d+ \\(widened \\d+\\)",
+      "regexRd": ", rekey \\d+ keys in \\d+ collections, re-keyed \\d+",
+      "selfCheck": "rekey: re-key checks (tools/selftest/rebasewalk Rekey)",
+      "status": "covered",
       "runs": [
         "slide"
       ]
