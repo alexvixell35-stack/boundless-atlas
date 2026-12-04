@@ -15,10 +15,10 @@ Status: **built now** (this branch), **built** (on main, offline, live proof ope
 | 1 | **The window follows the selected Sim.** A slide ran only from the `rebase slide` command [verified] | built now | `[Rebase] AutoSlide`, §2.2 |
 | 2 | **Lots of an entered column.** No code makes a lot shell for a region other than the loaded world: `PageInEntered` only logs, the strip pack holds no lots, nothing calls `Lot_Load 0xACF520` [verified]. A slide into region (1,0) shows terrain, roads, ponds and sea, no lots | unbuilt | designed as stage S3 in docs/050 (G-647); G-695 |
 | 3 | **Routing in an entered column** is count 0 after pass Rt until EA's whole-graph rebuild runs (PLAN `routing-rebuild-pending`, unowned). §8.8.33 runs the rebuild only when EA already flagged it, before the slide | unbuilt | needs RE of what fills the entered chunks (region routing R, docs/046 tiles) |
-| 4 | **Leaving strip with two or more loaded ordinary lots** refuses (`leaving-strip-lots-over-pager`: P1 holds one page) [verified] | unbuilt | re-cloud on demand, docs/071 order item 2; G-696 |
+| 4 | **Loaded ordinary lots in the leaving strip.** P1 holds one page and it is session data; re-cloud (merged, §6.1) is one lot at a time over that page. The driver now holds the window for any loaded lot; a test command pages one out and refuses two [verified] | built now (safe hold); the real fix unbuilt | P1 page state per lot and pages kept as save data, §6.1; G-696 |
 | 5 | Born-paged lots still empty in the leaving strip were taken for ordinary lots by the script half | built now | §2.4 |
 | 6 | **Save after a slide, then load:** window sidecar and window restore (design A) | built | `[Rebase] WindowRestore`, default 0; live compare never passed (G-606) |
-| 7 | Window restore refuses a world with bridges (`wr-bridges`, G-623); PR #85 keeps bridge chains in the set | unbuilt | move bridges after the object load (H2) |
+| 7 | Window restore refused a world with bridges (`wr-bridges`, G-623); PR #85 keeps bridge chains in the set | built now | H2 recomputes each bridge from its object, §6.4 |
 | 8 | **Save during a slide.** The native gate holds the sim thread, so EA's save cannot run inside the native passes; a save in one of the hub's yields sees a whole old-frame world (parked ids in the sidecar, rings refuses while a page-out is open, pending lazy holders flushed at the gate) [inferred] | built | job J5; the driver never asks during a save (built now) |
 | 9 | A save made after a slide, loaded **without the mod**, shows the main world with shifted contents (Q-A, G-190, G-193) | unbuilt | Rodney's call: "this save needs the mod", or slide home before the save |
 | 10 | **Position holders** (docs/070): 46 of 51 kinds covered, proof lines live-unproven | built | `tools/holder-coverage.ts` per queue |
@@ -108,7 +108,9 @@ s3 harness, set `AtlasSlide4096`, the release switches of PLAN.md plus the ones 
 | J11 entered-lots | 2 | slide until region (1,0) is in the window; `lot-census` of the entered strip against the region file | today: 0 lots; with the fix: the region's lots as shells |
 | J12 fog-rings-follow | 20, 21 | `FogStages=1`, `CrossGate=1`, `Prefetch=1` (PR #86 for pixels) | per slide `Fog tile` general, terrain, lot-ready on the entered tile; no cloud left on a ready tile; rings viewer line at the new place |
 | J13 drive-soak | all | 30 min, the selected Sim driven around the gate road and back | every `asks` followed by `slid` or a refusal that names its cause; `Rd cost:` per slide; no growth of parked Sims |
-| J14 restore-bridges | 7 | a set built with PR #85 (bridge chains kept): slide, save, reload | today `wr-bridges` (records the blocker) |
+| J14 restore-bridges | 7 | a set built with PR #85 (bridge chains kept): slide, save, reload | `window restore H2: bridges recomputed from their objects N of N`, N > 0; no `wr-bridges`; a Sim walks over a bridge after the load |
+| J15 drive-loaded-lot | 4 | `AutoSlide=1`; one loaded ordinary lot in the leaving strip | `hub: R-9 leaving strip: ordinary lots 1`; `drive: not asked, the hub would refuse: leaving-strip-loaded-lot`; no `hub: parked`, no `p1 out`; a save passes |
+| J16 slide-drop-save | 4 | `rebase slide` by hand over one loaded lot (P1 out + drop), then save | `p1: save-refused kind=save`; the notice; slide back, `p1 in`, save passes (records why the driver holds) |
 | CAW `gate-snap-2048`, then `slide-set --run-caw` | 29 | docs/067 §1 | 1 gate with links; the set checks ok |
 
 Before each queue: `node tools/holder-coverage.ts <queue.json>` and the s3 preflight on this build's `log-formats.json`.
@@ -116,8 +118,9 @@ Before each queue: `node tools/holder-coverage.ts <queue.json>` and the s3 prefl
 ## 4. Top risks for the 12-10 release
 
 1. Items 2 and 3: an entered column has no lots and no routing. The release slides over land a Sim cannot use.
-2. Item 4: in any neighbourhood the household has visited, two loaded lots in the leaving strip stop every slide.
-3. Items 6 and 7: the reload of a slid save has never passed live, and bridges refuse it.
+2. Item 4: in any neighbourhood the household has visited, one loaded lot in the leaving strip holds the window
+   (driver) until lot pages are save data (§6.1). This is now the first thing to build.
+3. Item 6: the reload of a slid save has never passed live (bridges no longer refuse it, offline only).
 4. Nothing of the slide's 50 switches has run together in a game; the Rd walk time per slide is unmeasured, and the
    driver slides every 256 m of travel.
 5. Item 17: a household spread wider than the window holds it; multi-window comes after the release.
@@ -128,3 +131,68 @@ Before each queue: `node tools/holder-coverage.ts <queue.json>` and the s3 prefl
 2. Items 2 and 3 together (lot shells and routing of an entered column): static read first, then build.
 3. Item 7 (bridges at H2), then J5 and J14.
 4. Queue J1-J8 once a game slot is free; J9-J11 record today's limits.
+
+## 6. Second pass (2026-12-04, later, same branch)
+
+### 6.1 G-696: merge of the streaming lane, and what it does not solve
+Merged `feature/stream-next-1204` at `21ecb1c` (merge `79e4e6b`, clean; that lane goes on adding commits). Read there:
+`RecloudCore.cs`, `Recloud.cs`, the gate `p1-dropped` in `PagedLots.cs`.
+- Re-cloud is **one lot at a time**: it runs P1's own `out` and `drop`, and P1 keeps one page (`Recloud.cs` header,
+  "shortcut: one lot at a time") [verified].
+- The page is **session data**: gate `p1-dropped` refuses every save while a lot is dropped, and re-cloud pages its lot
+  in again after a refused save [verified]. A lot the window has slid away from cannot be paged in for the save.
+- So before the merge a slide that dropped a loaded lot, then a save, wrote that lot empty; after it, such a slide blocks
+  saving until the window is back [inferred from the gate's own reason; job J16].
+
+Wired (`b20f161`): every refusing lot is logged (`hub: R-9 leaving lot refuses: lot 0x.. '..': <why>`, first 8; the
+result names the first and the count); `SlideParkCore.LeavingPlan`: the driver holds the window for any loaded ordinary
+lot (`leaving-strip-loaded-lot`), a test command pages one out and refuses two, as before; the driver runs the hub's
+rules as a dry look before it asks (no NPC parked, nothing paged for a refusal); a refused drop calls
+`PagedLots.AbandonWritten`. slidepark 44.
+
+**Exact blocker, in build order:** (1) P1 page state per lot (today one `sLot` / `sStage` and one page file); (2) the
+page of a dropped lot kept as save data: copied or committed beside each save in the SaveBracket, like the born
+manifest; (3) the load makes that lot an empty shell whose page is that file (the born-paged path with a page source
+other than the world file, born.inl "foreign"); (4) gate `p1-dropped` then passes for lots that have such a page.
+After that the hub pages out every loaded ordinary lot of the leaving strip, one per tick, and `LeavingPlan` loses its
+`Hold` and `OverPager` answers.
+
+### 6.2 G-695, lots of an entered column: not buildable from what is known
+Born paging needs a lot shell in the loaded world: the shell (lot record, id, bounds, list entry `WM+0x9C`, renderer)
+is made by `Lot_Load 0xACF520`, reached only through lot vtable `+0x18` `0xACF9D0`, from `LoadLots 0xC678D0`, whose one
+caller is the world load (`0xC6D264`) [verified, docs/036 V-036-1]. A region other than the loaded world has no shell,
+so there is nothing for P1 or born to page into. **Blocker:** a static read of `LoadLots` (allocation, constructor,
+the stream context it hands to `+0x18`, `Lot_FinishLoad`, the list and hash-grid insert), to call it for one lot record
+of a region package at the window's shift. No game copy was reachable from this checkout (`shape-rows-check` SKIPs), so
+no address could be checked the docs/034 way: nothing built. Then: shell per entered cell at R-9, born list entry with
+the region file as page source, page-in as for every other born lot.
+
+### 6.3 G-695, routing of an entered column: buildable, not CAW-only
+- What the per-region routing job gives: each region file carries its own routing resource R (CAW
+  `RebuildRoutingData`, 2048 m, 4,096 chunks, region-local) [verified docs/047 §3.3, docs/067 §1 steps 5-6]. At run
+  time only the loaded world's R is read, at world load. Nothing reads a neighbour's R: the strip pack holds terrain
+  cells only and the grid half comes from the region file into a scratch `TerrainData` [verified, `strip-pack.ts`].
+- CAW is needed once per region (done by the set build), not per slide. The entered column's routing can come from the
+  neighbour region file: R's records are chunk-relative, so a tile moves by re-keying its offset-table entries
+  (docs/022 §8.9.1 "Re-key on enter"). Built already, offline: `tools/lr-cut.ts` (region graphs and seam windows to
+  512 m tiles), the host tile store (protocol 6, `LrGet` op 33), `[LongRoute] Pack` for a leaving tile.
+- **Not built: LR-3 enter** (docs/046 §4.8 "Design check of the waiting packages"). Its open static checks, both on the
+  exe: room in R's record area for the entering records ((a) slack reserved through EA's reallocating rebuild
+  `0x810720`, or (b) our own area with `R+0xC` / `R+0x10` swapped under the routing lock, every reader of `R+0xC`
+  checked for a cached pointer); the lot portal references and the world-lot tree re-keyed with the tile. EA's builder
+  is not local (G-505), so tiles must come from `lr-cut`'s seam windows, not from a plain cut of the region's R.
+- Not built here: it writes EA's routing table and the two checks need the exe.
+
+### 6.4 G-623 bridges (`6abba16`)
+A bridge element stores no position (`Slots`: `H_BRIDGE`); the live slide derives it again with EA's element recompute
+(vtable `+0x44`, `g_elemFix`) after pass O. The restore now does the same at H2, after the object load:
+`WrBridgesFix`, line `window restore H2: bridges recomputed from their objects N of N (G-623)`; a differing count or a
+fault marks the session damaged. No new address. Rebase self-check 1045 (3 new). [inferred: safe in H2's context]
+
+### 6.5 swap-target-check (`9c5a052`)
+`RebaseWalk.Refill`'s `Add` / `Clear` lookups run only for `HashSet<T>`; both lines carry `not-swapped:` now. PASS.
+
+### 6.6 Gates after the second pass
+Native build 0 warnings; managed build; rebase self-check PASS 1045 x 4; meta scope PASS (15 self-checks, 0 leaks);
+`tools/selftest/*` all PASS, with recloud, tilepage and pageset from the merge; icall-guard, standdown-check,
+swap-target-check PASS; log-formats diff against main: added only, 0 removed, 0 changed.
