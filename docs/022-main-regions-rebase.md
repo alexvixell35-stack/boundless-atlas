@@ -5433,6 +5433,21 @@ per slice) to prove or refute the GC attribution on the next run.
 re-set), load at most 3/4, a walk after a 20000-object walk starts presized (no growth). Mutation: dropping the
 ReferenceEquals probe (first slot wins) fails it.
 
+**Follow-up: the hints belong to the walks that ask (2026-12-04, built, self-checked offline, no game run).** The
+self-check "delta: slices bounded inside a 1M-element array" (4 ms budget, worst slice at most 12 ms) failed 2 runs in
+3 on main with this section's fix and never before it. Cause [verified]: `sSeenHint` and `sQueueHint` were statics read
+by every walk. That check walks one object, after the 1M-object censuses of the same test, and its walker took their
+tables: a visited set of 1503749 slots (12 MB in two arrays) for one key, and a queue block sized the same way.
+On .NET (the self-test) that allocation starts a gen 2 collection in the walker's constructor (in each of 11 probe runs). It runs in the background, beside the walk, and stalls its slices without counting as a collection in them (worst slice 6 to 18 ms). With concurrent collection off in the exe's config and nothing else changed there is no collection there and the worst slice is 4 ms, 5 runs of 5 [measured].
+The game had the same [verified in code, not measured]: the hub's walk of one parked object (`Rebase.cs`, one per
+parked object), hhwatch (one per tick) and the late-statics walk inside the slide each took the census's tables, the
+large-block churn this section removed from the census itself.
+Fix: `RebaseWalk(bool presized)`. Only a walk from the game's roots (`Rebase.Walk` with roots) reads and raises the
+hints; every other walk starts at 1537 slots and grows. `Forget` (world quit) drops the hints, so the next world does
+not start with this one's size. Check: self-check `Seen`, "only a walk that asks is presized, and Forget drops the
+hints". The slice-bound check, the two builds run in turn on one machine with a game test beside them: FAIL
+17 of 20 (worst slice 7 to 20 ms) before, 0 of 20 (4 ms in every run) after.
+
 **Unproven.** That GC pauses are the 0.8-2.8 s slices: the `Rd gc` line on the R1 rerun says (worst slice without a GC
 under ~100 ms = attribution holds).
 

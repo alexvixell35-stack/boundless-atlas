@@ -1621,7 +1621,7 @@ namespace Atlas
         static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record, List<object> roots, List<Type> statics, bool prune)
         {
             float[] b = Box();
-            RebaseWalk w = new RebaseWalk();
+            RebaseWalk w = new RebaseWalk(roots.Count > 0);   // from the roots: a walk of the heap, presized (§8.8.54); the late statics alone are a small walk
             bool dry = what == "dry run";
             w.X0 = b[0]; w.X1 = b[1]; w.Z0 = b[2]; w.Z1 = b[3]; w.Dx = dx; w.Dz = dz; w.Mode = mode;
             w.Record = record; w.BudgetMs = dry || !sBlackNow ? kSliceMs : kBlackSliceMs; w.MaxTotalMs = dry ? 120000 : 60000;

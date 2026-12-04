@@ -130,7 +130,7 @@ each lane alone passes. `rebase-wr-check.inl` (slide commit `6abba16`, G-623) bu
 - Fixed in slide commit `87f363a` (the block is a whole element, 0x1C0 bytes), merged here. Details and what was not
   audited: slide-next-1204.md §8.5.
 
-### 5.2 A timing check of the Rd walk fails often on origin/main (not fixed here)
+### 5.2 A timing check of the Rd walk fails often on origin/main (fixed here and on `fix/rebasewalk-flaky-1204`)
 `tools/selftest/rebasewalk`, check "delta: slices bounded inside a 1M-element array" (worst slice at most 12 ms with
 a 4 ms budget) [verified, three runs per tree on this machine, a game test running beside them]:
 
@@ -141,8 +141,14 @@ a 4 ms budget) [verified, three runs per tree on this machine, a game test runni
 | this branch | 18, 16, 7 ms (13 and 10 in the two gate runs) | FAIL 3 of 5 |
 
 `RebaseWalk.cs` here is main's code plus two comments, so this is main's, not the merge's. It arrives with #89 (the
-presized visited set); why the worst slice grows was not looked into [open: the rebase lane]. Until then one FAIL of
-this check on this branch equals main.
+presized visited set).
+- Cause: #89's hints (`sSeenHint`, `sQueueHint`) are statics read by every walk. The check's walk of one object came
+  after the 1M-object censuses of the same test and took their tables (docs/022 §8.8.54, the follow-up there has the
+  measurements). The game has the same: the hub's walk of one parked object, hhwatch and the late-statics walk each
+  took the census's tables.
+- Fix: only a walk that asks (`RebaseWalk(true)`, `Rebase.Walk` from the roots) reads and raises the hints; `Forget`
+  drops them at world quit. Slice-bound check, the two arms run in turn on main's tree: FAIL 17 of 20 (worst slice 7 to 20 ms) before, 0 of 20 (4 ms in every run) after.
+- The same fix is one commit on `fix/rebasewalk-flaky-1204` (from origin/main, worktree `atlas-flaky`), for the owner.
 
 ### 5.3 docs/022 §8.8.54 is used twice
 Main (#89, Rd walk; the number is in the log line `Rd gc`) and the slide lane (the driver). Both sections are kept

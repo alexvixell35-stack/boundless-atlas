@@ -267,23 +267,31 @@ namespace Atlas
         int TotalMs() { return (int)((Now() - mTotal0) / 1000); }
 
         static readonly Dictionary<Type, TypeInfo> sFields = new Dictionary<Type, TypeInfo>();
-        public static void Forget() { sFields.Clear(); sF.Clear(); sSet.Clear(); }
+        public static void Forget() { sFields.Clear(); sF.Clear(); sSet.Clear(); sSeenHint = sQueueHint = kHint0; }   // the next world's heap is not this one's
         public static int CachedTypes { get { return sFields.Count; } }
 
         // §8.8.54 (12-04, R1 p2 FAIL): EA's Dictionary allocates one Slot object per entry (1.5M per SV walk) and rehashes
         // its whole chain table on every growth; both run inside a slice (the GC pauses and rehash between clock reads were
         // the 0.8-2.8 s slices, growing walk by walk until the fourth walk passed MaxTotalMs). The visited set is two
         // arrays sized from the largest walk so far, the queue too: no per-object allocation, no growth after the first walk.
-        static int sSeenHint = 1024, sQueueHint = 1024;
-        readonly SeenMap mSeen = new SeenMap(sSeenHint);   // object -> the root it was first reached from
-        readonly Queue<Work> mQ = new Queue<Work>(sQueueHint);
+        // Only a walk that asks (RebaseWalk(true): a walk of the heap from the game's roots) reads and raises the hints. As
+        // statics of every walk they made each later walk of one object (the hub's parked object, hhwatch, the late
+        // statics) allocate the census's tables: tens of MB a walk, and the collection that allocation starts stalls its slices.
+        const int kHint0 = 1024;
+        static int sSeenHint = kHint0, sQueueHint = kHint0;
+        readonly bool mPresized;
+        readonly SeenMap mSeen;   // object -> the root it was first reached from
+        readonly Queue<Work> mQ;
         public int SeenCapacity { get { return mSeen.Capacity; } }
         int mGc0;   // GC.CollectionCount(0) at the slice start (the "Rd gc" line)
         public int Gcs, GcSlices, MaxSliceNoGcMs;   // collections during the walk, slices that held one, worst slice without one
         int mTick;   // objects since the last clock read
 
-        public RebaseWalk()
+        public RebaseWalk() : this(false) { }
+        public RebaseWalk(bool presized)
         {
+            mPresized = presized;
+            mSeen = new SeenMap(presized ? sSeenHint : kHint0); mQ = new Queue<Work>(presized ? sQueueHint : kHint0);
             foreach (string s in kTable) AddRow(s);
         }
 
@@ -362,10 +370,10 @@ namespace Atlas
             if (mDepth + 1 > MaxDepth) { DepthCut++; return; }
             if (mSeen.Count >= MaxObjects) { Truncated = true; return; }
             mSeen[o] = mRoot;
-            if (mSeen.Count > sSeenHint) sSeenHint = mSeen.Count;
+            if (mPresized && mSeen.Count > sSeenHint) sSeenHint = mSeen.Count;
             Work w; w.O = o; w.Root = mRoot; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Pk = mPk; w.Coll = mColl; w.Depth = mDepth + 1;
             mQ.Enqueue(w);
-            if (mQ.Count > sQueueHint) sQueueHint = mQ.Count;
+            if (mPresized && mQ.Count > sQueueHint) sQueueHint = mQ.Count;
         }
 
         // Rd leaves (§8.8.51): a leaf has nothing the walk follows (an array of primitives, enums or strings, or an object
