@@ -984,7 +984,7 @@ namespace Atlas
             if (AtlasNative.Has(AtlasNative.kBorn)) { int n = Native.BornCount(); for (int i = 0; i < n; i++) born[Native.BornId(i)] = true; }
             foreach (Lot lot in leaving)
             {
-                bool p1 = PagedLots.DroppedLot() == lot.LotId, bornEmpty = born.ContainsKey(lot.LotId);   // P1's page is out and the lot is empty
+                bool p1 = PagedLots.IsDropped(lot.LotId), bornEmpty = born.ContainsKey(lot.LotId);   // P1's page is out (its current cycle or a parked one) and the lot is empty
                 string hh = !p1 && cells ? HouseholdLot(lot, hhSims) : null;
                 string why = p1 || hh != null || bornEmpty ? null : PagedLots.Refusal(lot, scope);
                 SlideParkCore.LotAction act = SlideParkCore.LeavingLot(p1, hh != null, bornEmpty, why != null);
