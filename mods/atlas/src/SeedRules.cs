@@ -198,6 +198,19 @@ namespace Atlas
             return kRefuseCode;
         }
 
+        public const float kOutsideSlackM = 1f;  // a Sim on the edge line of the world is inside
+
+        // N1 (G-547): a placed Sim is outside the loaded world when its position is NaN or lies more than the slack past
+        // the terrain extents read at this save. No world-size constant: the box is whatever world or window is loaded.
+        // Extents that could not be read (boundsOk false, an empty or NaN box) judge NaN only: an unknown world never
+        // refuses a save the player cannot fix.
+        public static bool OutsideWorld(float x, float z, bool boundsOk, float x0, float z0, float x1, float z1)
+        {
+            if (float.IsNaN(x) || float.IsNaN(z)) return true;
+            if (!boundsOk || !(x1 > x0) || !(z1 > z0)) return false;
+            return x < x0 - kOutsideSlackM || z < z0 - kOutsideSlackM || x > x1 + kOutsideSlackM || z > z1 + kOutsideSlackM;
+        }
+
         public const int kRelKeep = 0, kRelPromote = 1, kRelStrip = 2;
         public static readonly string[] kRelAction = { "keep", "promote", "strip" };
 

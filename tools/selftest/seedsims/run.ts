@@ -6,7 +6,7 @@
 //   node tools/selftest/seedsims/run.ts [--print]
 // Windows-only by nature: the .NET Framework C# compiler (TS3_CSC names another).
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..', '..', '..');
@@ -21,4 +21,25 @@ const args = process.argv.includes('--print') ? ['--print'] : [];
 const a = spawnSync(exe, args, { encoding: 'utf8' }), b = spawnSync(exe, args, { encoding: 'utf8' });
 process.stdout.write(a.stdout);
 if (a.stdout !== b.stdout || a.status !== b.status) { console.error('seedsims selftest: FAIL (two runs differ)'); process.exit(1); }
-process.exit(a.status ?? 1);
+if (a.status !== 0) process.exit(a.status ?? 1);
+
+// mutation runs: each mutant of a rule must compile and fail the check (file, from, to, what)
+const mutants: [string, string, string, string][] = [
+  ['SeedRules.cs', 'if (float.IsNaN(x) || float.IsNaN(z)) return true;', 'if (float.IsNaN(x)) return true;', 'NaN z passes the save gate'],
+  ['SeedRules.cs', 'if (!boundsOk || !(x1 > x0) || !(z1 > z0)) return false;', 'if (!boundsOk) return false;', 'empty box judged'],
+  ['SeedRules.cs', 'return x < x0 - kOutsideSlackM || z < z0 - kOutsideSlackM ||', 'return x < -kOutsideSlackM || z < -kOutsideSlackM ||', 'origin assumed 0'],
+  ['SeedRules.cs', 'x > x1 + kOutsideSlackM || z > z1 + kOutsideSlackM;', 'x > 8193f || z > 8193f;', 'fixed 8193 m box back'],
+];
+const srcDir = join(ROOT, 'mods', 'atlas', 'src');
+let caught = 0;
+for (const [i, [file, from, to, what]] of mutants.entries()) {
+  const text = readFileSync(join(srcDir, file), 'utf8').replace(/\r\n/g, '\n');  // patterns use \n; the working copy may be CRLF
+  if (text.split(from).length !== 2) throw new Error(`mutant ${i} (${what}): pattern not found exactly once`);
+  const f = join(out, `seed-m${i}-${file}`), e = join(out, `seedsims-m${i}.exe`);
+  writeFileSync(f, text.replace(from, to));
+  execFileSync(CSC, ['/nologo', '/optimize+', '/platform:x86', '/langversion:5', '/warnaserror+', `/out:${e}`, join(import.meta.dirname, 'SeedTest.cs'),
+    ...['SeedCore.cs', 'SeedRules.cs'].map(n => n === file ? f : join(srcDir, n))], { stdio: 'inherit' });
+  if (spawnSync(e, [], { encoding: 'utf8' }).status !== 0) caught++; else console.log(`MUTANT SURVIVED ${i}: ${what}`);
+}
+console.log(`seedsims mutations: ${caught}/${mutants.length} caught`);
+process.exit(caught === mutants.length ? 0 : 1);

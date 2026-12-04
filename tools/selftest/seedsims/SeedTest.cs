@@ -381,6 +381,16 @@ static class SeedTest
         Check(SeedRules.Gate(false, 0, 2, out why) == SeedRules.kRefuseCode && why == "sim-outside-world 2", "household Sim outside the world (N1): refused");
         Check(SeedRules.Gate(true, 1, 2, out why) == SeedRules.kAllow && why != null, "travel save cannot be refused: allowed, reason kept for the count");
         Check(SeedRules.kRefuseCode == 4281420, "refuse code is SaveBracket.kRefuseCode");
+        // N1 box (G-547): the terrain extents read at the save, never a fixed size
+        Check(!SeedRules.OutsideWorld(100, 100, true, 0, 0, 2048, 2048), "inside the loaded world");
+        Check(SeedRules.OutsideWorld(3000, 100, true, 0, 0, 2048, 2048), "past the east edge of a 2048 m window: outside (the fixed 8193 m box let it pass)");
+        Check(SeedRules.OutsideWorld(100, 2049.5f, true, 0, 0, 2048, 2048) && SeedRules.OutsideWorld(-1.5f, 100, true, 0, 0, 2048, 2048) && SeedRules.OutsideWorld(100, -1.5f, true, 0, 0, 2048, 2048), "every side has an edge");
+        Check(!SeedRules.OutsideWorld(2048.5f, -0.5f, true, 0, 0, 2048, 2048) && !SeedRules.OutsideWorld(2049f, 2049f, true, 0, 0, 2048, 2048), "within the 1 m slack: inside");
+        Check(!SeedRules.OutsideWorld(12000, 9000, true, 0, 0, 16384, 16384), "a world past 8192 m: its own bounds count");
+        Check(SeedRules.OutsideWorld(500, 500, true, 1024, 1024, 3072, 3072) && !SeedRules.OutsideWorld(2000, 2000, true, 1024, 1024, 3072, 3072), "extents that do not start at 0");
+        Check(SeedRules.OutsideWorld(float.NaN, 5, true, 0, 0, 2048, 2048) && SeedRules.OutsideWorld(5, float.NaN, false, 0, 0, 0, 0), "NaN position: outside, with or without bounds");
+        Check(!SeedRules.OutsideWorld(99999, 99999, false, 0, 0, 2048, 2048), "bounds unread: nothing but NaN is judged (no refusal the player cannot fix)");
+        Check(!SeedRules.OutsideWorld(99999, 5, true, 0, 0, 0, 2048) && !SeedRules.OutsideWorld(5, 99999, true, 0, 0, 2048, float.NaN), "an empty or NaN box counts as unread");
         Check(SeedRules.RelationAction(true, true, true) == SeedRules.kRelKeep, "other side in the save: keep");
         Check(SeedRules.RelationAction(false, true, true) == SeedRules.kRelPromote, "generated, slot free: promote");
         Check(SeedRules.RelationAction(false, true, false) == SeedRules.kRelStrip, "generated, no slot: strip (last resort)");

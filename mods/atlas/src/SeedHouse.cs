@@ -49,6 +49,7 @@ namespace Atlas
         static readonly List<WeakReference> sGone = new List<WeakReference>();            // evicted descriptions and households
         static readonly Dictionary<string, int> sPromoted = new Dictionary<string, int>();
         static int cCreated, cCreateFail, cIdClash, cEvicted, cTraitMiss, cCareerMiss, cPasses, cSaveOutside, cRelStripped, cGateRefused, cSavePromoted, cEvictLeft = -1;
+        static bool sToldNoBounds;  // one line per session when the terrain extents could not be read at a save
 
         public static int LiveCount { get { return sLive.Count; } }
         public static bool IsTransient(Household h) { return h != null && sLive.ContainsKey(h.HouseholdId); }
@@ -341,17 +342,26 @@ namespace Atlas
 
         // ---- P4: save gate and pre-save audit ----
 
-        // household Sims standing outside the loaded world (N1); placed Sims only. [inferred bound: 0 .. 8192 m]
+        // household Sims standing outside the loaded world (N1); placed Sims only. The box is the terrain extents read at
+        // this save (G-547: no fixed box, so a region world or a slid window is judged by its own bounds)
         public static int SimsOutsideWorld()
         {
             int n = 0;
             Household act = Household.ActiveHousehold;
             if (act == null) return 0;
+            bool ok = false; float x0 = 0, z0 = 0, x1 = 0, z1 = 0;
+            try
+            {
+                Rect e = World.GetTerrainExtents(); Vector2 a = e.TopLeft, b = e.BottomRight;
+                x0 = Math.Min(a.x, b.x); x1 = Math.Max(a.x, b.x); z0 = Math.Min(a.y, b.y); z1 = Math.Max(a.y, b.y); ok = true;
+            }
+            catch (Exception) { }
+            if (!ok || !(x1 > x0) || !(z1 > z0)) { if (!sToldNoBounds) { sToldNoBounds = true; SeedSims.Say("atlas:seed save gate: terrain extents unread, only NaN positions judged"); } }
             foreach (Sim s in act.AllActors)
             {
                 if (s == null || !s.InWorld) continue;
                 Vector3 p = s.Position;
-                if (float.IsNaN(p.x) || float.IsNaN(p.z) || p.x < -1f || p.z < -1f || p.x > 8193f || p.z > 8193f) n++;
+                if (SeedRules.OutsideWorld(p.x, p.z, ok, x0, z0, x1, z1)) n++;
             }
             if (n > 0) cSaveOutside++;
             return n;

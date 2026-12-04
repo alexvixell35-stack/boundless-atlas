@@ -64,8 +64,10 @@ Native seed version 2 (`native/atlas/seedsims.cpp`) reads the three switches bac
 
 - **Gate** (order 40, normal saves only): `evict-pending N` or `sim-outside-world N` refuses with
   `SaveBracket.kRefuseCode` (EA's save-failed dialog). A travel save cannot be refused: logged as
-  `travel-unrefusable`, counted. Outside the world = a placed household Sim with a NaN position or outside
-  -1..8193 m [inferred bound; level-2 region worlds not checked, G-547].
+  `travel-unrefusable`, counted. Outside the world = a placed household Sim with a NaN position or more than 1 m past
+  the terrain extents read at that save (`World.GetTerrainExtents()`, `SeedRules.OutsideWorld`; G-547, 2026-12-04: no
+  fixed box, so a region world, a world past 8192 m or a slid window is judged by its own bounds). Extents that cannot
+  be read judge NaN only and log one `terrain extents unread` line [built offline, not run].
 - **Pre-save** (order 40, before EA's body): every transient household still listed is promoted (`why=save`): it is in
   this save, so it is EA's from now on (docs/361 §2.3 "near or failed: promoted"). An evict cannot run here: its
   dispose needs a script tick (C6), so far households are evicted only by the hourly pass. Then every relationship
