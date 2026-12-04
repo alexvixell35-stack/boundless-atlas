@@ -108,7 +108,7 @@
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
 #include <malloc.h>
 
-#define RB_VERSION 22   // 22: locals of yielded script tasks (G-690, icall TaskLocals, [Rebase] TaskLocals); 21: G-687 pose roots shift in pass O, G-688 steering teleport notice after a one-way slide (docs/070); 20: Rd dirty pages (§8.8.46: GetWriteWatch union, icalls DirtyArm, DirtyRead, ObjSpan, StaticSpan, SimFrame; Window 25-27 RdDirty / RdLazy / RdIdle); 19: Rd statics behind type initializers (§8.8.45, icall StaticInit: the Mono init bit, read only, and the watch); 18: owner rule (§8.8.45: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
+#define RB_VERSION 23   // 23: RdLazy task gate (§8.8.49: the four ScriptHost_RunTask sites chained, icall TaskGate, Window 28); 22: locals of yielded script tasks (G-690, icall TaskLocals, [Rebase] TaskLocals); 21: G-687 pose roots shift in pass O, G-688 steering teleport notice after a one-way slide (docs/070); 20: Rd dirty pages (§8.8.46: GetWriteWatch union, icalls DirtyArm, DirtyRead, ObjSpan, StaticSpan, SimFrame; Window 25-27 RdDirty / RdLazy / RdIdle); 19: Rd statics behind type initializers (§8.8.45, icall StaticInit: the Mono init bit, read only, and the watch); 18: owner rule (§8.8.45: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
 extern const int g_verRb = RB_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -1557,6 +1557,7 @@ static void SelfCheckSplit();   // rebase-split.inl
 static void SelfCheckHoldFallback();   // below SelfCheckDrive (needs the fake main thread)
 static void SelfCheckPageShift();   // rebase-pageshift.inl
 static void SelfCheckRdDirty();   // rebase-rddirty.inl
+static void SelfCheckRdGate();   // rebase-rdgate.inl
 #include "rebase-gaps-check.inl"
 static double g_fakeT;
 static double FakeNow() { return g_fakeT += 0.01; }   // 0.01 ms per read
@@ -2353,6 +2354,7 @@ static bool SelfCheck() {
     SelfCheckStaticInit();
     SelfCheckRdDirty();
     SelfCheckTl();
+    SelfCheckRdGate();
     g_seamTaken = c0; g_seamRestored = c1; g_seamDropped = c2; g_seamUndone = c3; }
 
   free(objItems); free(shItems); free(lItems); free(g_snap); g_snap = NULL; g_capSnap = 0;
@@ -3082,6 +3084,7 @@ static int R9SplitShapes(RunState& r, const Win& win, float dx, float dz);   // 
 #include "rebase-tl.inl"        // G-690 [Rebase] TaskLocals: locals of yielded script tasks (frame save / state free hooks, the §8.5 scan)
 #include "rebase-pageshift.inl"   // D-set: pages written before a slide come back in the window frame
 #include "rebase-rddirty.inl"   // [Rebase] RdDirty: GetWriteWatch union for the Rd late-holder pass (§8.8.46)
+#include "rebase-rdgate.inl"    // [Rebase] RdLazy task gate: pending roots shift before their tasks resume (§8.8.49)
 
 // G-621: with R-9 ready the leaving cells' physics shapes are freed by R-9's teardown and replaced by the build, so
 // they are not shifted (a shift would push them out of the physics root, a drop). They go to the end of pass P, out of
@@ -3708,6 +3711,7 @@ static float __cdecl IcWindow(int i) {
   if (i == 25) return (float)g_rdDirty;      // §8.8.46 read-backs: RdDirty (effective), RdLazy, RdIdle
   if (i == 26) return (float)g_rdLazy;
   if (i == 27) return (float)g_rdIdle;
+  if (i == 28) return (float)g_rgState;   // §8.8.49 RdLazy task gate: 1 in, 0 not installed, < 0 refused
   if (i == 14) return (float)g_parkTile;
   if (i == 13) return g_split && !g_holdMain ? 1.0f : 0.0f;   // the normal path: the black layer is the HoldMain path's only   // [Rebase] LotCells (docs/058 option C): the script half tests lot footprints
   if (i == 16) return (float)g_stripBg;      // [Rebase] StripBackground read-back
@@ -3899,7 +3903,7 @@ static DWORD WINAPI Boot(LPVOID) {
     { "Atlas.RebaseNative::StaticInit", (const void*)IcStaticInit },
     { "Atlas.RebaseNative::DirtyArm", (const void*)IcDirtyArm }, { "Atlas.RebaseNative::DirtyRead", (const void*)IcDirtyRead },
     { "Atlas.RebaseNative::ObjSpan", (const void*)IcObjSpan }, { "Atlas.RebaseNative::StaticSpan", (const void*)IcStaticSpan },
-    { "Atlas.RebaseNative::SimFrame", (const void*)IcSimFrame }, { "Atlas.RebaseNative::TaskLocals", (const void*)IcTaskLocals } };
+    { "Atlas.RebaseNative::SimFrame", (const void*)IcSimFrame }, { "Atlas.RebaseNative::TaskLocals", (const void*)IcTaskLocals }, { "Atlas.RebaseNative::TaskGate", (const void*)IcTaskGate } };
   const int nIc = (int)(sizeof kIcs / sizeof kIcs[0]);
   if (!AtlasIcallsAdd(kIcGroupRebase, "rebase", kIcs, nIc)) { Log("SKIP internal calls not registered"); return 0; }
   g_enabled = 1;
@@ -3991,6 +3995,7 @@ static void RbScopeKeep(SelfCheckScope& sc) {
   SC_KEEP(sc, g_seamRestored); SC_KEEP(sc, g_seamDropped); SC_KEEP(sc, g_seamUndone); SC_KEEP(sc, g_snap); SC_KEEP(sc, g_nSnap);
   SC_KEEP(sc, g_capSnap); SC_KEEP(sc, g_siW); SC_KEEP(sc, g_siN); SC_KEEP(sc, g_siCap); SC_KEEP(sc, g_siDom);
   SC_KEEP(sc, g_rddHook); SC_KEEP(sc, g_gwwOwn); SC_KEEP(sc, g_gwwExe); SC_DRIVEN(sc, g_rdWrN); SC_DRIVEN(sc, g_rddArmed);   // §8.8.46 RdDirty check
+  SC_KEEP(sc, g_rgNext); SC_KEEP(sc, g_rgField); SC_KEEP(sc, g_rgTid); SC_KEEP(sc, g_rgState); SC_DRIVEN(sc, g_rgN); SC_DRIVEN(sc, g_rgLive); SC_DRIVEN(sc, g_rgHits); SC_DRIVEN(sc, g_rgCalls);   // §8.8.49 RdLazy task gate check
   SC_DRIVEN(sc, g_camX); SC_DRIVEN(sc, g_camZ); SC_DRIVEN(sc, g_dCalls); SC_DRIVEN(sc, g_dSt); SC_DRIVEN(sc, g_dUn); SC_DRIVEN(sc, g_execCode);
   SC_DRIVEN(sc, g_gkBack); SC_DRIVEN(sc, g_gkErased); SC_DRIVEN(sc, g_gsHeldN); SC_DRIVEN(sc, g_gsHeldPathRefused); SC_DRIVEN(sc, g_gsLooseMoved);
   SC_DRIVEN(sc, g_gsPaths); SC_DRIVEN(sc, g_gsQuietN); SC_DRIVEN(sc, g_gsR9Bad); SC_DRIVEN(sc, g_gsR9Direct); SC_DRIVEN(sc, g_gsR9Refused);

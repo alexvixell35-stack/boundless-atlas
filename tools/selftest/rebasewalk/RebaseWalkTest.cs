@@ -12,7 +12,7 @@ namespace Sims3.SimIFace
 namespace Fake
 {
     using Sims3.SimIFace;
-    public class Holder { public Vector3 mPos; public Vector3 mFar; public Holder mNext; public List<Vector3> mPath = new List<Vector3>(); public Vector3[] mArr; public Wrap mWrap; public object mBoxed; public Action mDone; public Matrix44 mMat; }
+    public class Holder { public Vector3 mPos; public Vector3 mFar; public Holder mNext; public List<Vector3> mPath = new List<Vector3>(); public Vector3[] mArr; public Wrap mWrap; public object mBoxed; public Action mDone; public Matrix44 mMat; public void Touch() { } }
     public struct Wrap { public int mId; public Vector3 mAt; }
     public class Keyed { public Dictionary<Vector3, int> mByPos = new Dictionary<Vector3, int>(); }
     public class Fire { public Dictionary<Vector3, Vector3> mPossible = new Dictionary<Vector3, Vector3>(); }
@@ -781,9 +781,33 @@ static class RebaseWalkTest
     }
     static float FakeSwap(Action shiftFirst, Func<float> reader) { shiftFirst(); return reader(); }
 
+    // §8.8.49 touch gate: statics own what they hold, static callbacks make their target NOW, the task and interaction gates
+    // shift before the read. Mutation runs: argument "gate".
+    public static class GateStatics { public static Fake.Holder sHeld; public static Action sCb; }
+    static void LazyGate()
+    {
+        // a static holds X, which the far root L3 also reaches: X belongs to the static (NOW, shifted in the slide tick)
+        LazyHeap h = new LazyHeap(); Fake.Holder x = new Fake.Holder(); x.mPos = V(170); h.L3.mNext = x; GateStatics.sHeld = x;
+        GateStatics.sCb = (Action)Delegate.CreateDelegate(typeof(Action), h.L4, typeof(Fake.Holder).GetMethod("Touch"));
+        Atlas.RebaseWalk w = New(0, 32); w.Record = true; w.KeepRoots = true; w.Lazy = true; w.AddRow("shift Fake.Holder.mPos");
+        w.Run(h.Roots, delegate(object r) { return ReferenceEquals(r, h.H); }, new Type[] { typeof(GateStatics) });
+        w.Split(h.Where); w.Apply();
+        Chk(x.mPos.x == 202 && w.IsPending(h.L3), "gate: a position a static holds shifts in the slide tick although a far root reaches it (" + x.mPos.x + ")");
+        Chk(!w.IsPending(h.L4) && Shifted(h.L4, 160) && w.StaticCallbackRoots == 1, "gate: a far root a static's delegate calls back is NOW (" + w.StaticCallbackRoots + ")");
+        // the native task gate calls TouchTask(owner) before the task resumes; a task reading its own holder sees the new value
+        float t = FakeSwap(delegate { w.TouchTask(h.L1); }, delegate { return h.L1.mPos.x; });
+        // an interaction starting with actor N (now) and target L3 (pending) shifts the target first
+        float u = FakeSwap(delegate { w.TouchUse(h.N, h.L3); }, delegate { return h.L3.mPos.x; });
+        Chk(t == 162 && u == 182 && w.LazyTask >= 1 && w.LazyUse >= 1, "gate: a task resume and an interaction start each see the shifted value (" + t + ", " + u + ")");
+        List<object> pend = w.PendingRoots();
+        Chk(!pend.Contains(h.H) && !pend.Contains(h.S) && !pend.Contains(h.L1) && !pend.Contains(h.L3), "gate: the roots pushed to the task gate never include household roots or shifted ones");
+        GateStatics.sHeld = null; GateStatics.sCb = null;
+    }
+
     static int Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "bench") return Bench();
+        if (args.Length > 0 && args[0] == "gate") { LazyGate(); Console.WriteLine("rebasewalk gate: " + (sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)"); return sFails == 0 ? 0 : 1; }   // §8.8.49 mutation runs
         if (args.Length > 0 && args[0] == "lazy") { LazyShift(); Console.WriteLine("rebasewalk lazy: " + (sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)"); return sFails == 0 ? 0 : 1; }   // §8.8.48 mutation runs
         if (args.Length > 0 && args[0] == "late") { LateHolders(); Idle(); Console.WriteLine("rebasewalk late/idle: " + (sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)"); return sFails == 0 ? 0 : 1; }   // §8.8.47 mutation runs
         DeltaTick();
@@ -940,6 +964,7 @@ static class RebaseWalkTest
         StaticInits();
         LateHolders();
         LazyShift();
+        LazyGate();
         Idle();
         Console.WriteLine("rebasewalk selftest: " + (sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)");
         return sFails == 0 ? 0 : 1;
