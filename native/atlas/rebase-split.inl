@@ -21,7 +21,8 @@ static bool RealIsMain() { return GetCurrentThreadId() == RD(kMainIdP); }
 static bool (*g_isMain)() = RealIsMain;
 struct SplitCost { double sSimMs, sMainMs, rMs, rFirstMs, holdMs, uhMs; int rFrames, rChunks, rModels, rMis, rInView, rFrustum; LONG f0;
   LONG camFrame; int viewLate; float viewNear;   // §8.8.29 'Rd view': the S main job's frame, in-view models written later
-  int cModels, uhLate; double cMs; };             // §8.8.29 step 3: in-view models written in the commit frame, effects + fog after it, its ms
+  int cModels, uhLate; double cMs;   // §8.8.29 step 3: in-view models written in the commit frame, effects + fog after it, its ms
+  int born; };                        // models listed after the commit frame (kModelBorn: never shifted)
 // §8.8.29 item 5 (NoBlackLayer): without a frustum (view test off), "in view" = within this many metres of the camera point
 static const float kViewM = 150.0f;
 static SplitCost g_sc;
@@ -100,7 +101,7 @@ static DWORD ModelWant(const Item& it, int dir, int axis) {
 static void ModelCheck(int dir, int lo, int hi) {
   for (int i = lo; i < hi; i++) {
     const Item& it = g_r.items[PS_V][i];
-    if (!In(g_r.win[0], Flt(it.ox), Flt(it.oz))) continue;
+    if (it.a == kModelBorn || !In(g_r.win[0], Flt(it.ox), Flt(it.oz))) continue;
     const DWORD wx = ModelWant(it, dir, 0), wz = ModelWant(it, dir, 1);
     if (RD(it.p + 0xB0) == wx && RD(it.p + 0xB8) == wz) continue;
     __declspec(align(16)) float m[16]; memcpy(m, (const void*)(DWORD_PTR)(it.p + 0x80), 64);
@@ -132,7 +133,10 @@ static void SplitEnd(const char* why) {
 }
 // The models walked again; r.items[PS_V] keeps only the ones still listed, in their order (a model erased since the
 // R-set's walk is never written again); r.cursor and the in-view count follow the kept ones. add (§8.8.29 step 3, the R-set
-// after a commit-frame start): models listed since are appended, so the list equals a walk at the R-set start, as before.
+// after a commit-frame start): models listed since are appended as kModelBorn, so the list equals a walk at the R-set start
+// (HoldFallback's trigger 3 compares the same thing) but they are never shifted: the commit-frame walk ran after every
+// S-set pass, so a model made since (R-9 background slice on this hook, park restore, page-in, EA streaming) was placed
+// from new-frame data; shifting it again would move it twice. A rollback moves them back by the step (RollbackBody).
 // 1 = the list changed, 0 = the same, -1 = the walk failed (or no memory for add).
 static int ByPtr(const void* a, const void* b) { const DWORD x = ((const Item*)a)->p, y = ((const Item*)b)->p; return x < y ? -1 : x > y; }
 static int SplitRelist(bool add = false) {
@@ -152,7 +156,8 @@ static int SplitRelist(bool add = false) {
     Item* nv = (Item*)malloc((size_t)(k + nNew) * sizeof(Item));
     if (!nv) { free(now); return -1; }
     memcpy(nv, v, (size_t)k * sizeof(Item));
-    for (int i = 0, j = k; i < n; i++) if (!now[i].a) nv[j++] = now[i];
+    for (int i = 0, j = k; i < n; i++) if (!now[i].a) { nv[j] = now[i]; nv[j++].a = kModelBorn; }
+    g_sc.born += nNew;
     if (g_items[3] == v) g_items[3] = nv;
     free(v); r.items[PS_V] = nv; k += nNew;
   }
@@ -234,6 +239,7 @@ static void SplitStep() {
       const int ch = SplitRelist(true);
       if (ch < 0 && g_rWait) { SplitFallbackEnd(3); return; }
       if (ch < 0) { SplitEnd("split R lists of unexpected shape"); return; }
+      Log("split R: models born since the commit frame %d (placed in the new frame, never shifted), list %d", g_sc.born, r.n[PS_V]);
       g_sc.rModels = r.n[PS_V]; r.done = 0;
     } else {
       g_sc.rMs = t; g_sc.f0 = g_frame();
@@ -282,8 +288,9 @@ static void SplitStep() {
 }
 // the frame-begin hook (main thread): nothing to do costs one load
 static void StripTick();   // rebase-strip-bg.inl: [Rebase] StripBackground slices on the same hook
+static void (*g_stripTick)() = StripTick;   // the self-check's fake strip slice (it makes a model before the R-set start)
 static void SplitTick() {
-  if (g_sbPending == 1) StripTick();
+  if (g_sbPending == 1) g_stripTick();
   if (!g_rq) return;
   if (!g_isMain()) { InterlockedIncrement(&g_rFromSim); return; }
   __try { SplitStep(); }
@@ -348,6 +355,14 @@ static const char kHolderClass[H_N + 1] = "SSSSRSSSSSSS";   // object shape lot 
 static DWORD FakeViewF() { return 0x1234; }
 static bool FakeInView(DWORD f, const float* s) { return f == 0x1234 && s[0] >= 300.0f && s[3] > 0.0f; }   // half-space x >= 300
 static bool FakeInSlab(DWORD f, const float* s) { return f == 0x1234 && s[0] >= 300.0f && s[0] <= 400.0f && s[3] > 0.0f; }
+// §8.8.29 step 3 + §8.8.38: the fake R-9 background slice (SplitTick runs it before the R-set start on the same hook) makes
+// one scene model in the fake SOM at its new-frame place, as a strip slice, park restore or page-in would
+static BYTE* g_fsModel; static DWORD g_fsSom;
+static void FakeStripTick() {
+  const DWORD b = RD(A(g_fsModel) + 0x10) % 0x409;
+  RD(A(g_fsModel) + 8) = RD(g_fsSom + 4 + 4 * b); RD(g_fsSom + 4 + 4 * b) = A(g_fsModel) + 8;
+  InterlockedExchange(&g_sbPending, 0);
+}
 static void SelfCheckSplit() {
   { int r = 0, s2 = 0; for (int h = 0; h < H_N; h++) { r += kHolderClass[h] == 'R'; s2 += kHolderClass[h] == 'S'; }
     Chk(r + s2 == H_N && kHolderClass[H_CAM] == 'S' && kHolderClass[H_MODEL] == 'R', "split: every holder has a class (R = scene models only)");
@@ -460,6 +475,32 @@ static void SelfCheckSplit() {
       }
       RD(A(som) + 0x1188 + 4) = 0; RD(A(som) + 0x1188 + 8) = 0; UhFree(); _aligned_free(fog);
       free(g_items[3]); g_items[3] = NULL; ResetRun(); reset();
+    }
+    // §8.8.29 step 3 + §8.8.38 (double shift): background strip + SplitRender + NoBlackLayer. After the commit frame a
+    // model is made before the R-set start (park restore) and one by the strip slice on the same hook, both at their
+    // new-frame place in the window. Every gate model moves exactly once (equals the serial pass V), the born ones never;
+    // HoldFallback's end compare sees no change (they are listed); a rollback puts the gate models back and the born ones
+    // one step back with the S-set they were placed from.
+    {
+      g_uhScene = 0; plan(1); g_sc = SplitCost(); g_rRetried = 0; g_rPre = false; free(g_items[3]); g_items[3] = (Item*)calloc(1, sizeof(Item)); g_r.items[PS_V] = g_items[3];
+      const LONG dm0 = g_rDamaged;
+      g_commitR = 1; SplitCommitFrame(); g_commitR = 0;
+      BYTE* bm = Z(2 * 0x220); const float bx[2] = { 150.0f, 420.0f }, bz[2] = { 300.0f, 100.0f };
+      for (int k = 0; k < 2; k++) { BYTE* m = bm + k * 0x220; *(DWORD*)(m + 0x10) = 9000 + k; float* mat = (float*)(m + 0x80); mat[0] = mat[5] = mat[10] = mat[15] = 1.0f; mat[12] = bx[k]; mat[14] = bz[k]; }
+      g_fsSom = A(som); g_fsModel = bm; FakeStripTick();   // park restore between the commit and the R-set start
+      g_fsModel = bm + 0x220; void (*st)() = g_stripTick; g_stripTick = FakeStripTick; InterlockedExchange(&g_sbPending, 1);   // strip slice on the hook
+      InterlockedExchange(&g_fbTrig, 0); g_rFromSim0 = g_rFromSim; InterlockedExchange(&g_rWait, 1); InterlockedExchange(&g_rq, 1); int ticks = 0;
+      while (g_rq && ticks < 2000) { SplitTick(); ticks++; }
+      InterlockedExchange(&g_rWait, 0); g_stripTick = st;
+      auto bornAt = [&](int k, float ddx, float ddz) { const float* mat = (const float*)(bm + k * 0x220 + 0x80); return Bits(mat[12]) == Bits(bx[k] + ddx) && Bits(mat[14]) == Bits(bz[k] + ddz); };
+      bool once = true; for (int i = 0; i < NM; i++) once &= movedAt(i);
+      Chk(!g_rq && g_rDamaged == dm0 && g_sbPending == 0 && once && bornAt(0, 0, 0) && bornAt(1, 0, 0) && g_sc.born == 2 && g_r.n[PS_V] == NM + 2 && g_fbTrig == 0,
+          "double shift: background strip + SplitRender + NoBlackLayer, every gate model moved once, models born after the commit frame never");
+      g_r.rollingBack = 1; const int rb = RollbackBody();
+      bool back = rb == 1; for (int i = 0; i < NM; i++) back &= gateAt(i);
+      Chk(back && bornAt(0, -64.0f, 32.0f) && bornAt(1, -64.0f, 32.0f), "double shift: a rollback puts gate models back and born models one step back");
+      for (int k = 1; k >= 0; k--) { const DWORD b = (DWORD)(9000 + k) % 0x409; RD(A(som) + 4 + 4 * b) = RD(A(bm + k * 0x220) + 8); }   // unlink (pushed at the heads)
+      _aligned_free(bm); free(g_items[3]); g_items[3] = NULL; ResetRun(); reset();
     }
     g_viewF = vf; g_inView = iv; g_noBlack = nb; g_holdMain = hm; g_uhScene = uhs; g_split = spl; g_rPre = false; g_sc = SplitCost();
   }

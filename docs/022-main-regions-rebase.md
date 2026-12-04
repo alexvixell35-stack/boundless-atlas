@@ -3050,14 +3050,39 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
   (R-9's strip step, EA) is never written again, one listed since is appended, so the list equals the old start walk
   and HoldFallback's trigger 3 compares the same thing. An S job run on the sim thread (frozen-main fallback) skips the
   commit frame: the R-set starts as before (no frame is drawn meanwhile).
-  Open [inferred, for the strip lane]: a model created after the commit and before the R-set start (EA, or a
-  StripBackground slice, which runs first on the same hook) is appended and shifted if its new-frame place lies in the
-  old window, as the old start walk did; if strip-cell models are scene models this would move them twice.
+  **Double shift closed (2026-12-04, branch `bugfix/slide-double-shift-1204`; offline, no game run).** The R-set's
+  start relist appended every model listed since the commit frame and shifted it when its place lay in the window. Those
+  models were placed after every S-set pass, from new-frame data, so a shift moved them twice. What can make one
+  [order verified in code; that each makes a root model of the scene object manager [0x11D1CF8] at once is inferred]:
+  the script half's tail right after the gate returns (`Rebase.cs` slide tail: `PageInEntered`, `RestoreParked` Sim
+  instantiation, `RestoreParkedObjects` / `[Rebase] ParkTileLocal`'s `MoveToRecord` + `AddToWorld`, all at the new
+  `ShiftNow`), and EA streaming between the commit-frame walk and the first R chunk. The R-9 background slice itself
+  is not one: the strip's cell models (cell +0x6C, Terrain/SceneModel vtable 0xFF97F8) are not in that list [verified,
+  §8.8.14 R-8 holders; `TtGate` refuses `r8-cell-model-shape` at every TerrainSlide gate if a cell model is in pass V's
+  list], the rebuilt cells' models come from the same EA stream step 0xC83D00 / 0xC7FA70 [inferred same list], and its
+  finish (`WrReenter` ponds: scene entry on the renderer scene [0x11D1860] via 0x6E84B0, shifted to the target in place;
+  `SeaStep`: rebuilds existing tiles) makes no model of that list [verified in code]. Fix: models listed since the
+  commit frame stay in the list as `kModelBorn` (the list still equals a walk at the R-set start, so HoldFallback's
+  trigger 3 compares the same thing) but are never written (`Apply`, `ModelCheck`); a rollback moves them back by the
+  step with the S-set they were placed from (`RollbackBody`). Line per R-set start after a commit frame: `split R:
+  models born since the commit frame N (placed in the new frame, never shifted), list M`. Clouds: `Rings` / `Fog`
+  clouds are UH-6 effects made by script; with the commit frame UH-6 and UH-5 run only in `SplitBegin` inside the S
+  job (sim thread waiting in the gate), so a cloud made after the commit is never shifted [verified in code]. Still
+  open [inferred]: the late path (NoBlackLayer=0, or the commit frame skipped: list walk failed, S job on the sim
+  thread) walks models and effects at the R-set start and cannot tell born ones from gate ones; a model, Sim or cloud
+  made by the script tail before that first chunk would move twice there (not the all-ON setting). Also open, older
+  than these PRs: a model made by EA's frame update from an already shifted object while the sim passes O / Rt / M run
+  (before the commit-frame walk) is shifted once more. Self-check: `double shift: background strip + SplitRender +
+  NoBlackLayer, every gate model moved once, models born after the commit frame never` (a model made before the R-set
+  start and one by a strip slice on the same hook; HoldFallback on, no trigger) and `double shift: a rollback puts gate
+  models back and born models one step back`; 835 checks, 0 failed; with the born flag removed (mutation) both fail.
+  Claims: V-022-156 a model listed after the commit frame is never written by the R-set [verified in code +
+  self-check]. I-022-145 the late path can shift a model or effect made after the commit [inferred, open].
   Lines: startup `NoBlackLayer: commit frame on (acts with SplitRender=1, HoldMain=0) ...`; per one-way split slide `Rd
   view: N in-view models not moved in the commit frame (camera in the S job of frame F, first R chunk at frame G, nearest
   D m; in view = frustum|within 150 m of the camera); commit frame: models M (T ms), effects + fog yes|no; late kinds:
   none|models|effects + fog|models, effects + fog`. Working = N 0, F = G, `late kinds: none`.
-  Self-check (`rundll32 atlas.asi,AtlasRebaseSelfCheck`): 833 checks, 0 failed (on main with StripBackground); new: the NoBlackLayer view order
+  Self-check (`rundll32 atlas.asi,AtlasRebaseSelfCheck`): 833 checks, 0 failed (on main with StripBackground; 835 with the double-shift case); new: the NoBlackLayer view order
   (frustum and distance), the commit frame writes in-view models + effects + fog and nothing else, the chunks finish
   equal to the serial pass V with `Rd view` 0 and no late kinds, the same run without the commit frame counts in-view
   models and effects + fog late, a rollback after the commit frame puts every model back on the main thread. With the

@@ -149,6 +149,9 @@ static const char* const kHolder[H_N] = { "object", "physics shape", "lot", "cam
 // p = holder block; a = realm (shape), slot offset (camera) or kind (road: 0 spline, 1 intersection, 2 sticker; body:
 // 0 rail, 1 stairs); ox / oz = a scene model's translation x, z read at the gate (its writer target, see Apply)
 struct Item { DWORD p, a; u64 id; BYTE holder; DWORD ox, oz; };
+// H_MODEL item listed after the commit-frame walk (docs/022 §8.8.29 step 3, SplitRelist): placed in the new frame by
+// whoever made it after the S-set (R-9 background slice, park restore, page-in, EA), so the R-set never shifts it
+static const DWORD kModelBorn = 2;
 struct SlotRef { DWORD addr; BYTE axis, isInt; WORD off; };  // axis 0 = x, 1 = z; off = field offset for the log
 static int g_ttActive;      // R-8 (rebase-tt.inl): terrain tables move this run (TerrainSlide=1, whole-cell step)
 static int g_ttShift[2];    // metres the terrain tables stand shifted (site H subtracts it); 0 at world load
@@ -241,7 +244,7 @@ static int Apply(const Item& it, const Win& w, float dx, float dz) {
   if (it.holder == H_MODEL) {
     // through EA's writer with a copy (it skips a matrix equal to +0x80); the target comes from the gate value, not the
     // live one: EA's interpolation (0x957D80 -> +0x20 at 0x958417) may write a streamed model back between slices
-    if (!In(g_modelWin, Flt(it.ox), Flt(it.oz))) return 0;
+    if (it.a == kModelBorn || !In(g_modelWin, Flt(it.ox), Flt(it.oz))) return 0;
     __declspec(align(16)) float m[16];
     memcpy(m, (const void*)(DWORD_PTR)(it.p + 0x80), 64);
     m[12] = g_modelBack ? Flt(it.ox) : Sh(Flt(it.ox), dx); m[14] = g_modelBack ? Flt(it.oz) : Sh(Flt(it.oz), dz);
@@ -1180,10 +1183,13 @@ static int RollbackBody() {
   int models = 0, roads = 0;
   for (int i = 0; i < r.n[PS_V]; i++) {
     const Item& it = r.items[PS_V][i];
-    if (RD(it.p + 0xB0) == it.ox && RD(it.p + 0xB8) == it.oz) continue;
+    // a model born in the new frame (kModelBorn) goes back with the S-set it was placed from: its place minus the step
+    const bool born = it.a == kModelBorn && In(r.win[0], Flt(it.ox), Flt(it.oz));
+    const DWORD tx = born ? Bits(Sh(Flt(it.ox), -r.d[0][0])) : it.ox, tz = born ? Bits(Sh(Flt(it.oz), -r.d[0][1])) : it.oz;
+    if (RD(it.p + 0xB0) == tx && RD(it.p + 0xB8) == tz) continue;
     __declspec(align(16)) float m[16]; memcpy(m, (const void*)(DWORD_PTR)(it.p + 0x80), 64);
-    m[12] = Flt(it.ox); m[14] = Flt(it.oz); if (g_modelWrite) g_modelWrite(it.p, m); models++;
-    if (g_fbRb && (RD(it.p + 0xB0) != it.ox || RD(it.p + 0xB8) != it.oz)) ok = 0;
+    m[12] = Flt(tx); m[14] = Flt(tz); if (g_modelWrite) g_modelWrite(it.p, m); models++;
+    if (g_fbRb && (RD(it.p + 0xB0) != tx || RD(it.p + 0xB8) != tz)) ok = 0;
   }
   for (int i = 0; i < r.n[PS_T]; i++) { const Item& it = r.items[PS_T][i]; if ((it.holder == H_ROAD || it.holder == H_BRIDGE) && g_elemFix) { g_elemFix(it.p); roads++; } }
   if (roads) RoadsDirty(r.rn);

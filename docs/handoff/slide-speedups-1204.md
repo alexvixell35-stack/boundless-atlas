@@ -45,6 +45,11 @@ or replace it with the all-ON queue below once the steps land.
    `Rd view: 0 in-view models ...; commit frame: models M (T ms), effects + fog yes; late kinds: none`. Queue check to
    add: that line on every one-way split slide with NoBlackLayer=1, and the frame numbers equal (`camera in the S job of
    frame F, first R chunk at frame F`).
+   **Double shift closed** (branch `bugfix/slide-double-shift-1204`, docs/022 §8.8.29 step 3 "Double shift closed"):
+   models listed after the commit frame (park restore, page-in, EA; not the strip's cell models, which are not in the
+   scene object manager's list) were appended and shifted a second time; now kept as born, never written, rolled back by
+   the step. Queue check: `split R: models born since the commit frame N (placed in the new frame, never shifted)` on every
+   one-way split slide with NoBlackLayer=1. Open [inferred]: the late path (NoBlackLayer=0 or commit frame skipped).
 4. **done** (branch `feature/progressive-fog-gate-1204`, docs/022 §8.8.29 item 5 "Built": `[Rings] FogStages`, self-check `tools/selftest/fog`). **Progressive fog per tile:** general fog -> terrain ready (ground clears, per-lot clouds) -> lot ready (imposter
    under haze before). Reuse `Rings.CloudsUpdate` (mods/atlas/src/Rings.cs ~373, EdgeClouds) and Dalexlol's PR #5
    pixels / progressive fill (`Rings.PxAsk`, `FillLots`, `kWorkFill`). Self-check: stage per tile correct.
