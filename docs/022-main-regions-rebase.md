@@ -2943,6 +2943,16 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
 - **Prefetch.** Load and build the next tiles before anyone reaches the edge (camera / household distance to the edge),
   so the gate almost never holds anyone. Hold count and hold ms go on the `cost:` line.
 - **R-9 strip build in the background** under a cloud, not inside the gate; timed.
+- **Progressive fog (Rodney 12-04 refinement), per tile in stages:** (1) general fog: the tile is not ready;
+  (2) terrain ready (heightmap, paint, water, roads, terrain routing): the ground unfogs, each lot footprint keeps a
+  per-lot cloud; (3) lot ready: each lot unfogs on its own as it loads, its imposter may show under light haze before.
+  Crossing gate per stage: walking and driving on unfogged terrain and roads once terrain routing is ready; entering a
+  lot waits for that lot only; a household Sim held > 10 s gives that lot top priority (logged), never moved by us.
+  Reuse Dalexlol's pixels / progressive fill (Atlas PR #5: pixel table, rings, map-view hold, progressive fill) and
+  rings v7 EdgeClouds; read what they already do per lot before building. `cost:` per tile: terrain ms, routing ms, ms
+  per lot; measure the R-9 strip build (terrain cells, meshes, kd-trees, keys) apart from lots to check that terrain is
+  cheap. Prefetch order: terrain first, then lots nearest the household or camera. Queue check: all three stages seen
+  on one tile, a Sim walking on terrain while a lot is still clouded.
 - Queue checks to add when built: no black-layer line on the normal path; a cloud over a pending tile; a Sim held at the
   edge, then released; household hold < 10 s; prefetch hits.
 

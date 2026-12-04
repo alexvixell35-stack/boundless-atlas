@@ -16,7 +16,7 @@ Branch `feature/lazy-slide-fog-1204`. Design: docs/022 §8.8.29 (items 1-5). Con
    P1 `<page>.shift` -> tile id + local (keep reading old `.shift` files); any new store writes tile-local.
 2. **No black on the normal path** (Rodney 12-04): black layer only as the HoldMain fallback; report any frame where
    in-view content cannot move with the S commit.
-3. **Clouds on not-ready tiles** through `Rings.CloudsUpdate` (Rings.cs ~373): entered strip while R-9 builds, pending
+3. **Progressive fog per tile** (docs/022 §8.8.29 item 5: general fog -> terrain ready with per-lot clouds -> lot ready; reuse PR #5 pixels / progressive fill and EdgeClouds; per-stage ms on `cost:`). **Clouds on not-ready tiles** through `Rings.CloudsUpdate` (Rings.cs ~373): entered strip while R-9 builds, pending
    outside rows, tiles loading from tile-local storage; self-check fog set == not-ready set.
 4. **Crossing gate + prefetch:** hold routes into a not-ready tile at its edge (walk, drive, autonomy, travel); household
    > 10 s = top priority + log; hold count / hold ms on the `cost:` line; prefetch by camera / household distance.
