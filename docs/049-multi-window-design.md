@@ -606,9 +606,13 @@ already keeps a per-cell side table) [inferred].
 window read-back, by the script half; the slide is asked as today. The pure core `native/atlas/mwmaskcore.h` has the
 sub-grid rotation, the wrapped test, the R-9 strip plan and leaving strip of a rectangle and the per-cell site H
 table, each proved equal to the whole-world function on the whole grid and on a rectangle taken out as its own world.
-Site H is wired: centre - terrain shift - the cell's extra, the extra being 0 until a slot slides alone. The table
-passes (Rt with its seam and G steps, R-8's tables and trees, the R-9 gate, the world-lot tree below) do not read
-the rectangle yet, so the gate arms the whole grid only, and that is the single window's slide [verified, self-check].
+Site H is wired: centre - terrain shift - the cell's extra, the extra being 0 until a slot slides alone. Since the
+second step of that day (handoff §13) the table passes read the rectangle: pass Rt (chunk table, column clear, seam,
+G keys), R-8's tables and G grids, the R-9 gate and strip, the re-entry of held roads and ponds, the sea step; each
+proved equal to the whole-window pass on the whole grid (the self-check run again with the rectangle path forced)
+and run for one slot of a two-slot fake with the other slot untouched. Not yet: `Session`'s window and shift commit
+and the world-lot tree step below, so the gate still arms the whole grid only, which is the single window's slide
+[verified, self-check].
 
 **World-lot routing trees at 256 m (G-563, closed statically, MW-0).** Read: insert `0x6653A0` (recursive, three
 callers `0x66563E`, `0x66570A`, `0x665E72`), the bounds setter `0x6646F0` and the walk cursor `0x66A040` [verified].
@@ -793,7 +797,7 @@ realistic big-world judgments). All after HS-MW-1 and HS-MW-2 clear, except the 
 |---|---|---|---|
 | MW-0 | static: leakage census (§3.5), render isolation sites (§3.4), world-lot tree depth (§6.1), audio, rays, rabbit-hole exit. **Done 2026-11-27**; lot scoring and camera clamp shapes left to MW-6 | done | 0 |
 | MW-1 | slot packer on the 16 x 16 cell grid, guard rules, re-pack by moves; offline self-check (random splits and merges never overlap, never leave Q). **Built 2026-12-04, logging only (docs/069)** | 3-5 | 0 |
-| MW-2 | masked slide: rect test in every pass, sub-grid rotation for terrain, chunks, G, paint; per-cell site H; self-check against the whole-world slide on a full-Q rect. **Built in part 2026-12-04, not run (`mwmaskcore.h`, `rebase-mask.inl`, `[MultiWindow] Mask=0`; docs/handoff/mw2-mask-1204.md): the mask and its gate, the sub-grid rotation, the R-9 strip plan of a rectangle, per-cell site H (wired), Busy per slot, the R-1 format choice. Left: the table passes reading the rectangle (the gate arms the whole grid only), the world-lot tree step, a masked run** | 8-14 | 1 (round trip, hashes) |
+| MW-2 | masked slide: rect test in every pass, sub-grid rotation for terrain, chunks, G, paint; per-cell site H; self-check against the whole-world slide on a full-Q rect. **Built in part 2026-12-04, not run (`mwmaskcore.h`, `rebase-mask.inl`, `[MultiWindow] Mask=0`; docs/handoff/mw2-mask-1204.md): the mask and its gate, the sub-grid rotation, the R-9 strip plan of a rectangle, per-cell site H (wired), Busy per slot, the R-1 format choice. The table passes read the rectangle since the second step (pass Rt, R-8, the R-9 gate, re-entry, sea; handoff §13), with a masked run of one slot in a two-slot fake. Left: `Session`'s window and shift commit, the world-lot tree step, who arms (the gate arms the whole grid only)** | 8-14 | 1 (round trip, hashes) |
 | MW-3 | location tracker (managed): household scope incl. pets, babies, toddlers, unknown = household; clustering; rabbit-hole and empty-home pockets; tier rules and dwell. **Built 2026-12-04, logging only (docs/069)** | 4-7 | 1 |
 | MW-4 | content pager per 64 m square: square map of lots and world-lot objects, disc union, hysteresis, corridor order, loader A budget. **Built 2026-12-04, logging only (`MwPageCore.cs`, `[MultiWindow] Pager=0`, docs/handoff/mw-next-1204.md)** | 5-8 | 1 |
 | MW-5 | budget controller: inputs, high-water model, sizing order, rate limits, fog and ring follow. **Built 2026-12-04, logging only (`MwBudgetCore.cs`, `[MultiWindow] Budget=0`, docs/handoff/mw-next-1204.md)** | 3-5 | 1 (grow / shrink stress) |

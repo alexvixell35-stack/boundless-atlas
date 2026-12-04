@@ -12,7 +12,7 @@ Tags: **[verified]** = read in the code or run here; **[inferred]** = reasoned, 
 | # | Blocker | Status | Where |
 |---|---|---|---|
 | 1 | R-9 one-way strip builder | **plan built** for a slot's rectangle, proved equal to `R9Plan`. The builder itself (`R9One`, `R9Gate`) still plans the whole grid | `mwmaskcore.h` `StripPlan`, `InLeaving` |
-| 2 | a rectangle on every slide pass | **settled and gated**: one armed mask that the passes read. The item passes need no change; the table passes do not read it yet, so only the whole grid can be armed | `mwmaskcore.h` `ArmVerdict`, `rebase-mask.inl`, `[MultiWindow] Mask` |
+| 2 | a rectangle on every slide pass | **settled and gated**: one armed mask that the passes read. The item passes need no change. **The table passes read it since the second step (§13)**; the gate still arms the whole grid only, until `Session` narrows the window and the world-lot tree step exists | `mwmaskcore.h` `ArmVerdict`, `rebase-mask.inl`, `[MultiWindow] Mask` |
 | 3 | terrain sub-grid rotation | **built**, proved equal to `Rotate` and `TtRot`. Not called by a pass yet | `mwmaskcore.h` `RotSub`, `Wrapped`, `Scale` |
 | 4 | per-cell site H | **built and wired**: site H subtracts the cell's extra. No table exists until a slot slides alone | `mwmaskcore.h` `ShiftAt` / `ShiftAdd` / `ShiftOf`, `rebase.cpp` `g_mkH`, `rebase-r7.inl` |
 | 5 | a `Busy` flag per slot | **built and wired** (controller, tracker task). Always "no single slot" today | `MwBudgetCore.cs` `BusySlot`, `Rebase.SlideSlot`, `MultiWindow.cs` |
@@ -150,7 +150,7 @@ Run here at the code head `61ac761` with `S3M_ROOT` = an s3 checkout at `afda817
 | `swap-target-check` | PASS (1043 targets) |
 | `log-formats diff` against `8f8713d` | +4 added (the three `atlas:rebase mask:` lines and `atlas:mw mask on`), 0 removed, 0 changed |
 | queue rules (2080 scanned) | 0 break |
-| total | 44 gates, 0 failed |
+| total | 43 gates, 0 failed (first written as 44: a miscount, corrected in the second step) |
 
 Not run: the terrainopt oracle and `shape-rows-check` (they need a game copy), as on the combined build. After the
 last commit both halves were built again; read the commit field from the start line, do not copy it from here.
@@ -170,7 +170,8 @@ head. FAIL on `RESULT FAIL`, `damaged`, `MISMATCH`.
 
 ## 11. What remains for MW-2
 
-In order; each step can ship behind `Mask` and lifts `-95` only when all are in.
+In order; each step can ship behind `Mask` and lifts `-95` only when all are in. **Steps 2, 3, 4 and 6 were done in
+the second step (§13); left are 1, 5, 7 and the list of §13.5.**
 
 1. `Session`: `win` from the armed rectangle; the gate check of the routing origin against the cell grid; and
    `IcWindow(0..3)` answering that same rectangle, which is what makes the script half follow (not built: with the
@@ -193,3 +194,107 @@ In order; each step can ship behind `Mask` and lifts `-95` only when all are in.
   `run.ts`, caught by the run). Scripts with backslashes go through a file tool.
 - `tools/selftest/mutate.ts` is C# only. `tools/selftest/mwmask/run.ts` does the same for a native header through
   `test-mwmask\build.cmd <dir> <tag>` (exit 3 = the mutant did not compile, which fails the run).
+- **Second step**: a chunk table that does not fit the armed grid stood still while the others moved and pass Rt
+  still answered 1 (our own hole, `2b8d5fd`). R-8 fails such a table in `TtRotIn`, R-9 in `StripPlan`; the sea and
+  the re-entry use no table rectangle.
+
+## 13. Second step (2026-12-04, later): the table passes read the armed rectangle
+
+Head `fd312a4` was pushed; this step is seven commits on top, not pushed. Still build only. The gate is unchanged
+(`-95` for part of the grid), so nothing here runs in a game yet; it runs in the self-check with the mask set by hand.
+
+### 13.1 The mechanism
+
+- `MkTab(w, h, &rect)` (`rebase.cpp`): the armed rectangle in a table's own elements, the scale found from the
+  table's width (8 chunks, 16 blend tiles, 64 blocks a cell side; G's padding column falls outside every slot).
+  It answers **no** without a mask and with the whole grid armed, and then every function below runs the code it
+  ran before [verified: each change is a branch on it, or a helper that falls back to the old function].
+- `MkKeyIn` / `MkPtIn`: is a keyed entry (linear index) or a point the slot's? Undoing a step (`g_mkBack`: the way
+  back of a round trip, the rollback) it counts where the step puts it, so a key that left the rectangle's index
+  range comes back. This leans on the guard: nothing else stands within one step of a slot [inferred].
+- `MkGateExtra` / `MkSlotShift` / `MkTtShift`: the slot's frame = the whole grid's shift + the slot's extra as it
+  stood at the gate (read at the first ask of a run, before pass T steps the site H table).
+- `g_mkForce`: self-check only. Every pass takes the rectangle path with the whole table as the rectangle.
+
+### 13.2 Per pass
+
+| Pass | Commit | With a mask for part of the grid |
+|---|---|---|
+| Rt chunk table, colour index, column clear | `013742b` | `RotateTab` (RotSub inside the slot's chunks); `Wrapped`, `DroppedChunk`, `NearDropped` test the slot's own entered and leaving strip, so `ColumnClear`, `SeamCompact`, `GkCount` and `GkErase` follow without a change of their own |
+| Rt seam | `013742b` | a stashed record is filed in the slot's frame (`MkSlotShift`); `SeamRestore` gets the slot's frame after the step. `SeamScan` stays a scan of the whole graph |
+| Rt G keys | `013742b` | `GridApply`: only the slot's shoreline keys, reverse-map copies and blocked cells take the step. Part of an ordered tree cannot be re-keyed in place, so the slot's shoreline nodes are unlinked and linked again at their new keys with EA's own primitives (`ShoreAddIn`, as `GkErase` / `GkReinsert` use them); when every key is the slot's they are added in place, as before |
+| Rt, a table that does not fit | `2b8d5fd` | the pass answers 3 and the run rolls back |
+| R-8 tables | `8503adb` | `TtRotIn` per table; descriptor adds for the slot's cells; road keys go round the slot; the grid's own rectangle and `g_ttShift` stand; the step goes into the site H table (`MkShiftStep`); only the models of the slot's cells are written (`TtState::mcell`, `TtModelShift`) |
+| R-8 in pass Rt (`TtGrid`) | `8503adb` | G's cells and layer grids rotate inside the slot; tree cells, key copies, lot shorelines, body seeds and polygon points move when they are the slot's |
+| R-9 gate | `147299c` | `R9Plan` through `mwm::StripPlan` on the rectangle with the slot's terrain frame; `R9InLeaving` the slot's leaving strip; `R9ModelSwap` with the slot's model shift. The grid half, `R9One`, `R9Check` and `R9Undo` work per planned cell: no change. No strip is built ahead or taken (`StripPrebuild`) while part of the grid is armed |
+| re-entry | `6dd69ae` | `WrReenterPlan`: the frame is the slot's terrain frame after the step. Which entries come back follows from the plan |
+| sea | `0d10603` | `SeaStep`: a main tile over another slot's ground is left; a tile's source is looked for among the slot's tiles; the horizon tiles are still rebuilt |
+
+### 13.3 Proof
+
+- **Whole grid = the release pass.** `AtlasRebaseSelfCheck` runs the whole self-check a fifth time with `g_mkForce`
+  (`self-check run 5: the masked passes forced on the whole grid`). Every check that states what the whole-window
+  slide gives (the seam and G checks, the R-8 round trips and its one-way comparison with a world built at the
+  shifted origin, the R-9 gate, build, background build and prebuild) passes through the rectangle code: 1112 of
+  1112. Limit: in that run a key walk takes every key (`MkKeyIn` answers yes), as the whole-window pass does, so the
+  key tests themselves are proved by the two-slot checks, not by run 5. The sea has no forced path; its check arms a
+  slot that holds every tile and gets the whole window's set.
+- **One slot alone, the other untouched** (two-slot fakes, the mask set by hand):
+  - `SelfCheckMaskRt`: 16 x 8 chunks, the west 8 x 8 step 2 chunks. Chunk table and records of the east slot byte
+    for byte; the seam compacts what the slot compacts as a world of its own; the whole-graph scan finds no bad
+    reference; the rollback restores. G: a step that makes the west keys jump over east keys (tree in order
+    again), the reverse map, the blocked buckets, a key that leaves the rectangle and returns, the one-way erase.
+  - `SelfCheckMaskTt`: the 4 x 4 cell fake of `SelfCheckTt` as two slots of 2 x 4. Nine tables equal their snapshot
+    rotated inside the slot; descriptors, models, road keys, the site H table, G's trees; a step of the other slot
+    leaves this slot's entries alone; the inverse restores the terrain hash of the gate.
+  - `SelfCheckMaskR9`: the same fake with EA's builders faked: gate, the item pass with the slot's window, R-8, the
+    strip built and checked, the east slot's cells, descriptors and source keys as before, the rollback.
+  - re-entry (in `SelfCheckWr`) and sea (in `SelfCheckSea`): 3 and 4 checks.
+- Asi rebase self-check 1072 -> 1112, five runs. No change to `mwmaskcore.h` (41 checks, 33 mutants as before).
+
+### 13.4 Our choices in this step
+
+- The primitives carry the mask (`DroppedChunk`, `Wrapped`, ..), not each caller: fewer places to forget.
+- One table for both frames: a slot's extra is the same for the window and the terrain, and it is stepped in pass
+  T. So **a masked slide needs R-8 active** (`TerrainSlide=1`, whole cells); `Session` must refuse it otherwise.
+- A round trip moves a slot's keys by the plain delta, out of the rectangle's index range and back, as the
+  whole-window pass does at the window's edge (so the whole-grid case is equal to it); the tables wrap inside.
+
+### 13.5 Still whole-world, or not read (the gate must keep `-95` until these are in)
+
+1. `Session`: `win` and `IcWindow(0..3)` (§11 step 1). The item passes and the script half follow from it.
+2. `Session`'s commit steps `g_shift` for the whole window (`rebase.cpp`, `g_shift[0] += dx`): a masked slide must
+   leave it. Its refusals to add: a mask for part of the grid without R-8 active; **any whole-window slide while a
+   slot has an extra** (the site H table is live): `R9Plan` and the seam would use one frame for cells of two.
+3. `UhApply` in pass Rt: the world-lot tree, footprint polygons, lot entries (docs/049 §6.1). Not started.
+4. Not read for the mask: `StripBackground` (`rebase-strip-bg.inl`: the pending-cell height answers), the split
+   shape set (`R9SplitShapes`), `rebase-pageshift.inl` (pages written before a slide), the UH passes for effects,
+   scene maps and fog, the Rd walk's window, the task-locals scan.
+5. `SeamRestore` tries every stashed record with the sliding slot's frame; a record of another slot is kept out
+   only by the identity test (same chunk, same offset, same bytes) [inferred: sound, not proved for two slots whose
+   frames are equal].
+6. `MkKeyIn` undoing a step, and the horizon sea tiles, lean on the guard round a slot being empty and at least
+   one step wide: the gate should refuse a step larger than the guard.
+
+### 13.6 Gates of this step
+
+Run at the code head `2b8d5fd` with `S3M_ROOT` = an s3 checkout at `afda8177`. The game was not started.
+
+| Gate | Result |
+|---|---|
+| native build (/W4 /WX), managed build | built |
+| `tools/selftest/*` (25 with a `run.ts`, and `readable`) | all PASS; multiwindow 152 and 55 / 55 mutants, mwmask 41 and 33 / 33 (both as before: this step changed no pure core) |
+| `native/atlas/test-*` (8) | PASS |
+| asi rebase self-check | PASS 1112 (was 1072), **five runs** (run 5: the masked passes forced on the whole grid) |
+| asi meta scope | PASS, 15 self-checks, 1438 guarded globals (was 1157: a fifth rebase run), 0 leaks |
+| asi multi-window | PASS 18 + isolate 24 |
+| `icall-guard-check`, `selfcheck-standdown-check` (11 sites), `swap-target-check` | PASS |
+| `log-formats diff` against the pushed head `fd312a4` | +3 added (`ERROR pass Rt: a routing table ..`, the two `self-check run 5` lines), 0 removed, 0 changed |
+| queue rules (2080 scanned) | 0 break |
+| total | 43 gates, 0 failed |
+
+### 13.7 Game jobs
+
+None new can run: no part of the grid can be armed. M1-M5 of §10 stand, on this head; M2 (the whole grid armed) is
+the one that must show the same slide as M1 now that the passes carry the branches. Add to M1 and M2: the start
+log holds no `ERROR pass Rt: a routing table .. does not fit` line.

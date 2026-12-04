@@ -199,8 +199,10 @@ setup (docs/069 §4).
     run; handoff `docs/handoff/mw2-mask-1204.md`): the armed mask and its gate (`[MultiWindow] Mask=0`), the pure core
     `native/atlas/mwmaskcore.h` (sub-grid rotation, R-9 strip plan of a rectangle, per-cell site H) proved equal to the
     whole-world slide's functions, site H wired, Busy per slot, the R-1 format settled, `InSameSlot` called by the lot
-    pager. The gate arms the whole grid only. Next: the table passes read the rectangle (handoff §11), then the
-    world-lot tree step and a masked run in the self-check.
+    pager. Second step the same day (handoff §13): the table passes read the armed rectangle (pass Rt, R-8, the R-9 gate,
+    re-entry, sea), equal to the whole-window pass on the whole grid (self-check run 5) and run for one slot of a
+    two-slot fake. The gate arms the whole grid only. Next: `Session`'s window and shift commit, the world-lot tree
+    step, who arms (handoff §13.5).
 
 0za. Multi-window MW-4, MW-5, MW-8, MW-6 (in part), MW-10 (first piece) built 2026-12-04, offline only, not run
 (handoff `docs/handoff/mw-next-1204.md`, branch `feature/mw-next-1204`, one commit per package, native MW 6). All default
