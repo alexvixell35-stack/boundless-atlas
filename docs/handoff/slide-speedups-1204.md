@@ -59,6 +59,14 @@ or replace it with the all-ON queue below once the steps land.
    builds (0x68D9E0 from [[0x11D1860]+0x24]), and the detector reads the main cull's own frustum at 0x6F1B1B; startup line
    `SplitRender view: pre-draw sites 4/4, cull detector on, exact catch-up on`; any turn size. Still open [inferred, I-022-148]: a model built by EA's frame update from an already shifted
    object during sim passes O / Rt / M is shifted twice (needs a per-model owner check).
+   **Shadow, reflection and mirror culls: done** (branch `bugfix/slide-shadow-reflect-1204`, docs/022 "Shadow,
+   reflection and mirror culls", V-022-168): the mirror pre-pass (0x6DF907), shadow (0x6EBEBE), reflection (0x6EA2FB) and
+   shadow2 (0x6EC023) culls each catch up the unmoved models in their own frustum before they cull; while the R-set is
+   unfinished the frame runs EA's inline culls (Renderer+0x28F cleared after 0x6EBA90). Also fixes the PR #52 cull stub
+   (jmp entry; it faulted at the first main cull). Queue checks: startup `SplitRender passes: cull sites 4/4 (mirror,
+   shadow, reflection, shadow2), job choice hook on, pass catch-up on`; every `split R passes: frame F culls saw 0 unmoved
+   models`; `Rd passes: unmoved models in mirror / shadow / reflection culls 0` (regexes in docs/022). Needs a game run
+   with shadows on (`culls seen` > 0).
 4. **done** (branch `feature/progressive-fog-gate-1204`, docs/022 §8.8.29 item 5 "Built": `[Rings] FogStages`, self-check `tools/selftest/fog`). **Progressive fog per tile:** general fog -> terrain ready (ground clears, per-lot clouds) -> lot ready (imposter
    under haze before). Reuse `Rings.CloudsUpdate` (mods/atlas/src/Rings.cs ~373, EdgeClouds) and Dalexlol's PR #5
    pixels / progressive fill (`Rings.PxAsk`, `FillLots`, `kWorkFill`). Self-check: stage per tile correct.

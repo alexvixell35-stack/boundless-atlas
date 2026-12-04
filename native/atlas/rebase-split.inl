@@ -26,6 +26,9 @@ struct SplitCost { double sSimMs, sMainMs, rMs, rFirstMs, holdMs, uhMs; int rFra
   // §8.8.29 "No stale model at draw": frames drawn while the R-set was unfinished, in-view unmoved models they showed (must
   // be 0), the most in one frame, frames whose cull frustum was not seen, models written ahead of their chunk
   int viewFrames, viewStale, viewMaxStale, viewUntested, viewAhead;
+  // the same for the culls with their own cameras (mirror pre-pass, shadow, reflection, second shadow; kinds PK_*): unmoved
+  // models they saw (must be 0), the most in one frame, per kind, culls seen, models the pass catch-up wrote, inline frames
+  int passStale, passMaxStale, passKind[5], passCulls, passAhead, passInline;
   long bornFx, bornFog; int gateList; };   // I-022-145 late start: effects / fog made since the S commit; 1 gate list used
 // §8.8.29 item 5 (NoBlackLayer): without a frustum (view test off), "in view" = within this many metres of the camera point
 static const float kViewM = 150.0f;
@@ -132,6 +135,11 @@ static void SplitEnd(const char* why) {
         g_sc.cModels, g_sc.cMs, g_sc.uhLate ? "no" : "yes",
         g_sc.viewLate && g_sc.uhLate ? "models, effects + fog" : g_sc.viewLate ? "models" : g_sc.uhLate ? "effects + fog" : "none",
         g_sc.viewStale, g_sc.viewFrames, g_sc.viewMaxStale, g_sc.viewUntested, g_sc.viewAhead);
+  if (g_r.nDirs == 1)
+    Log("Rd passes: unmoved models in mirror / shadow / reflection culls %d over %d frames (max %d; mirror %d, shadow %d, reflection %d, shadow2 %d; culls seen %d), "
+        "moved ahead by the pass catch-up %d, inline cull frames %d",
+        g_sc.passStale, g_sc.viewFrames, g_sc.passMaxStale, g_sc.passKind[1], g_sc.passKind[2], g_sc.passKind[3], g_sc.passKind[4], g_sc.passCulls,
+        g_sc.passAhead, g_sc.passInline);
   if (g_rWait) SplitKeepList();   // the waiting gate prints the cost line and frees the run
   else { CostLine(g_rRes); if (g_r.items[PS_V] != g_items[3]) free(g_r.items[PS_V]); FreeRun(); }   // a commit-frame list is g_items[3]
   g_passMask = (1 << PS_N) - 1;
@@ -216,6 +224,7 @@ static int SplitBegin(RunState& r) {
   if (r.nDirs == 1 && !r.camSkip) { g_camX -= r.d[0][0]; g_camZ -= r.d[0][1]; }
   g_sc.rChunks = 0; g_sc.rMis = 0; g_sc.viewLate = 0; g_sc.viewNear = -1;
   g_sc.viewFrames = g_sc.viewStale = g_sc.viewMaxStale = g_sc.viewUntested = g_sc.viewAhead = 0;
+  g_sc.passStale = g_sc.passMaxStale = g_sc.passCulls = g_sc.passAhead = g_sc.passInline = 0; memset(g_sc.passKind, 0, sizeof g_sc.passKind);
   g_sc.born = 0; g_sc.bornFx = g_sc.bornFog = 0;
   // I-022-145: a late start (no commit frame) with the S commit's gate list: a model not in it was placed since, in the new
   // frame (script tail, EA streaming): kept as born (never written, a rollback moves it back by the step), as SplitRelist
@@ -330,11 +339,48 @@ static void SplitViewTick(RunState& r, DWORD f) {
   st.ms += g_now() - ps;
   g_sc.viewAhead += k - r.cursor; r.cursor = k;
 }
+// §8.8.29 case 2b (docs/022 "Shadow, reflection and mirror culls"): the culls with their own cameras [verified, capstone,
+// Steam 1.67; roles per the modernization repo docs/46, names inferred]. Each builds its frustum with the same
+// 0x68D9E0 right before its cull, from a camera it does not share with the main view:
+//   PK_RTT     0x6DF907 in SceneCullFilter_Render 0x6DF8E0 <- pre-pass 0x6DFEC0 (planar reflection render-to-texture, e.g.
+//              mirrors [inferred: shares the reflection helper 0x6DF560 with 0x6EDC70]) <- Renderer_BeginFrame 0x6EBC62, main
+//              thread, every frame with !Renderer+0x2A2, after the pre-draw hook
+//   PK_SHADOW  0x6EBEBE in Renderer_CullShadowView 0x6EBE30: camera +0x2C fitted to the view in the same call (0x723BE0)
+//   PK_REFL    0x6EA2FB in Renderer_CullReflectionView 0x6EA260: camera +0x30, set by 0x6EDC70 in Renderer_DrawScene
+//   PK_SHADOW2 0x6EC023 in Renderer_CullShadow2View 0x6EBF50: camera +0x34 fitted in the same call (0x723BE0)
+// The last three are frame jobs (310 / 314 / 320) submitted by Renderer_BeginFrame when Renderer+0x28F (= +0x26C threaded
+// render and the jobs made, Renderer_ChooseFrameJobs 0x6EBA90) is set, else run inline on the main thread in
+// Renderer_DrawScene 0x6F3F90 (shadow, main, reflection, shadow2, sort, then the draws). Their cameras do not exist before
+// the cull (fitted in the job, or set after the submit), so no pre-draw frustum can cover them; and a model write from a
+// job thread would race the other culls. So while the R-set is unfinished the job choice hook (0x6EBC71, right after
+// 0x6EBA90 returns) clears +0x28F for that frame when one of the three is on: EA's own inline mode (every reader of
+// +0x28F, EndFrame's waits included, takes the inline path [verified: 0x6E8839, 0x6ED0C0, 0x6F102C, 0x6F14A0, 0x6F1F0F,
+// 0x6F3C93, 0x6F3D33, 0x6F3FAE]); the next frame's 0x6EBA90 sets it again. Then every pass cull runs on the main thread
+// and its frustum hook writes, before that cull, every unmoved model whose stale or moved place is in the pass's own
+// frustum (SplitViewTick on that frustum), then counts what the cull sees. A model written by a later pass had neither
+// place in any earlier frustum (that pass would have written it), so no earlier cull's result changes.
+enum { PK_MAIN, PK_RTT, PK_SHADOW, PK_REFL, PK_SHADOW2, PK_N };
+static const DWORD kPassSite[PK_N] = { 0x006F1B1B, 0x006DF907, 0x006EBEBE, 0x006EA2FB, 0x006EC023 };
+static const DWORD kChooseSite = 0x006EBC71, kChooseFn = 0x006EBA90;   // `call 0x6EBA90` in Renderer_BeginFrame, ecx = esi = Renderer
+static int g_passP;                      // 1: the four pass sites and the job choice hooked (the pass catch-up runs)
+static bool g_passCatch = true;          // self-check mutation only (false = detector alone)
 // detector state: armed by the pre-draw hook (g_dFrame: its frame), read and cleared at the next frame-begin
 static LONG g_dFrame;
-static volatile LONG g_dArm, g_dBusy, g_dSt, g_dUn, g_dCalls, g_dFault;
+static volatile LONG g_dArm, g_dBusy, g_dSt, g_dUn, g_dCalls, g_dFault, g_pSt[PK_N], g_pCalls[PK_N], g_pInline;
+static volatile DWORD g_dLastF; static volatile LONG g_dLastK;   // the last cull seen (the stub self-check)
 static void AtomMax(volatile LONG* p, LONG v) { LONG o; while ((o = *p) < v && InterlockedCompareExchange(p, v, o) != o) {} }
-static void __cdecl SplitCullSeen(DWORD f) {
+// a pass cull's frustum, main thread, R-set unfinished: write the unmoved models in it before the cull reads them
+static void SplitPassCatch(DWORD f) {
+  __try {
+    RunState& r = g_r; const int c0 = r.cursor;
+    SplitViewTick(r, f);
+    if (r.cursor > c0) { ModelCheck(0, c0, r.cursor); g_sc.passAhead += r.cursor - c0; }
+  }
+  __except (Fault("split R pass view", GetExceptionInformation())) { g_rPreLive = false; g_rDamaged++; Log("RESULT FAIL split R pass view fault (damaged; do not save)"); }
+}
+static void __cdecl SplitCullSeen(DWORD f, int kind) {
+  g_dLastF = f; g_dLastK = kind;
+  if (kind != PK_MAIN && f && g_passCatch && g_passP && (g_rPreLive || g_rq == 2) && ViewExact() && g_isMain()) SplitPassCatch(f);
   if (!g_dArm) return;
   InterlockedIncrement(&g_dBusy);
   if (g_dArm) {
@@ -346,10 +392,20 @@ static void __cdecl SplitCullSeen(DWORD f) {
         un++;
         if (DrawnAt(f, it, 0, 0)) st++;
       }
-      AtomMax(&g_dSt, st); AtomMax(&g_dUn, un); InterlockedIncrement(&g_dCalls);
+      if (kind == PK_MAIN) { AtomMax(&g_dSt, st); AtomMax(&g_dUn, un); InterlockedIncrement(&g_dCalls); }
+      else { AtomMax(&g_pSt[kind], st); InterlockedIncrement(&g_pCalls[kind]); }
     } __except (EXCEPTION_EXECUTE_HANDLER) { InterlockedIncrement(&g_dFault); }
   }
   InterlockedDecrement(&g_dBusy);
+}
+// right after Renderer_ChooseFrameJobs (main thread, R = the renderer): the pass culls of this frame run inline
+static void __cdecl SplitJobsTick(DWORD R) {
+  if (!R || !g_passCatch || !g_passP || !(g_rPreLive || g_rq == 2) || !ViewExact() || !g_isMain()) return;
+  __try {
+    volatile BYTE* b = (volatile BYTE*)(DWORD_PTR)R;
+    if (!b[0x28F] || !(b[0x28E] || RD(R + 0x294) || b[0x29C])) return;   // inline already, or no pass job this frame
+    b[0x28F] = 0; g_sc.passInline++; g_pInline = 1;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 // frame-begin: the frame the pre-draw hook armed is drawn; its count goes to the line and the summary
 static void SplitViewFlush() {
@@ -360,6 +416,11 @@ static void SplitViewFlush() {
   const int stale = g_dSt, un = g_dUn; const bool seen = g_dCalls > 0 && !g_dFault;
   g_sc.viewFrames++; g_sc.viewStale += stale; if (stale > g_sc.viewMaxStale) g_sc.viewMaxStale = stale; if (!seen) g_sc.viewUntested++;
   Log("split R view: frame %ld drawn with %d in-view models unmoved (unmoved %d, frustum %s)", fr, stale, un, seen ? "yes" : "no");
+  int ps = 0, pc = 0;
+  for (int k = PK_RTT; k < PK_N; k++) { ps += g_pSt[k]; pc += g_pCalls[k]; g_sc.passKind[k] += g_pSt[k]; }
+  g_sc.passStale += ps; g_sc.passCulls += pc; if (ps > g_sc.passMaxStale) g_sc.passMaxStale = ps;
+  Log("split R passes: frame %ld culls saw %d unmoved models (mirror %ld, shadow %ld, reflection %ld, shadow2 %ld; culls %d, inline %s)",
+      fr, ps, g_pSt[PK_RTT], g_pSt[PK_SHADOW], g_pSt[PK_REFL], g_pSt[PK_SHADOW2], pc, g_pInline ? "yes" : "no");
 }
 // right before Renderer_BeginFrame (main thread): the exact catch-up, then the detector is armed for this frame's culls
 static void SplitDrawTick() {
@@ -368,7 +429,7 @@ static void SplitDrawTick() {
     RunState& r = g_r; const int c0 = r.cursor;
     if (ViewExact()) SplitViewTick(r, g_drawF());
     if (r.cursor > c0) ModelCheck(0, c0, r.cursor);
-    if (!g_dArm) { g_dSt = g_dUn = g_dCalls = g_dFault = 0; g_dFrame = g_frame(); InterlockedExchange(&g_dArm, 1); }
+    if (!g_dArm) { g_dSt = g_dUn = g_dCalls = g_dFault = g_pInline = 0; for (int k = 0; k < PK_N; k++) g_pSt[k] = g_pCalls[k] = 0; g_dFrame = g_frame(); InterlockedExchange(&g_dArm, 1); }
   }
   __except (Fault("split R view", GetExceptionInformation())) { g_rPreLive = false; g_rDamaged++; Log("RESULT FAIL split R view fault (damaged; do not save)"); }
 }
@@ -514,7 +575,17 @@ static DWORD FakeViewF() { return 0x1234; }
 static bool FakeInView(DWORD f, const float* s) { return f == 0x1234 && s[0] >= 300.0f && s[3] > 0.0f; }   // half-space x >= 300
 static bool FakeInSlab(DWORD f, const float* s) { return f == 0x1234 && s[0] >= 300.0f && s[0] <= 400.0f && s[3] > 0.0f; }
 static float g_fkLo, g_fkHi;   // §8.8.29 case 2: a view slab in x that moves per frame (camera turn); the sphere radius counts
-static bool FakeInSlabR(DWORD f, const float* s) { return f == 0x1234 && s[0] + s[3] >= g_fkLo && s[0] - s[3] <= g_fkHi; }
+static float g_fkP[PK_N][2];   // §8.8.29 case 2b: each pass cull's own slab (frustum 0x2000 + kind)
+// the stub self-check's stand-ins: 0x68D9E0 (thiscall, one arg, ret 4) and 0x6EBA90 (thiscall, no arg)
+static volatile DWORD g_ffEcx, g_ffArg, g_ffEspIn, g_ffEspOut, g_ffEsi;
+static void __fastcall FakeFr(DWORD ecx, DWORD, DWORD arg) { g_ffEcx = ecx; g_ffArg = arg; }
+static void HookRel(BYTE* p, DWORD to); static int HookCullSite(DWORD site, DWORD frFn, int kind); static int HookJobChoice(DWORD site, DWORD fn);
+static void __fastcall FakeChoose(DWORD ecx, DWORD) { ((BYTE*)(DWORD_PTR)ecx)[0x28F] = 1; ((BYTE*)(DWORD_PTR)ecx)[0x28E] = 1; }
+static bool FakeInSlabR(DWORD f, const float* s) {
+  const float* b = f == 0x1234 ? NULL : f > 0x2000 && f < 0x2000 + PK_N ? g_fkP[f - 0x2000] : NULL;
+  if (f == 0x1234) return s[0] + s[3] >= g_fkLo && s[0] - s[3] <= g_fkHi;
+  return b && s[0] + s[3] >= b[0] && s[0] - s[3] <= b[1];
+}
 // §8.8.29 step 3 + §8.8.38: the fake R-9 background slice (SplitTick runs it before the R-set start on the same hook) makes
 // one scene model in the fake SOM at its new-frame place, as a strip slice, park restore or page-in would
 static BYTE* g_fsModel; static DWORD g_fsSom;
@@ -672,18 +743,29 @@ static void SelfCheckSplit() {
     // frame's slab. Pass 0: 0 in every frame (commit frame, S verify window, every chunk), detector = truth = 0, result
     // equals the serial pass V. Pass 1 (catch-up off) and pass 2 (mutation: the pre-draw hook sees the last drawn frame's
     // slab, the PR #43 design): the turn shows stale models and the detector counts exactly them.
+    // §8.8.29 case 2b: every frame also runs the pass culls with their own slabs, in EA's order (mirror pre-pass in
+    // BeginFrame, the job choice, then inline shadow, main, reflection, shadow2). Truth per pass cull: gate models still at
+    // their gate value in that cull's slab when it runs. Pass 0: 0 in every pass cull, every frame inline. Pass 3
+    // (mutation: the pass catch-up off): the pass culls see unmoved models and the detector counts exactly them.
     {
       static const float slab[6][2] = { { 300, 400 }, { 110, 170 }, { 440, 510 }, { 200, 260 }, { 350, 420 }, { 120, 500 } };
-      g_inView = FakeInSlabR; g_uhScene = 0; g_noBlack = 1; const int dp = g_drawP; DWORD (*df)() = g_drawF; g_drawP = 1; g_drawF = FakeViewF;
-      for (int pass = 0; pass < 3; pass++) {
-        g_viewCatch = pass != 1;
+      g_inView = FakeInSlabR; g_uhScene = 0; g_noBlack = 1; const int dp = g_drawP, pp = g_passP; DWORD (*df)() = g_drawF; g_drawP = 1; g_passP = 1; g_drawF = FakeViewF;
+      static const float pslab[6][2] = { { 10, 40 }, { 60, 90 }, { 180, 200 }, { 270, 290 }, { 470, 490 }, { 140, 160 } };   // pass cameras: narrow, elsewhere
+      BYTE* fakeR = Z(0x400);
+      for (int pass = 0; pass < 5; pass++) {   // 3, 4: with the pass culls (3 = their catch-up off)
+        g_viewCatch = pass != 1; g_passCatch = pass != 3; const bool pc = pass >= 3;
         plan(1); g_sc = SplitCost(); g_rRetried = 0; g_rPre = false; free(g_items[3]); g_items[3] = (Item*)calloc(1, sizeof(Item)); g_r.items[PS_V] = g_items[3];
-        const LONG dm0 = g_rDamaged; int cur = 0, prev = 0, truth = 0, frames = 0;
+        const LONG dm0 = g_rDamaged; int cur = 0, prev = 0, truth = 0, frames = 0, truthP = 0, truthK[PK_N] = {}, inl = 0;
         auto view = [&](int k) { g_fkLo = slab[k][0]; g_fkHi = slab[k][1]; };
-        auto draw = [&]() {   // pre-draw hook, then the cull with this frame's slab
+        auto inSlab = [&](const float* sl) { int t = 0; for (int i = 0; i < NM; i++) { const float x = gate[2 * i]; t += x < 512.0f && gateAt(i) && x + kViewR >= sl[0] && x - kViewR <= sl[1]; } return t; };
+        auto passCull = [&](int k) { g_fkP[k][0] = pslab[(cur + k) % 6][0]; g_fkP[k][1] = pslab[(cur + k) % 6][1]; SplitCullSeen(0x2000 + k, k); const int t = inSlab(g_fkP[k]); truthP += t; truthK[k] += t; };
+        auto draw = [&]() {   // pre-draw hook, the mirror pre-pass, the job choice, then the inline culls with this frame's slabs
           view(pass == 2 ? prev : cur); SplitDrawTick();
-          view(cur); SplitCullSeen(0x1234); frames++;
-          for (int i = 0; i < NM; i++) { const float x = gate[2 * i]; truth += x < 512.0f && gateAt(i) && x + kViewR >= slab[cur][0] && x - kViewR <= slab[cur][1]; }
+          view(cur); if (pc) passCull(PK_RTT);
+          if (pc) { fakeR[0x28F] = 1; fakeR[0x28E] = 1; SplitJobsTick(A(fakeR)); inl += fakeR[0x28F] == 0; }
+          if (pc) passCull(PK_SHADOW);
+          SplitCullSeen(0x1234, PK_MAIN); frames++; truth += inSlab(slab[cur]);
+          if (pc) { passCull(PK_REFL); passCull(PK_SHADOW2); }
           prev = cur; cur = (cur + 1) % 6;
         };
         view(cur); g_commitR = 1; SplitCommitFrame(); g_commitR = 0; draw();   // the commit frame (S job at step 4)
@@ -691,15 +773,55 @@ static void SelfCheckSplit() {
         InterlockedExchange(&g_rq, 1); int ticks = 0;
         while (g_rq && ticks < 2000) { SplitTick(); ticks++; if (g_rq) draw(); }
         bool same = true; for (int i = 0; i < NM; i++) same &= movedAt(i);
-        Log("self-check view turn pass %d: drawn stale %d, detector %d, frames %d / %d, ahead %d, same %d, ticks %d", pass, truth, g_sc.viewStale, frames, g_sc.viewFrames, g_sc.viewAhead, (int)same, ticks);
+        Log("self-check view turn pass %d: drawn stale %d, detector %d, frames %d / %d, ahead %d, same %d, ticks %d; pass culls: stale %d (mirror %d, shadow %d, reflection %d, shadow2 %d), detector %d (%d %d %d %d), culls %d, pass ahead %d, inline %d / %d",
+            pass, truth, g_sc.viewStale, frames, g_sc.viewFrames, g_sc.viewAhead, (int)same, ticks, truthP, truthK[1], truthK[2], truthK[3], truthK[4],
+            g_sc.passStale, g_sc.passKind[1], g_sc.passKind[2], g_sc.passKind[3], g_sc.passKind[4], g_sc.passCulls, g_sc.passAhead, g_sc.passInline, inl);
+        const bool kindsEq = truthK[1] == g_sc.passKind[1] && truthK[2] == g_sc.passKind[2] && truthK[3] == g_sc.passKind[3] && truthK[4] == g_sc.passKind[4];
         if (pass == 0)
           Chk(!g_rq && g_rDamaged == dm0 && same && truth == 0 && g_sc.viewStale == 0 && g_sc.viewFrames == frames && g_sc.viewUntested == 0 && frames >= 3 && g_sc.viewAhead > 0,
               "no stale model at draw: the view jumps every frame (90 / 180 degree turns), every drawn frame shows 0 in-view unmoved models, result equals the serial pass V");
-        else
+        else if (pass == 4) {
+          Chk(!g_rq && same && truthP == 0 && g_sc.passStale == 0 && kindsEq && g_sc.passCulls == 4 * frames && frames >= 2 && g_sc.passAhead > 0 && g_sc.passInline == frames && inl == frames && truth == 0 && g_sc.viewStale == 0 && g_rDamaged == dm0,
+              "no stale model in mirror, shadow and reflection culls: every pass cull of every frame sees 0 unmoved models (own frustum, inline), result equals the serial pass V");
+        } else if (pass == 3) {
+          Chk(!g_rq && same && truth == 0 && g_sc.viewStale == 0 && truthP > 0 && g_sc.passStale == truthP && kindsEq && g_sc.passInline == 0 && inl == 0,
+              "no stale model in mirror, shadow and reflection culls: without the pass catch-up those culls see unmoved models and the detector counts them per kind (mutation)");
+        } else
           Chk(!g_rq && same && truth > 0 && g_sc.viewStale == truth && g_sc.viewFrames == frames,
               pass == 1 ? "no stale model at draw: without the catch-up the turn shows stale models and the detector counts them (contrast)"
                         : "no stale model at draw: a catch-up on the last drawn frame's view (PR #43) shows stale models on a fast turn and the detector counts them (mutation)");
         free(g_items[3]); g_items[3] = NULL; ResetRun(); reset();
+      }
+      { // the cull-site and job-choice stubs on fake code (HookPut enters by jmp): the camera arg reaches the 0x68D9E0 stand-in
+        // with ecx = the frustum, the detector gets (frustum, kind), the stack is balanced; the job choice stub calls the
+        // stand-in of 0x6EBA90, then hands esi (the renderer) to SplitJobsTick, which clears +0x28F only while unfinished
+        BYTE* code = (BYTE*)VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        BYTE* fr2 = Z(0x400); bool ok = code && fr2;
+        if (ok) {
+          BYTE* p = code; const DWORD frA = 0x2002, arg = 0x5A5A1234;
+          *p++ = 0x89; *p++ = 0x25; *(DWORD*)p = A(&g_ffEspIn); p += 4;
+          *p++ = 0x68; *(DWORD*)p = arg; p += 4;
+          *p++ = 0xB9; *(DWORD*)p = frA; p += 4;
+          const DWORD site1 = A(p); *p = 0xE8; HookRel(p, A(&FakeFr)); p += 5;
+          *p++ = 0x89; *p++ = 0x25; *(DWORD*)p = A(&g_ffEspOut); p += 4; *p++ = 0xC3;
+          p = code + 64;
+          *p++ = 0x56; *p++ = 0xBE; *(DWORD*)p = A(fr2); p += 4; *p++ = 0x8B; *p++ = 0xCE;
+          const DWORD site2 = A(p); *p = 0xE8; HookRel(p, A(&FakeChoose)); p += 5;
+          *p++ = 0x89; *p++ = 0x35; *(DWORD*)p = A(&g_ffEsi); p += 4; *p++ = 0x5E; *p++ = 0xC3;
+          const bool h1 = HookCullSite(site1, A(&FakeFr), PK_SHADOW) == 1, h2 = HookJobChoice(site2, A(&FakeChoose)) == 1;
+          g_rPreLive = false; InterlockedExchange(&g_rq, 0); g_r.items[PS_V] = NULL; g_r.n[PS_V] = 0;
+          for (int k = 0; k < PK_N; k++) g_pCalls[k] = 0;
+          g_dArm = 1; g_dLastF = 0; g_dLastK = -1; ((void(__cdecl*)())(DWORD_PTR)A(code))(); g_dArm = 0;
+          Chk(h1 && g_ffEcx == frA && g_ffArg == arg && g_ffEspIn == g_ffEspOut && g_dLastF == frA && g_dLastK == PK_SHADOW && g_pCalls[PK_SHADOW] == 1,
+              "pass cull stub (jmp entry): the camera arg and frustum reach 0x68D9E0, the frustum and kind reach the detector, stack balanced");
+          const int vok = g_viewOk; g_viewOk = 1; g_fakeIsMain = true; g_passCatch = true;
+          ((void(__cdecl*)())(DWORD_PTR)A(code + 64))(); const bool idle = fr2[0x28F] == 1;
+          g_rPreLive = true; ((void(__cdecl*)())(DWORD_PTR)A(code + 64))(); const bool live = fr2[0x28F] == 0 && g_pInline == 1 && g_ffEsi == A(fr2);
+          g_rPreLive = false; g_viewOk = vok; g_sc = SplitCost(); g_pInline = 0;
+          Chk(h2 && idle && live, "job choice stub: renderer +0x28F cleared after 0x6EBA90 only while the R-set is unfinished (EA's inline culls), registers kept");
+        } else Chk(false, "pass cull stub: no executable page for the stub self-check");
+        if (code) VirtualFree(code, 0, MEM_RELEASE);
+        _aligned_free(fr2);
       }
       { // EA's bound sphere (+0x70) counts at the tested place: a model whose position is out of view but whose sphere reaches in
         BYTE* bm = Z(0x220); RF(A(bm) + 0xB0) = 50.0f; RF(A(bm) + 0xB8) = 200.0f; RF(A(bm) + 0x70) = 330.0f; RF(A(bm) + 0x78) = 200.0f;
@@ -708,7 +830,7 @@ static void SelfCheckSplit() {
         Chk(!a && b && !c, "no stale model at draw: EA's bound sphere +0x70 is tested at the place (in view there, out once moved past the view)");
         _aligned_free(bm);
       }
-      g_viewCatch = true; g_drawP = dp; g_drawF = df;
+      g_viewCatch = true; g_passCatch = true; g_drawP = dp; g_passP = pp; g_drawF = df; _aligned_free(fakeR);
       // the view functions' bytes differ (no frustum ever): the rest is written in the first chunk, nothing drawn stale
       const int vok = g_viewOk; DWORD (*vf1)() = g_viewF; g_viewOk = 0; g_viewF = []() -> DWORD { return 0; }; g_noBlack = 0;
       plan(1); g_sc = SplitCost(); g_rRetried = 0; g_rPre = false; free(g_items[3]); g_items[3] = (Item*)calloc(1, sizeof(Item)); g_r.items[PS_V] = g_items[3];
@@ -801,28 +923,49 @@ static int HookBefore(DWORD site, DWORD callee, void (*fn)()) {
 static int SplitHookInstall() { return HookBefore(kFrameSite, kFrameCallee, SplitTick); }
 // §8.8.29 case 2 pre-draw sites: every call of Renderer_BeginFrame 0x6EBB70 (MainLoop 0xECAAE9, Frame_RenderCallback
 // 0xECA047 (video capture), the window-message frame 0xECA2D4, the scene window 0x7EBBBD; all main thread [verified
-// callers: capstone call scan, Steam 1.67; threads per docs/041]). The cull site: 0x6F1B1B `call 0x68D9E0` (ecx = the
-// cull's frustum, one arg, ret 4) in Renderer_CullMainView 0x6F1B00; its stub: push ecx; push [esp+8]; call 0x68D9E0;
-// pop ecx; pushfd; pushad; push ecx; call SplitCullSeen; add esp, 4; popad; popfd; ret 4.
-static const DWORD kBeginFrame = 0x006EBB70, kDrawSites[4] = { 0x00ECAAE9, 0x00ECA047, 0x00ECA2D4, 0x007EBBBD }, kCullSite = 0x006F1B1B;
-static int SplitDrawHookInstall(int* cull) {
+// callers: capstone call scan, Steam 1.67; threads per docs/041]). The cull sites (kPassSite: the main cull 0x6F1B1B in
+// Renderer_CullMainView 0x6F1B00 and the four pass culls above) are each `call 0x68D9E0` (ecx = the cull's frustum, one
+// arg, ret 4). HookPut enters a stub by jmp, so [esp] is that arg: push ecx; push [esp+4]; call 0x68D9E0; pop ecx;
+// add esp, 4 (the arg the site's call pops); pushfd; pushad; push kind; push ecx; call SplitCullSeen; add esp, 8; popad;
+// popfd; jmp site + 5. (The PR #52 stub was written for a call entry: push [esp+8] and ret 4 under a jmp entry passed the
+// wrong camera and returned into the arg; the stub self-check below runs the stubs on fake code.)
+static const DWORD kBeginFrame = 0x006EBB70, kDrawSites[4] = { 0x00ECAAE9, 0x00ECA047, 0x00ECA2D4, 0x007EBBBD };
+static BYTE* StubAlloc() { return (BYTE*)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE); }
+static int HookCullSite(DWORD site, DWORD frFn, int kind) {
+  if (!CallAt(site, frFn)) return 0;
+  BYTE* stub = StubAlloc(); if (!stub) return 0;
+  BYTE* p = stub;
+  *p++ = 0x51; *p++ = 0xFF; *p++ = 0x74; *p++ = 0x24; *p++ = 0x04;
+  *p = 0xE8; HookRel(p, frFn); p += 5;
+  *p++ = 0x59; *p++ = 0x83; *p++ = 0xC4; *p++ = 0x04; *p++ = 0x9C; *p++ = 0x60; *p++ = 0x6A; *p++ = (BYTE)kind; *p++ = 0x51;
+  *p = 0xE8; HookRel(p, (DWORD)(DWORD_PTR)&SplitCullSeen); p += 5;
+  *p++ = 0x83; *p++ = 0xC4; *p++ = 0x08; *p++ = 0x61; *p++ = 0x9D;
+  *p = 0xE9; HookRel(p, site + 5); p += 5;
+  return HookPut(site, stub, 64);
+}
+// the job choice site: call 0x6EBA90 (ecx = esi = Renderer); pushfd; pushad; push esi; call SplitJobsTick; add esp, 4;
+// popad; popfd; jmp site + 5
+static int HookJobChoice(DWORD site, DWORD fn) {
+  if (!CallAt(site, fn)) return 0;
+  BYTE* stub = StubAlloc(); if (!stub) return 0;
+  BYTE* p = stub;
+  *p = 0xE8; HookRel(p, fn); p += 5;
+  *p++ = 0x9C; *p++ = 0x60; *p++ = 0x56;
+  *p = 0xE8; HookRel(p, (DWORD)(DWORD_PTR)&SplitJobsTick); p += 5;
+  *p++ = 0x83; *p++ = 0xC4; *p++ = 0x04; *p++ = 0x61; *p++ = 0x9D;
+  *p = 0xE9; HookRel(p, site + 5); p += 5;
+  return HookPut(site, stub, 64);
+}
+// returns the pre-draw sites hooked; *cull = main cull detector, *passes = pass cull sites hooked (of 4), *choice = job choice
+static int SplitDrawHookInstall(int* cull, int* passes, int* choice) {
   int n = 0;
   const bool fr = Readable(kCullFrFn, 12) && !memcmp((const void*)(DWORD_PTR)kCullFrFn, kCullFrBytes, 12)
                 && Readable(kViewSphereFn, 9) && !memcmp((const void*)(DWORD_PTR)kViewSphereFn, kViewSphereBytes, 9);
   for (int i = 0; i < 4; i++) n += HookBefore(kDrawSites[i], kBeginFrame, SplitDrawTick);
-  *cull = 0;
-  if (CallAt(kCullSite, kCullFrFn)) {
-    BYTE* stub = (BYTE*)VirtualAlloc(NULL, 48, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-    if (stub) {
-      BYTE* p = stub;
-      *p++ = 0x51; *p++ = 0xFF; *p++ = 0x74; *p++ = 0x24; *p++ = 0x08;
-      *p = 0xE8; HookRel(p, kCullFrFn); p += 5;
-      *p++ = 0x59; *p++ = 0x9C; *p++ = 0x60; *p++ = 0x51;
-      *p = 0xE8; HookRel(p, (DWORD)(DWORD_PTR)&SplitCullSeen); p += 5;
-      *p++ = 0x83; *p++ = 0xC4; *p++ = 0x04; *p++ = 0x61; *p++ = 0x9D; *p++ = 0xC2; *p++ = 0x04; *p++ = 0x00;
-      *cull = HookPut(kCullSite, stub, 48);
-    }
-  }
+  *cull = HookCullSite(kPassSite[PK_MAIN], kCullFrFn, PK_MAIN);
+  *passes = 0; for (int k = PK_RTT; k < PK_N; k++) *passes += HookCullSite(kPassSite[k], kCullFrFn, k);
+  *choice = HookJobChoice(kChooseSite, kChooseFn);
   g_drawP = n == 4 && fr;
+  g_passP = g_drawP && *passes == PK_N - 1 && *choice;
   return n;
 }

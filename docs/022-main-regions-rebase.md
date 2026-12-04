@@ -3184,7 +3184,7 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
   the cull site was not seen that frame). Working = N 0 on every line and `at draw: in-view unmoved 0` on the `Rd view`
   line. Startup: `SplitRender view: pre-draw sites 4/4, cull detector on|off, exact catch-up on|off`; with fewer than 4
   sites, or `0x68D9E0` / `0x68D130` bytes not as expected, the rest of the R-set is written at the first frame-begin (one
-  longer frame, never drawn stale). Not covered [inferred]: shadow / reflection passes cull with their own light cameras
+  longer frame, never drawn stale). Not covered [inferred; closed below in "Shadow, reflection and mirror culls"]: shadow / reflection passes cull with their own light cameras
   (`0x6EBE30`, `0x6EA260`, `0x6EBF50`): a stale off-screen model could cast a stale shadow for a frame; the detector reads
   the main cull only. Self-check: `no stale model at draw: the view jumps every frame (90 / 180 degree turns), every drawn
   frame shows 0 in-view unmoved models, result equals the serial pass V`; contrasts `without the catch-up ...` and
@@ -3200,6 +3200,64 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
   a model, effect or fog record that was not listed at the end of the main S job [verified in code + self-check; closes
   I-022-145]. I-022-148 a model built by EA's frame update from an already shifted object during the sim passes O / Rt / M
   is shifted twice [inferred, open].
+  **Shadow, reflection and mirror culls (built 2026-12-04, branch `bugfix/slide-shadow-reflect-1204`; offline, no game
+  run; SplitRender=1, no new switch).** Closes the "Not covered" note above. These culls use their own cameras. Each one
+  builds its frustum with the same `0x68D9E0` right before it culls [verified, capstone, Steam 1.67; pass roles from the
+  modernization repo docs/46 and docs/48, inferred from texture names and the light fit]:
+
+  | Kind | Frustum site | Function | Camera | When, thread |
+  |---|---|---|---|---|
+  | mirror | `0x6DF907` | `SceneCullFilter_Render 0x6DF8E0` <- pre-pass `0x6DFEC0` (render-to-texture; shares the reflection helper `0x6DF560` with `0x6EDC70`, so a planar reflection such as mirrors [inferred]) | its argument | inside `Renderer_BeginFrame` (`0x6EBC62`, when `!Renderer+0x2A2`), main thread, after our pre-draw hook |
+  | shadow | `0x6EBEBE` | `Renderer_CullShadowView 0x6EBE30` | `+0x2C`, fitted to the view in the same call (`Shadow_FitLightCamera 0x723BE0`, hysteresis in globals `0x11D2FD0` / `0x115B8E0`) | job 310 or inline |
+  | reflection | `0x6EA2FB` | `Renderer_CullReflectionView 0x6EA260` | `+0x30`, written by `0x6EDC70` at the start of `Renderer_DrawScene 0x6F3F90`, after the job submit | job 314 or inline |
+  | shadow2 | `0x6EC023` | `Renderer_CullShadow2View 0x6EBF50` | `+0x34`, fitted in the same call (`0x723BE0`) | job 320 or inline |
+
+  The three job culls run on job threads when `Renderer+0x28F` is set (`Renderer_ChooseFrameJobs 0x6EBA90` sets it from
+  `+0x26C` threaded render and the jobs being made). Otherwise they run inline on the main thread in `Renderer_DrawScene`
+  (shadow, main, reflection, shadow2, sort, then the draws) [verified]. So their cameras do not exist yet at our pre-draw
+  hook (they are fitted inside the cull, or set after the submit). A model write from a job thread would race the other
+  culls and the main draw.
+  Fix: (1) A job choice hook at `0x6EBC71` (right after `0x6EBA90` returns; ecx = esi = Renderer): while the R-set is
+  unfinished and a pass job is on (`+0x28E`, `+0x294` or `+0x29C`), it clears `+0x28F` for that frame. That is EA's own
+  inline mode: every reader of `+0x28F` takes the inline path, EndFrame's job waits included (`0x6E8839`, `0x6ED0C0`,
+  `0x6F102C`, `0x6F14A0`, `0x6F1F0F`, `0x6F3C93`, `0x6F3D33`, `0x6F3FAE`) [verified]. The next frame's `0x6EBA90` sets it
+  again. Cost: the culls of those few frames run on the main thread (the `inline` count). (2) Each pass frustum site gets
+  the detector stub with its kind. On the main thread, while the R-set is unfinished, the stub first writes every unmoved
+  model whose stale or moved place is in that pass's own frustum (same test as the main catch-up, through pass V's
+  writer with read-back). Then it counts what the cull sees. A model written by a later pass had neither place in any
+  earlier frustum (that pass would have written it), so no earlier cull's result changes. The main view is still caught
+  up before `Renderer_BeginFrame`.
+  Not taken: hiding unmoved models from those culls (a model whose moved place is in the shadow volume would then cast
+  no shadow for a frame, so it is not exact either); fitting the light cameras ahead (`0x723BE0` keeps hysteresis state
+  in globals, and the reflection camera is written after the submit).
+  **Fixed with it: the PR #52 cull stub.** `HookPut` enters a stub by jmp, but the main cull stub at `0x6F1B1B` was
+  written for a call entry (`push [esp+8]` ... `ret 4`). Under the jmp it passed the wrong camera to `0x68D9E0` and
+  returned into the camera argument, so the first main cull with SplitRender=1 would fault [verified in the stub bytes;
+  the "live: detector 0" note on V-022-162 had no run behind it]. Every cull stub is now jmp-entry (`push ecx;
+  push [esp+4]; call 0x68D9E0; pop ecx; add esp, 4; pushfd; pushad; push kind; push ecx; call SplitCullSeen; add esp, 8;
+  popad; popfd; jmp site + 5`), and a self-check runs both stub kinds on fake code.
+  Lines and queue regexes (log prefix `atlas:rebase `):
+  - startup: `^atlas:rebase SplitRender passes: cull sites 4/4 \(mirror, shadow, reflection, shadow2\), job choice hook on, pass catch-up on$`
+  - per frame while the R-set is unfinished: `^atlas:rebase split R passes: frame \d+ culls saw 0 unmoved models \(mirror 0, shadow 0, reflection 0, shadow2 0; culls \d+, inline (yes|no)\)$`;
+    fail rule `^atlas:rebase split R passes: frame \d+ culls saw [1-9]`
+  - per one-way split slide: `^atlas:rebase Rd passes: unmoved models in mirror / shadow / reflection culls 0 over \d+ frames \(max 0; mirror 0, shadow 0, reflection 0, shadow2 0; culls seen \d+\), moved ahead by the pass catch-up \d+, inline cull frames \d+$`;
+    fail rule `^atlas:rebase Rd passes: unmoved models in mirror / shadow / reflection culls [1-9]`
+  - `culls 0` on a frame line means no pass cull ran that frame (shadows and reflections off, no mirror pre-pass), not a
+    miss. To prove the passes were exercised, require `culls seen [1-9]` on the `Rd passes` line in a job with shadows on.
+  Self-check: `no stale model in mirror, shadow and reflection culls: every pass cull of every frame sees 0 unmoved
+  models (own frustum, inline), result equals the serial pass V` (a second fast-turn run where each frame also turns the
+  four pass cameras to other narrow slabs); mutation `... without the pass catch-up those culls see unmoved models and the detector counts them per
+  kind (mutation)` (detector = ground truth per kind); `pass cull stub (jmp entry): ...` and `job choice stub: ...` run
+  the generated stubs on fake code. With the pass catch-up off the pass culls see 390 unmoved models (mirror 120, shadow
+  150, reflection 60, shadow2 60; detector = truth), so the first check fails. Rebase self-check: 916 checks, 0 failed
+  (rebased on main after PR #54).
+  Claims: V-022-168 with SplitRender=1 every model the mirror, shadow, reflection and second shadow culls see while the
+  R-set is unfinished is at its moved place [verified in code + self-check; sites and frame order verified in
+  disassembly; no game run yet]. V-022-169 clearing `Renderer+0x28F` after `0x6EBA90` puts that frame on EA's inline
+  path in every reader, EndFrame included [verified in disassembly]. I-022-152 these four sites are every cull whose
+  off-screen models can change what the frame shows; the other `0x68D9E0` users (light passes `0x6EEF40`, the draw
+  sub-pass `0x6F24A0`, thumbnails and UI views `0x6F2250`, `0xC28CD0`, `0xD64C90`) cull receivers or separate views
+  [inferred, open].
   Lines: startup `NoBlackLayer: commit frame on (acts with SplitRender=1, HoldMain=0) ...`; per one-way split slide `Rd
   view: N in-view models not moved in the commit frame (camera in the S job of frame F, first R chunk at frame G, nearest
   D m; in view = frustum|within 150 m of the camera); commit frame: models M (T ms), effects + fog yes|no; late kinds:

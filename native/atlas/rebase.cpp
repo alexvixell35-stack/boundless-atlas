@@ -3541,9 +3541,12 @@ static DWORD WINAPI Boot(LPVOID) {
   if (g_split && !frameHook) { g_split = 0; Log("ERROR SplitRender: frame-begin site 0x%08lX not as expected: SplitRender off", kFrameSite); }
   else if (g_split) Log("SplitRender: frame-begin hook at 0x%08lX, R-set budget %d ms per frame", kFrameSite, g_splitBudgetMs);
   if (g_split) {   // §8.8.29 case 2: exact catch-up before every Renderer_BeginFrame, detector at the main cull's frustum
-    int cull = 0; const int n = SplitDrawHookInstall(&cull);
+    int cull = 0, passes = 0, choice = 0; const int n = SplitDrawHookInstall(&cull, &passes, &choice);
     Log("SplitRender view: pre-draw sites %d/4, cull detector %s, exact catch-up %s%s", n, cull ? "on" : "off", g_drawP ? "on" : "off",
         g_drawP ? "" : " (the rest of the R-set is written at the first frame-begin instead)");
+    // §8.8.29 case 2b: the mirror, shadow, reflection and second shadow culls (own cameras): own frustum, inline while unfinished
+    Log("SplitRender passes: cull sites %d/4 (mirror, shadow, reflection, shadow2), job choice hook %s, pass catch-up %s%s", passes,
+        choice ? "on" : "off", g_passP ? "on" : "off", g_passP ? "" : " (those culls are only counted where hooked)");
   }
   Log("shape: %d/%d, entries behind a ts3native detour:%s", ok, kShapeN + 1, g_detoured[0] ? g_detoured : " none");
   Log("on (Enable=1, SliceMs=%d, FallbackMs=%d, Verbose=%d), version %d, shape %d/%d, %d internal calls registered", g_sliceMs, g_fallbackMs, g_verbose,
