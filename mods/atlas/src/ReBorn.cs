@@ -35,10 +35,11 @@ namespace Atlas
 {
     public static class ReBorn
     {
-        const int kMovedMax = 64;
+        const int kMovedMax = 64, kLines = 5;
         static readonly ReBornCore.Session sSession = new ReBornCore.Session();
         static readonly List<IGameObject> sMoved = new List<IGameObject>();   // inventory moves whose lot is asked again at the next poll
         static readonly List<EventListener> sListeners = new List<EventListener>();
+        static readonly PredictCore.Limiter sLim = new PredictCore.Limiter();
         static bool sStarted, sHooked, sThrew;
         static ulong sTickUs;
 
@@ -160,14 +161,72 @@ namespace Atlas
             return ListenerAction.Keep;
         }
 
+        // BornMark op 5 (P1 version 5): 1 = born takes the lot and this session loaded the world file, 2 = it takes the
+        // lot and the session loaded a save, below 0 = why not (born.inl BornAgainWhy). commit false = ask only.
+        static int Ask(ulong lot, bool commit)
+        {
+            if (!AtlasNative.Has(AtlasNative.kBorn) || !AtlasNative.Has(AtlasNative.kP1)) return -1;   // never call a missing internal call (icall-guard-check)
+            try { return Native.Version() >= 5 ? Native.BornMark(5, lot, commit ? 1u : 0u, 0, 0) : -1; } catch (Exception) { return -1; }
+        }
+
+        // May this lot come back re-born (ReBornCore.kMay = yes)? Also asked before a page-out: the lot may still be full.
+        public static int May(ulong lot)
+        {
+            int mode = Mode();
+            int born = mode == 0 ? -1 : Ask(lot, false);
+            return ReBornCore.May(mode != 0, born > 0, sSession.Mask(lot), born == 1 || sSession.IsFromWorld(lot), mode == 2);
+        }
+
+        // Born.PageIn passed: the lot's objects are the world file's
+        internal static void FromWorld(ulong lot) { sSession.FromWorld(lot); }
+
+        // A lot P1 dropped (its current cycle or a parked one) goes back to born: the page and the kept contents are given
+        // up, born pages the lot in from the world file on approach and lists it in the save manifest, so a save writes
+        // it as world-file state. What NPCs changed on it is lost (accepted, decision of 2026-12-04). False = nothing
+        // changed, the lot stays P1's.
+        public static bool Do(ulong lot, string why)
+        {
+            int may = May(lot);
+            string no = may != ReBornCore.kMay ? ReBornCore.kWhy[may] + (may == ReBornCore.kDirty ? " (" + ReBornCore.Names(sSession.Mask(lot)) + ")" : "") : PagedLots.GiveUpRefusal(lot);
+            int born = no == null ? Ask(lot, true) : 0;
+            if (no == null && born <= 0) no = "born refused the lot (" + born + ")";
+            if (no != null)
+            {
+                if (sLim.Take("refused", kLines)) Say("atlas:reborn refused lot=0x" + lot.ToString("X16") + " for=" + why + ": " + no);
+                return false;
+            }
+            int objects, kept = PagedLots.GiveUp(lot, out objects);
+            Say("atlas:reborn done lot=0x" + lot.ToString("X16") + " for=" + why + " objects=" + objects + " kept-destroyed=" + kept + ": the lot is an empty born lot, its live state is lost (accepted)");
+            return true;
+        }
+
+        static string Status() { return "dirty-lots=" + sSession.Lots + " every-lot=" + ReBornCore.Names(sSession.All); }
+
+        // probe commands (PagedLots.Command): "reborn status"; "reborn <lot>" re-borns a dropped lot, or says whether a
+        // lot that is not dropped may
+        public static string Command(string[] w)
+        {
+            if (!On()) return "p1: RESULT REFUSED reborn is off ([Stream] ReBorn=1 with [PagedLots] Probe=1 and BornPaged=1)";
+            string what = w.Length > 1 ? w[1] : "status";
+            if (what == "status") return "p1: RESULT PASS reborn " + Status();
+            bool hex = what.StartsWith("0x") || what.StartsWith("0X");
+            ulong id;
+            if (!ulong.TryParse(hex ? what.Substring(2) : what, hex ? System.Globalization.NumberStyles.HexNumber : System.Globalization.NumberStyles.None, null, out id) || id == 0)
+                return "p1: RESULT FAIL reborn: unknown lot '" + what + "'";
+            int may = May(id);
+            string tail = "reborn lot=0x" + id.ToString("X16") + " may=" + ReBornCore.kWhy[may] + " touched=" + ReBornCore.Names(sSession.Mask(id));
+            if (!PagedLots.IsDropped(id)) return "p1: RESULT " + (may == ReBornCore.kMay ? "PASS " : "REFUSED ") + tail + " (not dropped: asked only)";
+            return "p1: RESULT " + (Do(id, "command") ? "PASS " : "REFUSED ") + tail;
+        }
+
         // from Born.WorldQuit: the record names the closed world's lots
         public static void WorldQuit()
         {
             foreach (EventListener l in sListeners) try { if (l != null) EventTracker.RemoveListener(l); } catch (Exception) { }
             sListeners.Clear(); sMoved.Clear();
             try { LotManager.EnteringBuildBuyMode -= OnBuildBuy; } catch (Exception) { }
-            if (sStarted) Say("atlas:reborn world-quit dirty-lots=" + sSession.Lots + " every-lot=" + ReBornCore.Names(sSession.All));
-            sSession.WorldQuit(); sHooked = false; sThrew = false; sTickUs = 0;
+            if (sStarted) Say("atlas:reborn world-quit " + Status());
+            sSession.WorldQuit(); sLim.Clear(); sHooked = false; sThrew = false; sTickUs = 0;
         }
     }
 }

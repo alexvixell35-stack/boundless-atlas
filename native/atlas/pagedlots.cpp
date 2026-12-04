@@ -32,7 +32,7 @@
 #include "atlas_icall.h"
 #include "selfscope.h"
 
-#define P1_VERSION 4 // 2: loader A commands (loadera.inl); 3: LoadABudget, P1DecodeAhead (docs/022 §8.8.29 step 7); 4: PageOk selects a noted page (several pages out, docs/071)
+#define P1_VERSION 5 // 2: loader A commands (loadera.inl); 3: LoadABudget, P1DecodeAhead (docs/022 §8.8.29 step 7); 4: PageOk selects a noted page (several pages out, docs/071); 5: BornMark op 5 (re-born, docs/071)
 extern const int g_verP1 = P1_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;

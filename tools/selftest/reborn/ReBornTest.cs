@@ -45,6 +45,35 @@ static class ReBornTest
         all.WorldQuit(); s.WorldQuit();
         Chk(all.Mask(A) == 0 && all.All == 0 && s.Mask(A) == 0 && s.Lots == 0, "world quit: the record goes with the world");
 
+        // ---- may a dropped lot come back re-born ----
+        Chk(ReBornCore.May(true, true, 0, true, false) == ReBornCore.kMay, "born-marked, clean, built from the world file: may");
+        Chk(ReBornCore.May(false, true, 0, true, false) == ReBornCore.kOff, "switch off: never");
+        Chk(ReBornCore.May(true, false, 0, true, false) == ReBornCore.kNotBornMarked, "no world-file numbers: never");
+        foreach (int k in kKinds)
+            Chk(ReBornCore.May(true, true, k, true, false) == ReBornCore.kDirty && ReBornCore.May(true, true, k, true, true) == ReBornCore.kDirty, "a dirty lot never re-borns (" + ReBornCore.Names(k) + ")");
+        Chk(ReBornCore.May(true, true, 63, true, true) == ReBornCore.kDirty, "a lot with every touch never re-borns");
+        Chk(ReBornCore.May(true, true, 0, false, false) == ReBornCore.kHistoryUnknown, "loaded from a save and never rebuilt: history unknown, never");
+        Chk(ReBornCore.May(true, true, 0, false, true) == ReBornCore.kMay && ReBornCore.May(true, true, 0, true, true) == ReBornCore.kMay, "ReBorn=2: this session's touches only");
+        Chk(ReBornCore.May(false, false, 1, false, false) == ReBornCore.kOff && ReBornCore.May(true, false, 1, false, false) == ReBornCore.kNotBornMarked
+            && ReBornCore.May(true, true, 1, false, false) == ReBornCore.kDirty, "the first reason in order is named");
+        Chk(ReBornCore.kWhy.Length == ReBornCore.kHistoryUnknown + 1, "a name per answer");
+
+        // ---- the rule on the record ----
+        ReBornCore.Session e = new ReBornCore.Session();
+        Chk(ReBornCore.May(true, true, e.Mask(A), e.IsFromWorld(A), false) == ReBornCore.kHistoryUnknown, "a new session: no lot's history is known");
+        e.FromWorld(A);
+        Chk(ReBornCore.May(true, true, e.Mask(A), e.IsFromWorld(A), false) == ReBornCore.kMay && !e.IsFromWorld(B), "a born page-in makes that lot's history known, no other lot's");
+        e.Sim(B, ReBornCore.kSimOnLot, true, false, false); e.FromWorld(B);
+        Chk(ReBornCore.May(true, true, e.Mask(B), e.IsFromWorld(B), false) == ReBornCore.kMay, "an NPC visit does not stop a re-born (its changes are lost, accepted)");
+        e.Sim(A, ReBornCore.kSimOnLot, false, false, false);
+        Chk(ReBornCore.May(true, true, e.Mask(A), e.IsFromWorld(A), false) == ReBornCore.kDirty, "an unknown-scope Sim on a lot: the lot never re-borns");
+        e.FromWorld(A);
+        Chk(ReBornCore.May(true, true, e.Mask(A), e.IsFromWorld(A), true) == ReBornCore.kDirty, "a later page-in does not clean a dirty lot");
+        e.FromWorld(0);
+        Chk(!e.IsFromWorld(0), "lot 0 is no lot");
+        e.WorldQuit();
+        Chk(!e.IsFromWorld(A) && !e.IsFromWorld(B) && e.Mask(A) == 0, "world quit: no history is known any more");
+
         // ---- names ----
         Chk(ReBornCore.Names(0) == "clean" && ReBornCore.Names(ReBornCore.kSimOnLot | ReBornCore.kInteraction) == "sim-on-lot+interaction", "mask names");
         Chk(ReBornCore.kTouch.Length == 6 && (1 << (ReBornCore.kTouch.Length - 1)) == ReBornCore.kLotUnknown, "a name per touch bit");

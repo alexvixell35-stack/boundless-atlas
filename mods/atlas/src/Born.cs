@@ -349,6 +349,7 @@ namespace Atlas
                     census = ClassCensus(id, out count);
                     try { worth = (uint)World.GetLotWorth(id); } catch (Exception) { }
                     ok = count == wantN && census == wantC && worth == wantW;
+                    ReBorn.FromWorld(id);   // docs/071: the lot's objects are the world file's from here
                 }
             }
             finally

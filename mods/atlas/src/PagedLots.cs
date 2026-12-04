@@ -553,6 +553,7 @@ namespace Atlas
             string[] w = (text ?? "").Trim().Split(' ');
             if (w[0] == "born") { string b = Born.Command(w); Say(b); return b; }
             if (w[0] == "recloud") { string b = Recloud.Command(w); Say(b); return b; }
+            if (w[0] == "reborn") { string b = ReBorn.Command(w); Say(b); return b; }
             int cmd = Array.IndexOf(kWords, w[0]);
             ulong arg = 0;
             int pick = w.Length > 1 ? Array.IndexOf(kPicks, w[1]) : -1; // same, small, median, dense
@@ -971,6 +972,40 @@ namespace Atlas
             sTokenClass = c.TokenClass; sTokenObject = c.TokenObject; sTokenDesc = c.TokenDesc; sTokenHousehold = c.TokenHousehold;
             Say("p1: cycle of lot 0x" + lot.ToString("X16") + " resumed (" + sParked.Count + " parked)");
             return "PASS resume";
+        }
+
+        // ---- re-born (docs/071, ReBorn.cs) ----
+        // null = the dropped cycle of this lot (current or parked) can be given up now
+        internal static string GiveUpRefusal(ulong lot)
+        {
+            if (!IsDropped(lot)) return "the lot is not dropped";
+            if (sBusy || sQueued != null) return "a command is running";
+            return sDamaged ? "the P1 session is damaged" : null;
+        }
+
+        // The lot is born's again (BornMark op 5 passed): its cycle is given up; the page stays on disk until 'clean'.
+        // The kept contents would be a second copy of what the world file rebuilds, so they are destroyed. Rings and the
+        // store are told the lot is no longer P1's, as after a page-in, and an imposter rebuild owed from its paged time is
+        // dropped (the lot stays empty). Returns the kept objects destroyed, -1 = the lot was not dropped; objects = the
+        // lot's object count at page-out.
+        internal static int GiveUp(ulong lot, out int objects)
+        {
+            List<Kept> kept; List<string> before; Cycle c;
+            objects = 0;
+            if (sStage == kDropped && sLot == lot)
+            {
+                kept = sKept; before = sBefore;
+                sStage = kNone; sBefore = null; sKept = null; sKeptLayout = null; sTokenClass = null; sTokenObject = null; sTokenDesc = null; sTokenHousehold = null;
+            }
+            else if (sParked.TryGetValue(lot, out c)) { kept = c.Kept; before = c.Before; sParked.Remove(lot); }
+            else return -1;
+            objects = before == null ? 0 : before.Count;
+            int n = 0, all = kept == null ? 0 : kept.Count;
+            if (kept != null) foreach (Kept k in kept) try { if (!k.Item.HasBeenDestroyed) { k.Item.Destroy(); n++; } } catch (Exception) { }
+            if (AtlasNative.Has(AtlasNative.kP1)) try { Native.Imposter(lot, 3); } catch (Exception) { }   // never call a missing internal call (icall-guard-check)
+            Rings.DropOwed(lot);
+            Say("p1: cycle of lot 0x" + lot.ToString("X16") + " given up to born (re-born): kept contents destroyed " + n + " of " + all + ", " + sParked.Count + " parked");
+            return n;
         }
 
         internal static Lot Find(ulong id)

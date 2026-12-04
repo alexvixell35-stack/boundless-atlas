@@ -488,9 +488,42 @@ static int BornPruneSaves() {
 }
 // "born mark": op 0 begin (needs a world-file session: the lots' source is a DBPF file), 1 add, 2 write the skip list,
 // 3 test hook: the next <count> page-ins fail at the source check, 4 clean: every skip list and the manifests and ledger
-// lines of harness saves (keys "Repro-...")
+// lines of harness saves (keys "Repro-..."), 5 re-born (BornAgain; count 0 = ask, 1 = do)
+
+// ---- re-born (docs/071): a lot of the skip list that P1 emptied goes back to the set ----
+// Born then pages it in from the world file like any born lot, and the save manifest lists it. 0 = may, else why not.
+// Pure (self-checked). objects: the lot's object count now; -1 = not found, not a community lot, or the active lot.
+static int BornAgainWhy(const BornLot* skip, int skipN, const BornLot* set, int setN, u64 id, bool live, bool srcOk, int objects) {
+  if (!live) return -1;                                  // born paging is off
+  if (!srcOk) return -3;                                 // the session's world file is not known to born, or it changed
+  if (BornFind(set, setN, id) >= 0) return -2;           // already an empty born lot
+  if (BornFind(skip, skipN, id) < 0) return -4;          // not born-marked: no vanilla numbers
+  if (setN >= kBornMax) return -5;
+  if (objects != 0) return -6;
+  return 0;
+}
+// commit false = ask (the lot may still be full). 1 = may / done and this session loaded the world file (lots were
+// skipped at its load), 2 = may / done and it loaded a save; < 0 = BornAgainWhy.
+// shortcut: the world file is known only when a lot was skipped at this load or the save's manifest listed one
+// (g_bornSrc); a session without either never re-borns. Upgrade by reading the world file path from the world manager.
+static int BornAgain(u64 id, bool commit) {
+  u64 size = 0, time = 0;
+  const bool srcOk = g_bornLive && g_bornSrc[0] && BornStat(g_bornSrc, &size, &time) && size == g_bornSrcSize && time == g_bornSrcTime;
+  if (srcOk) BornReadList(g_bornSrc);                    // a load from a save never read the list
+  const DWORD lot = FindLot(id);
+  const bool plain = lot && Readable(lot, 0x410) && RD(lot) == kLotVtable && RD(lot + 0x408) == 1 && !RB(lot + 0xC1);
+  const int why = BornAgainWhy(g_skip, g_skipN, g_set, g_setN, id, g_bornLive, srcOk, !plain ? -1 : commit ? LotObjects(lot, NULL) : 0);
+  if (why) return why;
+  if (commit) {
+    g_set[g_setN] = g_skip[BornFind(g_skip, g_skipN, id)]; g_set[g_setN].flags = 0;
+    Log("atlas:born reborn lot=0x%016I64X vanilla objects %lu: an empty born lot again (%d in the set)", id, g_set[g_setN].count, g_setN + 1);
+    g_setN++;
+  }
+  return bc.skipped > 0 ? 1 : 2;
+}
 static BornLot g_mark[kBornMax]; static int g_markN; static wchar_t g_markFor[MAX_PATH];
 static int BornMarkImpl(int op, u64 id, DWORD count, DWORD census, DWORD worth) {
+  if (op == 5) return BornAgain(id, count != 0);
   if (op == 3) {
     if (!id || BornFind(g_set, g_setN, id) < 0) return -6;   // only an empty born lot of this session
     g_bornFailLot = id; g_bornFail = (int)count;
@@ -610,6 +643,13 @@ static int BornSelfCheck() {
     Chk(AtlasLotBornEmpty(0x51) && !AtlasLotBornEmpty(0x52) && !AtlasLotBornEmpty(0x53) && AtlasBornBusy(), "born: page-in in flight is not an empty shell, busy");
     g_bornReq = 0; Chk(AtlasLotBornEmpty(0x52) && !AtlasBornBusy(), "born: no page-in: every set lot is a shell, not busy");
     g_setN = n0; g_bornReq = r0; }
+  { // re-born (docs/071): only a listed, empty lot of a known world file joins the set again
+    static BornLot sk[2], st[kBornMax]; memset(sk, 0, sizeof sk); memset(st, 0, sizeof st); sk[0].id = 0x71; sk[1].id = 0x72; st[0].id = 0x72;
+    Chk(BornAgainWhy(sk, 2, st, 1, 0x71, true, true, 0) == 0, "born again: a listed, empty lot may");
+    Chk(BornAgainWhy(sk, 2, st, 1, 0x71, false, true, 0) == -1 && BornAgainWhy(sk, 2, st, 1, 0x71, true, false, 0) == -3, "born again: never with born paging off or the world file unknown");
+    Chk(BornAgainWhy(sk, 2, st, 1, 0x72, true, true, 0) == -2 && BornAgainWhy(sk, 2, st, 1, 0x73, true, true, 0) == -4, "born again: not a lot already in the set, not an unlisted lot");
+    Chk(BornAgainWhy(sk, 2, st, 1, 0x71, true, true, 3) == -6 && BornAgainWhy(sk, 2, st, 1, 0x71, true, true, -1) == -6 && BornAgainWhy(sk, 2, st, kBornMax, 0x71, true, true, 0) == -5,
+        "born again: not a lot with objects, a lot not found, or a full set"); }
   const char* fl = "0000000000000009 4 0000000a 7 1\n"; Chk(BornParseList(fl, strlen(fl), l, 4) == 1 && l[0].flags == kBornForeign && l[0].worth == 7, "born: foreign flag read");
   { const int lk = sc.Finish(); Chk(!lk, sc.first ? sc.first : "born self-check leaves live state as the ini set it"); }
   int checks = g_checks - c0, fails = g_fails - f0;

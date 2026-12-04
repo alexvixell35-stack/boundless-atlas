@@ -59,7 +59,31 @@ namespace Atlas
             public int Lots { get { return mTouched.Count; } }
             public int All { get { return mAll; } }
 
-            public void WorldQuit() { mTouched.Clear(); mAll = 0; }
+            // The lot's objects were built from the world file in this session (a born page-in that passed).
+            public void FromWorld(ulong lot) { if (lot != 0) mWorld[lot] = true; }
+            public bool IsFromWorld(ulong lot) { return mWorld.ContainsKey(lot); }
+            readonly Dictionary<ulong, bool> mWorld = new Dictionary<ulong, bool>();
+
+            public void WorldQuit() { mTouched.Clear(); mAll = 0; mWorld.Clear(); }
+        }
+
+        // May a dropped lot come back re-born, rebuilt from the world file with its live state lost; kMay = yes.
+        public const int kMay = 0, kOff = 1, kNotBornMarked = 2, kDirty = 3, kHistoryUnknown = 4;
+        public static readonly string[] kWhy = { "may", "switch-off", "not-born-marked", "dirty", "history-unknown" };
+
+        // on: [Stream] ReBorn. bornMarked: the lot's world-file numbers exist (it is in the born skip list of this
+        // session's world file and that file is unchanged). mask: Session.Mask, 0 = no household-scope touch since load.
+        // fromWorld: the lot's objects came from the world file in this session (the session loaded the world file, or
+        // a born page-in built the lot). A lot loaded from a save may hold what the household did in an earlier
+        // session; the record does not reach that far back, and unknown counts as household. sinceLoadOnly: the
+        // decision as first written, this session's touches only ([Stream] ReBorn=2).
+        public static int May(bool on, bool bornMarked, int mask, bool fromWorld, bool sinceLoadOnly)
+        {
+            if (!on) return kOff;
+            if (!bornMarked) return kNotBornMarked;
+            if (mask != 0) return kDirty;
+            if (!fromWorld && !sinceLoadOnly) return kHistoryUnknown;
+            return kMay;
         }
     }
 }
