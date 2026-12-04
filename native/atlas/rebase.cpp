@@ -342,6 +342,32 @@ static int Apply(const Item& it, const Win& w, float dx, float dz) {
   return 1;
 }
 
+// ---- MW-2: the armed mask (rebase-mask.inl) and what the table passes ask of it ----
+// slot 0 = none: the slide is the whole window's
+struct MkState { int slot; mwm::Rect r; int cols, rows; };
+static MkState g_mk;
+static LONG g_mkArms, g_mkRefused;
+static int g_mkForce;   // self-check run 5 only: every pass takes the rectangle path, the rectangle being the whole table
+static int g_mkBack;    // the step in hand undoes a masked step (the way back of a round trip, the rollback): see MkKeyIn
+static LONG g_mkOdd;    // tables that did not fit the armed grid (nothing of them was touched)
+// The armed rectangle in the elements of a w x h table (8 chunks, 16 blend tiles or 64 blocks per cell side, found from
+// the table's width). False = work on the whole table, the release path: no mask, or the whole grid armed.
+static bool MkTab(int w, int h, mwm::Rect* e) {
+  if (g_mkForce) { *e = mwm::Full(w, h); return true; }
+  if (!g_mk.slot || mwm::IsFull(g_mk.r, g_mk.cols, g_mk.rows)) return false;
+  const int k = w / g_mk.cols;
+  if (k < 1 || h / g_mk.rows != k) { g_mkOdd++; const mwm::Rect none = { 0, 0, 0, 0 }; *e = none; return true; }
+  *e = mwm::Scale(g_mk.r, k);
+  return true;
+}
+// Does the entry keyed by linear index li (rows of w) belong to the slot? Forward: where it stands. Undoing a step of
+// delta (g_mkBack): where the step puts it, because a key that left the rectangle's index range has to come back and
+// nothing else stands there (the guard round a slot is empty).
+static bool MkKeyIn(const mwm::Rect& e, int li, int w, int delta) {
+  if (g_mkBack) li += delta;
+  return w > 0 && li >= 0 && mwm::Has(e, li % w, li / w);
+}
+
 // ---- routing table: rotate a w x h u32 grid by whole chunks (the dropped column wraps; a column load overwrites it) ----
 
 static void Rotate(DWORD* t, DWORD* tmp, int w, int h, int dcx, int dcz) {
@@ -350,6 +376,11 @@ static void Rotate(DWORD* t, DWORD* tmp, int w, int h, int dcx, int dcz) {
   int sx = ((dcx % w) + w) % w, sz = ((dcz % h) + h) % h;
   for (int z = 0; z < h; z++)
     for (int x = 0; x < w; x++) t[((z + sz) % h) * w + (x + sx) % w] = tmp[z * w + x];
+}
+// pass Rt's rotation: inside the armed rectangle, else the whole table
+static void RotateTab(DWORD* t, DWORD* tmp, int w, int h, int dcx, int dcz) {
+  mwm::Rect e;
+  if (t && MkTab(w, h, &e)) mwm::RotSub(t, tmp, 4, w, e, dcx, dcz); else Rotate(t, tmp, w, h, dcx, dcz);
 }
 struct Route { DWORD R, lock; int w, h; DWORD* tabCopy; DWORD* idxCopy; DWORD* tmp; int idxN; WORD* cnt; int nCnt; DWORD W; };
 
@@ -418,6 +449,7 @@ static void RouteAfterMove(const Route& rt, const char* where) { FcAfterMove(rt.
 // at the window edge had no neighbour across it, so no live chunk refers into the wrapped ones, and nothing reaches a
 // count-0 chunk's records [inferred]. The old counts are kept for the rollback. Returns the number of chunks cleared.
 static bool Wrapped(int x, int z, int w, int h, int dcx, int dcz) {
+  mwm::Rect e; if (MkTab(w, h, &e)) return mwm::Wrapped(e, x, z, dcx, dcz);
   return (dcx > 0 && x < dcx) || (dcx < 0 && x >= w + dcx) || (dcz > 0 && z < dcz) || (dcz < 0 && z >= h + dcz);
 }
 static int ColumnClear(Route& rt, int dcx, int dcz) {
@@ -754,6 +786,7 @@ struct RunState {
   int gkErased;             // §8.8.32: G entries of the dropped column erased in pass Rt
   int stripStep, stripOk;   // R-9: the strip step after Verify is the job of the next Drive (main thread only)
   int nPFull;               // R-9 (G-621): pass P with the leaving cells' shapes, which wait after the slice for the strip step
+  int mkSet, mkEx[2];       // MW-2: the armed slot's extra shift as it stood at the gate (MkSlotShift)
   int load;                 // window restore at load (rebase-wr.inl): world-file holders only; no effects, fog or camera hooks
 };
 static RunState g_r;
@@ -827,10 +860,6 @@ static int PassAt(int dir, int step) { return dir == 0 ? step : PS_N - 1 - step;
 // the terrain shift, TtReset) only hides the table: a key site on another thread may still hold the pointer, so the
 // buffer is freed by the next MkHMake, a world later.
 static int* volatile g_mkH; static int* g_mkHBuf; static int g_mkHCols, g_mkHRows;
-// the armed mask (rebase-mask.inl): slot 0 = none, the slide is the whole window's
-struct MkState { int slot; mwm::Rect r; int cols, rows; };
-static MkState g_mk;
-static LONG g_mkArms, g_mkRefused;
 static int MkExtra(int cx, int cz, int axis) { const int* t = g_mkH; return mwm::ShiftAt(t, g_mkHCols, g_mkHRows, cx, cz, axis); }
 static void MkHReset() { g_mkH = NULL; g_mk.slot = 0; }   // world quit: no extras, nothing armed
 // 1: the table of this grid is live (made or kept); 0: no memory, or a live table of another grid (reset first)
@@ -961,15 +990,16 @@ static int RouteApply(RunState& r, float dx, float dz) {
   if (!r.rt.R || !RD(r.rt.R + 8)) return 1;
   int dcx = (int)(dx / 32.0f), dcz = (int)(dz / 32.0f), rc = 1; bool moved = false;
   if (g_lockEnter && g_lockEnter(r.rt.lock) <= 0) return 0;
+  g_mkBack = r.nDirs == 2 && r.dir == 1;   // MW-2: the way back of a round trip undoes the way out
   __try {
     // R-3: kept records next to the dropped column lose their references into it (stashed), before the rotation
     if (r.oneWay && SeamCompact(r.rt.R, r.rt.w, r.rt.h, dcx, dcz, &r.seamRecs, &r.seamRefs) < 0) rc = 3;
-    if (rc == 1) { Rotate((DWORD*)(DWORD_PTR)RD(r.rt.R + 8), r.rt.tmp, r.rt.w, r.rt.h, dcx, dcz); moved = true; }
+    if (rc == 1) { RotateTab((DWORD*)(DWORD_PTR)RD(r.rt.R + 8), r.rt.tmp, r.rt.w, r.rt.h, dcx, dcz); moved = true; }
     if (rc == 1 && r.oneWay) {
       // the column load (no wraparound): the entered column is EA's empty chunk; then EA's flood rebuilds the
       // per-chunk prefix +0x18 and the colours from the counts (0x66CE10, unconditional [verified])
       r.cleared = ColumnClear(r.rt, dcx, dcz);
-      int now[2] = { g_shift[0] + (int)dx, g_shift[1] + (int)dz };
+      int now[2] = { MkSlotShift(0) + (int)dx, MkSlotShift(1) + (int)dz };
       r.seamBack = SeamRestore(r.rt.R, r.rt.w, r.rt.h, now);
       SeamScan(r.rt.R, r.rt.w, r.rt.h, &r.seamBad, &r.seamAlias);
       if (r.seamBad > r.seamBad0) rc = 2;
@@ -982,13 +1012,13 @@ static int RouteApply(RunState& r, float dx, float dz) {
       if (rc == 1 && r.G) { if (GridApply(r.G, r.rt.w, r.rt.h, dx, dz, &r.gridShore, &r.gridBlocked)) r.gridDone[0] = 1; else rc = 3; }
     } else if (rc == 1 && r.G && !r.oneWay) {
       if (GridApply(r.G, r.rt.w, r.rt.h, dx, dz, &r.gridShore, &r.gridBlocked)) r.gridDone[r.dir] = 1; else rc = 3;
-      if (r.rt.idxN == r.rt.w * r.rt.h) Rotate((DWORD*)(DWORD_PTR)RD(r.rt.R + 0x18), r.rt.tmp, r.rt.w, r.rt.h, dcx, dcz);
-    } else if (rc == 1 && r.rt.idxN == r.rt.w * r.rt.h) Rotate((DWORD*)(DWORD_PTR)RD(r.rt.R + 0x18), r.rt.tmp, r.rt.w, r.rt.h, dcx, dcz);
+      if (r.rt.idxN == r.rt.w * r.rt.h) RotateTab((DWORD*)(DWORD_PTR)RD(r.rt.R + 0x18), r.rt.tmp, r.rt.w, r.rt.h, dcx, dcz);
+    } else if (rc == 1 && r.rt.idxN == r.rt.w * r.rt.h) RotateTab((DWORD*)(DWORD_PTR)RD(r.rt.R + 0x18), r.rt.tmp, r.rt.w, r.rt.h, dcx, dcz);
     // R-8: G's cells, layer grids and payload trees with the routing table, under the same lock
     if (rc == 1 && moved && g_ttActive) { if (TtGrid(g_tt.G, r.rt.w, dx, dz)) g_tt.gridDone[r.dir] = 1; else rc = 3; }
     if (rc == 1 && moved && UhApply(r.dir) < 0) rc = 4;   // UH-1..3: world-lot tree, polygons, lot entries (planned at the gate)
     if (moved) RouteAfterMove(r.rt, "Rt");  // G-506, G-519: the table moved (also when the seam scan refuses: the rollback redoes it)
-  } __finally { if (g_lockLeave) g_lockLeave(r.rt.lock); }
+  } __finally { g_mkBack = 0; if (g_lockLeave) g_lockLeave(r.rt.lock); }
   return rc;
 }
 // one-way only, inside L: camera velocities +0x7E0 / +0x7F0 (§8.7.8 item 6) zeroed so the controller does not carry
@@ -1358,7 +1388,7 @@ static int Verify(int holderMask, int* slots) {
     Route& rt = g_r.rt; int n = rt.w * rt.h, dcx = (int)(g_r.d[0][0] / 32.0f), dcz = (int)(g_r.d[0][1] / 32.0f);
     DWORD* want = (DWORD*)malloc((size_t)n * 4);
     if (!want) { Mismatch("routing chunk table", 0, 0x08, 0, 0, true); return g_mis - before; }
-    memcpy(want, rt.tabCopy, (size_t)n * 4); Rotate(want, rt.tmp, rt.w, rt.h, dcx, dcz);
+    memcpy(want, rt.tabCopy, (size_t)n * 4); RotateTab(want, rt.tmp, rt.w, rt.h, dcx, dcz);
     const DWORD* t = (const DWORD*)(DWORD_PTR)RD(rt.R + 8); DWORD rec = RD(rt.R + 0xC);
     for (int c = 0; c < n; c++, (*slots)++) {
       if (t[c] != want[c]) Mismatch("routing chunk table", (u64)c, 0x08, want[c], t[c], true);
@@ -1492,6 +1522,7 @@ static int RollbackBody() {
   if (r.rt.R && r.rt.tabCopy && RD(r.rt.R + 8)) {
     if (g_lockEnter && g_lockEnter(r.rt.lock) <= 0) ok = 0;
     else __try {
+      g_mkBack = 1;   // MW-2: every key step of the rollback undoes a step of the run
       if (r.oneWay && r.cleared) ColumnRestore(r.rt, (int)(r.d[0][0] / 32.0f), (int)(r.d[0][1] / 32.0f));  // through the rotated table
       memcpy((void*)(DWORD_PTR)RD(r.rt.R + 8), r.rt.tabCopy, (size_t)r.rt.w * r.rt.h * 4);
       if (r.oneWay) { int u = SeamUndoRun(r.rt.R); if (u) Log("rollback: seam records written back %d", u); }
@@ -1502,7 +1533,7 @@ static int RollbackBody() {
       if (r.oneWay && r.cleared) { if (g_flood) g_flood(r.rt.R); r.cleared = 0; }
       else if (r.rt.idxCopy && (int)((RD(r.rt.R + 0x1C) - RD(r.rt.R + 0x18)) / 4) == r.rt.idxN) memcpy((void*)(DWORD_PTR)RD(r.rt.R + 0x18), r.rt.idxCopy, (size_t)r.rt.idxN * 4);
       RouteAfterMove(r.rt, "rollback");
-    } __finally { if (g_lockLeave) g_lockLeave(r.rt.lock); }
+    } __finally { g_mkBack = 0; if (g_lockLeave) g_lockLeave(r.rt.lock); }
   }
   int models = 0, roads = 0;
   for (int i = 0; i < r.n[PS_V]; i++) {
@@ -2467,6 +2498,11 @@ extern "C" void CALLBACK AtlasRebaseSelfCheck(HWND, HINSTANCE, LPSTR, int) {
   RbHoldFb(1); RbForceFb(3); Log("self-check run 4: HoldFallback=1 ForceFallback=3 (a fallback job's ini)"); SelfCheck();
   if (RbHoldFb(-1) != 1 || RbForceFb(-1) != 3) Log("self-check: FAIL the ini HoldFallback / ForceFallback were not restored");
   RbHoldFb(0); RbForceFb(0);
+  // MW-2: again with every table pass on its rectangle path, the rectangle being the whole table: what the checks above
+  // expect of the whole-window slide must come out of the masked code too
+  g_mkForce = 1; Log("self-check run 5: the masked passes forced on the whole grid ([MultiWindow] Mask armed for all of it)"); SelfCheck();
+  if (g_mkForce != 1) Log("self-check: FAIL the forced mask was not restored");
+  g_mkForce = 0;
 }
 
 // P2 passes on fakes: scene models (V), rail track table, road elements, bridges, ponds (T), locomotion bodies (M);
@@ -4078,7 +4114,7 @@ static void RbScopeKeep(SelfCheckScope& sc) {
   SC_KEEP(sc, g_tlOn); SC_KEEP(sc, g_tlComplete); SC_KEEP(sc, g_tlSet); SC_KEEP(sc, g_tlId); SC_KEEP(sc, g_tlCap); SC_KEEP(sc, g_tlN); SC_KEEP(sc, g_tlDel); SC_KEEP(sc, g_tlFull);   // G-690
   SC_DRIVEN(sc, g_tlAdds); SC_DRIVEN(sc, g_tlDels); SC_DRIVEN(sc, g_tlScans); SC_DRIVEN(sc, g_tlHit); SC_DRIVEN(sc, g_tlHitN); SC_DRIVEN(sc, g_tlTasks); SC_DRIVEN(sc, g_tlFrames); SC_DRIVEN(sc, g_tlBad); SC_DRIVEN(sc, g_tlYielded);
   SC_DRIVEN(sc, g_tlSl); SC_DRIVEN(sc, g_tlSlN); SC_DRIVEN(sc, g_tlSlCap); SC_DRIVEN(sc, g_tlSlK); SC_DRIVEN(sc, g_tlSlTasks); SC_DRIVEN(sc, g_tlLook); SC_DRIVEN(sc, g_tlUnkHits); SC_DRIVEN(sc, g_tlBack);
-  SC_KEEP(sc, g_mkH); SC_KEEP(sc, g_mkHBuf); SC_KEEP(sc, g_mkHCols); SC_KEEP(sc, g_mkHRows); SC_KEEP(sc, g_mk); SC_DRIVEN(sc, g_mkArms); SC_DRIVEN(sc, g_mkRefused);   // MW-2
+  SC_KEEP(sc, g_mkH); SC_KEEP(sc, g_mkHBuf); SC_KEEP(sc, g_mkHCols); SC_KEEP(sc, g_mkHRows); SC_KEEP(sc, g_mk); SC_DRIVEN(sc, g_mkArms); SC_DRIVEN(sc, g_mkRefused); SC_KEEP(sc, g_mkForce); SC_KEEP(sc, g_mkBack); SC_DRIVEN(sc, g_mkOdd);   // MW-2
   SC_KEEP(sc, g_split); SC_KEEP(sc, g_holdFb); SC_KEEP(sc, g_forceFb); SC_KEEP(sc, g_r9Pack); SC_KEEP(sc, g_r9Proven); SC_KEEP(sc, g_r9NoWorld); SC_KEEP(sc, g_wrBridgesSeen); SC_KEEP(sc, g_rFromSim);
   SC_KEEP(sc, g_rFromSim0); SC_KEEP(sc, g_verbose); SC_KEEP(sc, g_quiet); SC_KEEP(sc, g_inferred); SC_KEEP(sc, g_now); SC_KEEP(sc, g_reinsert);
   SC_KEEP(sc, g_lotMoved); SC_KEEP(sc, g_lockEnter); SC_KEEP(sc, g_lockLeave); SC_KEEP(sc, g_beforeL); SC_KEEP(sc, g_afterL); SC_KEEP(sc, g_frame);

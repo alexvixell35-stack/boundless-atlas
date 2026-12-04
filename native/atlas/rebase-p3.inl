@@ -38,9 +38,12 @@ static BYTE* ChunkPtr(DWORD R, int c) { return (BYTE*)(DWORD_PTR)(RD(R + 0xC) + 
 static bool InMap(int x, int z, int w, int h) { return x >= 0 && z >= 0 && x < w && z < h; }
 // the dropped column / row in pre-rotation chunk coordinates (the chunks Rotate wraps around)
 static bool DroppedChunk(int x, int z, int w, int h, int dcx, int dcz) {
+  mwm::Rect e; if (MkTab(w, h, &e)) return mwm::Has(e, x, z) && !mwm::Has(e, x + dcx, z + dcz);   // MW-2: the slot's own leaving strip
   return (dcx > 0 && x >= w - dcx) || (dcx < 0 && x < -dcx) || (dcz > 0 && z >= h - dcz) || (dcz < 0 && z < -dcz);
 }
 static bool NearDropped(int x, int z, int w, int h, int dcx, int dcz) {  // a reference reaches 3 chunks (s3 docs/99 §1.3)
+  mwm::Rect e;
+  if (MkTab(w, h, &e)) return mwm::Has(e, x, z) && ((dcx > 0 && x >= e.i1 - dcx - 3) || (dcx < 0 && x < e.i0 - dcx + 3) || (dcz > 0 && z >= e.j1 - dcz - 3) || (dcz < 0 && z < e.j0 - dcz + 3));
   return (dcx > 0 && x >= w - dcx - 3) || (dcx < 0 && x < -dcx + 3) || (dcz > 0 && z >= h - dcz - 3) || (dcz < 0 && z < -dcz + 3);
 }
 
@@ -56,6 +59,13 @@ static int g_shift[2]; static LONG g_epoch;           // window = world + shift 
 struct Fp { DWORD tab, area, size, hash; };
 static Fp g_fp; static int g_fpSet; static LONG g_r6Seen, g_loadResets;
 static int g_gridKeys;                                // [Rebase] GridKeys
+// MW-2: the window shift of the content a masked pass works on: the whole window's plus the armed slot's extra as it
+// stood at the gate (read at the first ask of a run, which is before pass T steps the slot's cells)
+static int MkSlotShift(int axis) {
+  if (!g_mk.slot || mwm::IsFull(g_mk.r, g_mk.cols, g_mk.rows)) return g_shift[axis];
+  if (!g_r.mkSet) { mwm::ShiftOf(g_mkH, g_mk.cols, g_mk.r, &g_r.mkEx[0], &g_r.mkEx[1]); g_r.mkSet = 1; }
+  return g_shift[axis] + g_r.mkEx[axis];
+}
 
 static void SeamFreeAll(const char* why) {
   if (g_nSeam && why) { g_seamDropped += g_nSeam; Log("seam stash: %d records dropped (%s)", g_nSeam, why); }
@@ -108,7 +118,7 @@ static int SeamCompact(DWORD R, int w, int h, int dcx, int dcz, int* nrec, int* 
       memcpy(o + len, rec, clen);
       SeamRec& s = g_seam[g_nSeam++];
       s.off = (DWORD)(rec - (BYTE*)(DWORD_PTR)area); s.len = (WORD)len; s.clen = (WORD)clen; s.orig = o; s.state = 0; s.run = 1;
-      s.ax = x - g_shift[0] / 32; s.az = z - g_shift[1] / 32;
+      s.ax = x - MkSlotShift(0) / 32; s.az = z - MkSlotShift(1) / 32;
       g_seamTaken++; (*nrec)++; *nref += drop;
     }
   }
@@ -239,6 +249,7 @@ static int BlockedRekey(DWORD G, int dCell, int cw, int chh, int dxc, int dzc, i
   int n = 0;
   for (DWORD b = 0; b < nb; b++) for (DWORD q = RD(bk + 4 * b); q; q = RD(q + 8)) if (++n > 0x1000000) return -1;
   if (dropped) *dropped = 0;
+  mwm::Rect e; const int gw = (int)RD(G + 4); const bool mk = dCell && MkTab(gw, (int)RD(G + 8), &e);   // MW-2: only the slot's cells move
   DWORD* all = n && dCell ? (DWORD*)malloc((size_t)n * 4) : NULL;
   if (n && dCell && !all) return -2;
   int k = 0;
@@ -251,7 +262,7 @@ static int BlockedRekey(DWORD G, int dCell, int cw, int chh, int dxc, int dzc, i
   if (all) {
     for (DWORD b = 0; b < nb; b++) RD(bk + 4 * b) = 0;
     for (int i = k - 1; i >= 0; i--) {
-      DWORD q = all[i], key = RD(q) + (DWORD)dCell, b = key % nb;
+      DWORD q = all[i], key = RD(q) + (mk && !MkKeyIn(e, (int)RD(q), gw, dCell) ? 0 : (DWORD)dCell), b = key % nb;
       RD(q) = key; RD(q + 8) = RD(bk + 4 * b); RD(bk + 4 * b) = q;
     }
     free(all);
@@ -277,12 +288,39 @@ template <class F> static int RbWalk(DWORD anchor, F fn) {
 }
 // one direction of the G re-key: shoreline keys by whole chunks, blocked nodes by whole cells. 1 done, 0 refused.
 // The reverse shoreline map G+0x48 holds the same key at node +0x14 (§8.8.32); R-8's TtGrid moves it when it runs.
+// MW-2, the masked re-key of the shoreline tree: only the slot's keys take the step. When that is every key the order
+// stands and the keys are added in place, as the whole-window pass does. Else each of the slot's nodes leaves the tree
+// and enters it again at its new key, through EA's primitives as GkErase and GkReinsert use them (insert-equal: a key
+// below the node goes left). Nodes walked, -1 shape or no primitives, -2 memory.
+static void (__cdecl* g_gkRbErase)(DWORD node, DWORD anchor);
+static void (__cdecl* g_gkRbInsert)(DWORD node, DWORD parent, DWORD anchor, int side);
+static int ShoreAddIn(DWORD G, DWORD add, int w, const mwm::Rect& e, int delta) {
+  const DWORD anchor = G + 0x30; int n = 0, m = 0;
+  if (RbWalk(anchor, [&](DWORD q) { n++; m += MkKeyIn(e, (int)(RD(q + 0x10) >> 16), w, delta); }) < 0) return -1;
+  if (!add || !m) return n;
+  if (m == n) { RbWalk(anchor, [&](DWORD q) { RD(q + 0x10) += add; }); return n; }
+  if (!g_gkRbErase || !g_gkRbInsert) return -1;
+  DWORD* in = (DWORD*)malloc((size_t)m * 4);
+  if (!in) return -2;
+  int k = 0;
+  RbWalk(anchor, [&](DWORD q) { if (k < m && MkKeyIn(e, (int)(RD(q + 0x10) >> 16), w, delta)) in[k++] = q; });
+  for (int i = 0; i < k; i++) g_gkRbErase(in[i], anchor);
+  for (int i = 0; i < k; i++) {
+    const DWORD x = in[i], key = RD(x + 0x10) + add; RD(x + 0x10) = key;
+    DWORD p = anchor, y = RD(anchor + 8);
+    while (y) { p = y; y = key < RD(y + 0x10) ? RD(y + 4) : RD(y); }
+    g_gkRbInsert(x, p, anchor, p != anchor && !(key < RD(p + 0x10)) ? 1 : 0);
+  }
+  free(in);
+  return n;
+}
 static int GridApply(DWORD G, int w, int h, float dx, float dz, int* nShore, int* nBlocked) {
   int dcx = (int)(dx / 32.0f), dcz = (int)(dz / 32.0f);
   DWORD add = (DWORD)(dcz * w + dcx) << 16;
-  *nShore = ShoreWalk(G, add, w, h, 0, 0, NULL, NULL);
+  mwm::Rect e; const bool mk = MkTab(w, h, &e);   // MW-2: only the slot's keys move
+  *nShore = mk ? ShoreAddIn(G, add, w, e, dcz * w + dcx) : ShoreWalk(G, add, w, h, 0, 0, NULL, NULL);
   *nBlocked = BlockedRekey(G, CellDelta(G, (int)dx, (int)dz), 0, 0, 0, 0, NULL, NULL);
-  int nRev = g_ttActive ? 0 : RbWalk(G + 0x4C, [&](DWORD q) { RD(q + 0x14) += add; });
+  int nRev = g_ttActive ? 0 : RbWalk(G + 0x4C, [&](DWORD q) { if (!mk || MkKeyIn(e, (int)(RD(q + 0x14) >> 16), w, dcz * w + dcx)) RD(q + 0x14) += add; });
   return *nShore >= 0 && *nBlocked >= 0 && nRev >= 0;
 }
 static DWORD GridHash(DWORD G, int* nShore, int* nBlocked) {
@@ -298,8 +336,7 @@ static DWORD GridHash(DWORD G, int* nShore, int* nBlocked) {
 // reverse map G+0x48 (anchor +0x4C, size +0x5C, allocator +0x60; u8 key +0x10, shoreline key +0x14), both 0x20-byte
 // nodes with the value at +0x10..+0x1F; blockedNodeMap G+0x35C (allocator +0x1C) [verified, capstone, Steam 1.67,
 // 2026-12-04]. EA's calls go through these pointers so the self-check fakes them.
-static void (__cdecl* g_gkRbErase)(DWORD node, DWORD anchor);                          // 0x4E0E20: unlink, rebalance
-static void (__cdecl* g_gkRbInsert)(DWORD node, DWORD parent, DWORD anchor, int side); // 0x4E0C40: link, rebalance
+// g_gkRbErase (0x4E0E20: unlink, rebalance) and g_gkRbInsert (0x4E0C40: link, rebalance) are declared above ShoreAddIn
 static DWORD (*g_gkAlloc)(DWORD allocator, DWORD size);                                // 0x4E3F90
 static void (__cdecl* g_gkFree)(DWORD p);                                              // 0x4E3F70
 static void (*g_gkBlkErase)(DWORD map, DWORD node, DWORD slot);                        // 0x66F320: unlink, free, --size
