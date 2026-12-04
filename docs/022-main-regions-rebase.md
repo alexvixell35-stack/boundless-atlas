@@ -4767,6 +4767,80 @@ after it, delta, RoundTrip: every other holder back bit for bit, the inexact one
 Queue: s3 `atlas-slide-bounds-1204` SV job requires the `Rd tick` line and `pass Rd tick (round trip): ... mismatches 0`
 on both identity runs (round trips that the binade refuses log no tick line) [not run].
 
+### 8.8.44 Rd dirty pages: GetWriteWatch union (native) (branch `feature/rd-dirty-native-1204`, 2026-12-04; built, self-checked offline, no game run)
+
+Native half of Rd gaps 1 and 3 (handoff `docs/handoff/rd-late-holders-lazy-shift-1204.md`). `native/atlas/rebase-rddirty.inl`,
+`RB_VERSION` 18 (the script half gates the new calls on `RebaseNative.Version() >= 18`).
+
+Switches (atlas.ini `[Rebase]`, default 0, one startup line each): `RdDirty` (acts only with `RdDelta=1`, else logged
+off), `RdLazy` (gap 2), `RdIdle` (gap 3). Read-backs: `RebaseNative.Window(25)` = RdDirty (effective), `Window(26)` =
+RdLazy, `Window(27)` = RdIdle. The native side of RdLazy / RdIdle is the read-back only.
+
+Hook. TS3W reads Mono's write-watched heap sections only in `GC_gww_read_dirty 0xE4EFB0`; its GetWriteWatch at
+`0xE4F00A` is `call [0xF952D8]`, the IAT slot, flags 1 (reset), 1024-entry buffer [verified: disassembly, Steam 1.67].
+Steam 1.67 and EA 1.69 both import GetWriteWatch by name and neither imports ResetWriteWatch [verified: dumpbin]. With
+RdDirty=1 the TS3W.exe IAT slot (found by name) is replaced; the RebaseNative group stands down on EA 1.69 (link stamp),
+so the hook is Steam only, and `DirtyArm` answers -2 when the slot is missing. s3's ts3native is chained the same way
+when it imports GetWriteWatch (at install and at each arm): on s3 master it does not; the unmerged generational GC
+(`feature/gc-weakfix-1118`, `gcgen.cpp:87`) reads with flags 0 only, so it never loses dirty bits [verified: source].
+IAT, not a kernel32 detour: no code bytes change and nothing else (Apex bridge, drivers) goes through us.
+Rules: the caller's flags pass through unchanged and we never reset; while armed, every page a caller's reset read
+returns is OR-ed (`InterlockedOr`) into a 1-bit-per-4 KB bitmap (128 KB). The hook takes no lock (Boehm suspends other
+threads during a collection; a suspended lock holder would deadlock the collector); caller bases go to an append-only
+list. `armed` is read after the real call, so a reset that finishes after the arm point is always recorded.
+
+Union and superset [verified by the self-check]: a read = pages reset by a caller since arm | pages the OS has dirty
+now (non-reset GetWriteWatch). A page written before arm and not reset since is reported (superset by design: dropping
+it would need a reset of ours, which steals the GC's dirty bits); a page written and reset before arm is not.
+Regions: at arm and at each read, one VirtualQuery pass over the address space; every committed private range answers
+a non-reset GetWriteWatch (in 32 MB pieces of at most 8192 pages, so a buffer never overflows) or is not a watch
+region (fails). New heap sections are found by that pass [cost not measured in game; the rundll32 self-check pass is
+small]. Caller bases are kept as a check (a watch region is private memory, so the pass covers them).
+
+Internal calls (`Atlas.RebaseNative`, group `kIcGroupRebase`, cdecl):
+- `int DirtyArm(int op)`: 1 arm (clear bitmap, region pass; returns watch regions >= 0, logs `RdDirty arm: N
+  write-watch regions (ms), caller bases B`), 0 disarm (clears); -1 hook not installed, -2 unmapped.
+- `int DirtyRead(int[] pages)`: region pass with non-reset reads OR-ed in, the union's page numbers (address >> 12)
+  ascending into `pages` up to its length; returns the total (caller grows and calls again); -1 not armed. `null`
+  counts only.
+- `long ObjSpan(object o)`: `((long)firstPage << 32) | lastPage` of the object's bytes; 0 on failure or when its first or last page is not in write-watch memory.
+- `long StaticSpan(Type t)`: the same for the class's static data in the current domain; 0 = none / unknown / not in write-watch memory (the script half re-reads a 0 span every tick: `mStaticUnknown` / `mUnknown`). Watch check: the ranges of the last region pass (binary search), else a one-page probe (VirtualQuery + non-reset GetWriteWatch) that joins the table on a hit; rebuilt at every arm / read.
+- `long SimFrame(int i)`: field i (0..4) of s3's data export `ts3native_simframe` {u32 version, frames, lastIterUs,
+  lastIdleUs, ewmaIterUs}, by GetProcAddress on `ts3native.asi` (then `.dll`); -1 when missing (logged once; looked up
+  again on the next call until found).
+
+Mono layout (EA Mono 1.2.3.1, Steam 1.67): 4-byte object header (vtable only); vtable `+0` klass, `+0xC` static data;
+klass `+0x10` rank, `+0x54` instance_size (with header), `+0x5C` element size (arrays) or class_size (rank 0), `+0xB8`
+runtime info (u16 max domain id, vtables from `+4`); array `+4` bounds, `+8` max_length, elements `+0x10`; string `+4`
+length, UTF-16 at `+8`; domain id `domain+0x58`; `Type` object `+4` = MonoType [verified: `0xE6F5A0`, `0xE6F5D0`
+(`mono_class_data_size`: rank != 0 -> 0, else `+0x5C`), `0xEA2AD0`, `0xEA1F41..0xEA1FDD` (vtable `+0xC` = class_size
+bytes), `0xD798F0` (`Query_GetObjects`: Type `+4` -> `mono_class_from_mono_type 0xE70D50`), s3 monojit.cpp].
+Sizes: instance = instance_size; array = 0x10 + max_length x element size (+ 8 x rank when bounds are set); string =
+8 + 2 x length (the terminator is not counted). StaticSpan reads the vtable fast path only (no vtable in this domain =
+the class never ran here = no statics), no class init.
+**Gap [verified, 0xEA1F55]:** static data is GC memory (`0xE697D0`, write-watched [inferred: Boehm uncollectable
+blocks live in heap sections]) only when the class has reference statics (klass `+0x17` bit 0); otherwise it is the
+domain mempool (`0xE9A3F0`), **not write-watched**. A class whose statics are all values (e.g. only a `Vector3`) is
+never reported dirty, so StaticSpan answers 0 for them (fixed 2026-12-04: spans outside write-watch memory are 0) and the script half re-reads them every tick.
+
+Self-check (`AtlasRebaseSelfCheck`, three runs; 947 checks each, 0 failed, of which 35 new): IAT slot by name;
+span in a plain VirtualAlloc block -> 0, in a MEM_WRITE_WATCH block -> the span (probe, then table), 0 stays 0;
+MEM_WRITE_WATCH block; written-and-reset-before-arm page not reported, written-before-arm page reported (superset);
+page A written after arm, fake GC reset read through the hook sees it and A is clean in the OS after (pass-through);
+page B written; DirtyRead returns A and B ascending, count-only read equal; B still OS-dirty (no reset of ours);
+caller base listed; disarm clears, read -1; a reset while disarmed is not in the next arm; -1 / -2 answers; span
+math; ObjSpan / StaticSpan on fake layouts across page edges (instance, rank-1 and rank-2 array, string, null, no
+vtable, domain past max, class_size 0, array class).
+Mutation proofs (built to a scratch folder, self-check run, reverted): (1) the hook's OR removed: 2 fail (`DirtyRead =
+union`, `written before arm ... reported`: the fake GC's reset took both); (2) the hook strips the caller's reset flag: 3 fail
+(`the caller's reset goes through`, `written and reset before arm is not reported`, `a reset while disarmed ...`).
+(3) the watch check always true: `a span in memory without write watch -> 0` fails (1 check). Reverted. The table is
+rebuilt at every pass and cleared at disarm: a freed watch block reused unwatched at the same address (the self-check
+hit this) is caught at the next pass, not before [inferred harmless in game: Boehm does not release heap sections].
+Build: `native/atlas/out/atlas.asi` sha256 3936ab712aec226a95cca2064c6f5aab5fa33aa69aed4451ac0744192c164896 (not staged).
+
+Unproven: game run (hook live, region pass cost on a 1-2 GB heap, regions found), Boehm uncollectable static blocks in
+write-watched sections [inferred], ts3native_simframe (export being added on s3 `bugfix/simframe-export-1204`).
 ### 8.8.45 Rd late holders (dirty pages) and idle slack (managed) (branch `feature/rd-gaps-1204`, 2026-12-04; offline only, no game run)
 
 Gaps 1 and 3 of docs/handoff/rd-late-holders-lazy-shift-1204.md, script half. The native half (icalls on
