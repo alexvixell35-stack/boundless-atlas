@@ -363,3 +363,46 @@ without tokens (lot untouched, as designed).
   the page is written without tokens (lot untouched), never with a silently empty map.
 - Not run in game yet: the rerun of the EA job on the rebuilt package is the proof. If the delegate is refused there,
   the fallback is the ts3fixes public helper.
+
+## 12. Page set: inventory contents kept live (option B, 2026-12-04)
+
+Replaces the PR #14 refusal (`PageSetGap`, removed). Rodney chose option B of docs/handoff/p1-inventory-page-set-1204.md
+("keep contents loaded"); matches docs/011 §1 (inventories stay resident). Script half only (`PageSetCore.cs` pure, the
+game side in `PagedLots.cs`); the asi is unchanged.
+
+**One rule** (`PageSetCore.Classify`, read by Seed, drop, census, the id clash guard and verify):
+
+| Class | Which objects | Page | Drop | Page-in |
+|---|---|---|---|---|
+| paged | the native lot vector (slotted children in it go with their parent's Destroy) | inline records | destroyed | recreated from the page |
+| kept inventory | direct inventory contents of a paged container, not in the vector | token | the container's old `Inventory` is emptied first (`mItems` swapped, interaction map let go), so EA's dispose destroys none | the paged-in container's inventory holds the same live objects (token); `ItemComp.InventoryParent` set to it |
+| kept slotted | containment-slot child of a paged object, not in the vector | token | `UnParent` first | `ParentToSlot` to the recorded slot |
+| riding | reached only through a kept object (a box in a bookshelf, the book in the box) | token | untouched (its kept container takes it along) | untouched |
+| household / unknown | the chain meets a Sim, an owner outside the live objects, an inventory without owner or item component, or a cycle / >64 hops | token | untouched | untouched |
+| outside | everything else | token | untouched | untouched |
+
+- Census and the id clash guard stay the vector; census equal is by construction (kept objects are never in the page).
+- Out logs `p1 out: page set paged N, kept inventory K in C containers, kept slotted S, riding R, household or unknown H, kept layout L slots`.
+- Drop re-reads the page set and every kept container's slots (`<container>:<stack>:<index>:<item>`); a change since
+  page-out refuses with the lot untouched (as the census check). After the destroys it logs `p1 drop: kept live K of K`
+  and fails (damaged) if any kept object died.
+- `in` and `loadA` log `p1 in: kept contents reattached K of K (inventory .. in C containers, slotted S), layout equal (L slots)`
+  and fail (damaged) on any miss.
+- Verify adds `p1 verify: kept contents in place K of K ..., layout equal (L slots)`: alive, parent pointer and stack
+  membership in the paged-in container, slot parent for slotted ones, no kept id among the page's ids.
+- Refused (unknown scope, never a known case): a paged container's inventory lists an item the rule does not call paged
+  or kept (it would die with its container), or a kept slotted child sits on no containment slot of its parent.
+
+**Claims**
+
+| # | Claim | Tag |
+|---|---|---|
+| 12.1 | `GameObject.Destroy` destroys each containment-slot child; `InventoryComponent.Dispose` -> `Inventory.Dispose` -> `DestroyItems` destroys each item of `mItems`; an item's `Destroy` with an empty parent inventory is a no-op there (`RemoveByForce(obj, true)` returns on `IsEmpty`) | [verified] script DLL read |
+| 12.2 | `Inventory.mItems` (stacks, `InventoryItem.mObject`) and `CommodityInteractionMap` are persisted with the inventory, so the page's container comes back with the same stacks and order and resolves `mObject` through the token | [verified] class attributes read; that the page writer follows them as for a world save is [inferred] |
+| 12.3 | Inventory contents are not in the native lot vector | [inferred] (handoff row 2; the SV dense lot's 2 extras were inventory contents) |
+| 12.4 | Slotted children of lot objects are in the vector; the kept-slotted path is for the case they are not | [inferred], not seen yet |
+| 12.5 | While the lot is dropped, kept items point at the old emptied inventory of a destroyed container; nothing walks it in that window | [inferred] (`Inventory.sInventoryList` is filled only by `PostLoad`) |
+
+Self-test: `node tools/selftest/pageset/run.ts` (39 checks: rule coverage, a model round trip with EA's destroy
+semantics for inventory, nested inventory and slotted child, household inventory and Sim-held object untouched, and two
+negative runs that catch the old rule and a missing detach). In game: s3 queue `atlas-stream-reader-diag-rerun3-1204`.
