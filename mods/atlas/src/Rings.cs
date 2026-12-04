@@ -71,6 +71,17 @@ namespace Atlas
         // docs/066 PX-3: born lots to page in this second for the map-to-live fill (0 = none running), and the nth in fill order
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int PxFillLots();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern ulong PxFillNext(int nth);
+        // docs/022 §8.8.29 item 5 (Fog.cs): boot switch (0 FogStages, 1 CrossGate, 2 Prefetch); the clouded-lot table
+        // (Begin, Lot per lot with 1 clouded / 2 a Sim waits, Commit); a producer's terrain mark; the marks taken this
+        // update (FogTiles, then FogTileAt i: 0 tx, 1 tz, 2 pending, 3 terrain ms, 4 routing ms); prefetch's next terrain tile
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int FogSwitch(int which);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void FogBegin();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int FogLot(uint lo, uint hi, int state);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int FogCommit();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void FogMark(int tx, int tz, int pending, int terrainMs, int routingMs);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int FogTiles();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int FogTileAt(int i, int what);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void FogNext(int ok, int tx, int tz);
     }
 
     public class RingsTask : Task
@@ -89,6 +100,8 @@ namespace Atlas
             try { live = RingsNative.Tick(); } catch (Exception) { return; } // native half absent or every switch off
             if (live == 0) return;
             Rings.CloudsClear(null);
+            Fog.WorldStart();
+            Fog.BootLate();   // normally in at world load start (Instantiator); here as the fallback start
             try { RingsNative.WorldStart(); } catch (Exception e) { Rings.Fault("world-start", e); }
             if ((live & 4) != 0) Rings.RegisterGate();
             Rings.MapViewReset();
@@ -110,6 +123,7 @@ namespace Atlas
             Halt();
             if (!was) return;
             try { Rings.CloudsClear("world-quit"); } catch (Exception) { }
+            try { Fog.Quit(); } catch (Exception) { }
             try { RingsNative.Quit(); } catch (Exception) { }
         }
 
@@ -127,6 +141,8 @@ namespace Atlas
                 {
                     if ((live & (2 | 32)) != 0) Rings.PagerUpdate(live);   // 32: docs/066 PX-2 / PX-4 read the same viewer points
                     Rings.CloudsUpdate(live);
+                    Fog.Update(live);          // docs/022 §8.8.29 item 5: stages, clouded table, prefetch plan
+                    Fog.CloudsUpdate(live);
                 }
                 Simulator.Sleep(1);
             }
@@ -137,7 +153,7 @@ namespace Atlas
     public static class Rings
     {
         public const string kBuild = "rings-7"; // read back by the queue
-        const int kOk = 0, kNotLive = 1, kMapView = 2, kNoHousehold = 3, kSave = 4, kTravel = 7;
+        internal const int kOk = 0, kNotLive = 1, kMapView = 2, kNoHousehold = 3, kSave = 4, kTravel = 7;
         static int sFaults;
         static bool sPagerOff;
 
@@ -157,7 +173,7 @@ namespace Atlas
             try { return Sims3.Gameplay.UI.Responder.Instance.OptionsModel.SaveGameInProgress; } catch (Exception) { return true; }
         }
 
-        static int LiftWhy(Household hh)
+        internal static int LiftWhy(Household hh)
         {
             if (GameStates.IsTravelling) return kTravel;
             if (!GameStates.IsLiveState) return kNotLive;
@@ -175,6 +191,7 @@ namespace Atlas
             try
             {
                 if (sClouds.Count > 0 && SaveInProgress()) CloudsClear("save");
+                if (Fog.CloudCount > 0 && SaveInProgress()) Fog.CloudsClear("save");
                 int src = RingsNative.Refused();
                 if (src >= 0) Notify(src, "backstop");
             }
@@ -210,7 +227,7 @@ namespace Atlas
 
         // viewer points: camera target, selected Sim, household Sims, Sims of unknown scope. The camera target stays first:
         // docs/066 PX-3 (rings.cpp PxFillTick) takes viewer 0 as the camera and the rest as the TTV-0 Sims
-        static List<Vector3> Viewers(Household hh, List<Sim> sims)
+        internal static List<Vector3> Viewers(Household hh, List<Sim> sims)
         {
             List<Vector3> v = new List<Vector3>();
             v.Add(CameraController.GetTarget());
@@ -347,6 +364,18 @@ namespace Atlas
         static string sCloudName;
         static bool sCloudNameRead, sCloudMap;   // sCloudMap: the clouds out are the PX-4 "not seen" marker
 
+        internal static int EdgeCount { get { return sClouds.Count; } }
+        // the cloud effect's name, read once (null: Island Paradise tuning absent)
+        internal static string EffectName()
+        {
+            if (!sCloudNameRead)
+            {
+                sCloudNameRead = true; sCloudName = CloudName();
+                Say(sCloudName == null ? "atlas:clouds SKIP no effect name (UnchartedIslandMarker.kEffectNames empty: Island Paradise tuning absent)" : "atlas:clouds effect=" + sCloudName);
+            }
+            return sCloudName;
+        }
+
         static string CloudName()
         {
             Type t = null;
@@ -365,7 +394,7 @@ namespace Atlas
                 try { e.Stop(VisualEffect.TransitionType.HardTransition); e.Dispose(); } catch (Exception) { }
             sClouds.Clear();
             sCloudX = int.MinValue;
-            try { RingsNative.Clouds(0); } catch (Exception) { }
+            try { RingsNative.Clouds(Fog.CloudCount); } catch (Exception) { }
             if (n > 0 && why != null) Say("atlas:clouds cleared n=" + n + " why=" + why);
         }
 
@@ -380,12 +409,7 @@ namespace Atlas
                 bool map = marker && why == kMapView;
                 if (!map && !edge) { CloudsClear("map-closed"); return; }
                 if (!map && why != kOk && why != kNoHousehold) { CloudsClear("lifted-" + why); return; }
-                if (!sCloudNameRead)
-                {
-                    sCloudNameRead = true; sCloudName = CloudName();
-                    Say(sCloudName == null ? "atlas:clouds SKIP no effect name (UnchartedIslandMarker.kEffectNames empty: Island Paradise tuning absent)" : "atlas:clouds effect=" + sCloudName);
-                }
-                if (sCloudName == null) return;
+                if (EffectName() == null) return;
                 int sq = RingsNative.SquareM(), d1 = RingsNative.D1Rings(), max = RingsNative.MaxClouds();
                 Vector3 c = CameraController.GetTarget();
                 int sx = (int)Math.Floor(c.x / sq), sz = (int)Math.Floor(c.z / sq);
@@ -404,7 +428,7 @@ namespace Atlas
                         sClouds.Add(me);
                     }
                     sCloudX = sx; sCloudZ = sz; sCloudMap = true;
-                    RingsNative.Clouds(sClouds.Count);
+                    RingsNative.Clouds(sClouds.Count + Fog.CloudCount);
                     Say("atlas:clouds not-seen placed n=" + sClouds.Count + " of " + m + " square=" + sx + "," + sz + " cap=" + max);
                     return;
                 }
@@ -434,7 +458,7 @@ namespace Atlas
                     sClouds.Add(e);
                 }
                 sCloudX = sx; sCloudZ = sz; sCloudMap = false;
-                RingsNative.Clouds(sClouds.Count);
+                RingsNative.Clouds(sClouds.Count + Fog.CloudCount);
                 Say("atlas:clouds placed n=" + sClouds.Count + " square=" + sx + "," + sz + " cap=" + max);
             }
             catch (Exception e) { Fault("clouds", e); CloudsClear("fault"); }
@@ -497,7 +521,7 @@ namespace Atlas
             return on ? "blocked" : "cleared";
         }
 
-        // harness switch-off step: 0 Fog, 1 ImposterPager, 2 EdgeClouds
+        // harness switch-off step: 0 Fog, 1 ImposterPager, 2 EdgeClouds, 3 FogStages, 4 CrossGate, 5 Prefetch
         public static string IniSet(int which, int value)
         {
             if (!AtlasNative.Has(AtlasNative.kRings)) return "skipped: " + AtlasNative.Missing(AtlasNative.kRings); // never call a missing internal call (icall-guard-check)

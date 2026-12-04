@@ -139,6 +139,7 @@ namespace Atlas
             // after Oop.Report: with Oop=1 loader A installs at the release, and OwnReader(5) stays 0 until then
             World.OnWorldLoadStartedEventHandler += delegate { try { OwnReader.Install("world-load-started"); } catch (Exception) { } };
             World.OnWorldLoadStartedEventHandler += delegate { Freeze.BootLate(); };
+            World.OnWorldLoadStartedEventHandler += delegate { Step("load start", "fog gate", delegate { Fog.BootLate(); }); };   // docs/022 §8.8.29: DoRoute swaps before the game compiles it
             World.OnWorldLoadStartedEventHandler += delegate { try { AtlasNative.Pump("world-load-started"); } catch (Exception) { } };
             // Each step in its own delegate and try (ReadyCore.Guard, docs/052 §4.1): a step that throws or fails to compile
             // stops only itself and says so; the task starts come before every other load-finished handler of ours.

@@ -1,0 +1,411 @@
+// Progressive fog, crossing gate and prefetch, script half (docs/022 §8.8.29 item 5, handoff slide-speedups-1204 steps 4,
+// 5, 6 and 7c; pure part FogCore.cs, native half native/atlas/rings.cpp). Idle unless atlas.asi runs with
+// [Rings] FogStages=1, CrossGate=1 or Prefetch=1 (all default 0); RingsTask calls Update every pager update (30 ticks).
+//
+// Pending content (what a cloud stands for): a born lot still empty (Born, the one in flight included), the P1 dropped
+// lot, and a 2048 m tile whose terrain a producer marked pending (AtlasFogMarkTile / Fog.Mark: the R-9 strip build,
+// tile-local load). Stages per tile: general -> terrain -> lot-ready (FogCore). The imposter of a pending lot shows under
+// its cloud until the lot loads.
+//
+// Crossing gate (CrossGate=1): SimRoutingComponent.DoRoute and CarRoutingComponent.DoRoute are swapped (FreezeSwap, before
+// the game compiles them; ts3fixes BlockedUse swaps the first one too, the swaps chain). A route whose end lies on a
+// pending lot the Sim is not on, or in a terrain-pending tile the Sim is not in, waits before it starts: the Sim stands
+// where it is (never moved, never teleported by us). Routing targets, autonomy targets and travel all end in such a
+// route. Household, selected and unknown-scope Sims: the lot jumps the load queue at once, is hurried (top priority)
+// after 10 s, and the route goes as in vanilla after 30 s; never failed by us. NPCs: the lot jumps the queue; after 60 s
+// their route fails through EA's own exit reason and they replan. A save, travel, cancel or reset ends a hold at once.
+// shortcut: only the route's end is checked, not a path that passes through a pending tile to a ready one; upgrade with
+// the route's segment points if the queue shows such a hold-less crossing. Boats (BoatRoutingComponent) are not gated.
+//
+// Prefetch (Prefetch=1): pending terrain tiles first (the nearest is offered to the producer, AtlasFogNextTerrain), then
+// the nearest pending born lots within 3 x FarM of the camera or a household Sim, paged in by Born.Tick as speculative
+// work (live, unpaused, no rebase, not held by the map view). Hits: a prefetched lot or tile ready when first needed.
+//
+// Queries for other lanes: Fog.LotClouded(lotId) (script) / AtlasFogLotClouded (native, lane D's loader budget: 1
+// clouded, 2 clouded and a Sim waits); Fog.Mark(tx, tz, pending, terrainMs, routingMs) / AtlasFogMarkTile (lane E's
+// strip build puts a general cloud over the entered tile until its terrain is ready).
+//
+// Leaks: the tracker, the hold table, the prefetch list and every cloud effect are dropped at world quit and world start.
+using System;
+using System.Collections.Generic;
+using Sims3.Gameplay;
+using Sims3.Gameplay.Actors;
+using Sims3.Gameplay.CAS;
+using Sims3.Gameplay.Core;
+using Sims3.Gameplay.Objects.Vehicles;
+using Sims3.SimIFace;
+
+namespace Atlas
+{
+    public static class Fog
+    {
+        public const string kBuild = "fog-1";   // read back by the queue
+        internal const int kBitStages = 256, kBitGate = 512, kBitPrefetch = 1024;
+        const int kNpcLines = 100;
+        static readonly FogCore.Tracker sT = new FogCore.Tracker();
+        static readonly Dictionary<ulong, Vector3> sCentre = new Dictionary<ulong, Vector3>();   // pending lots' centres (clouds)
+        internal static bool sGate;   // CrossGate live and the hooks in: read by the route hooks
+        static bool sHooked, sBooted, sStages, sPrefetch;
+        static int sNpcLines, sNpcQuiet, sFaults;
+        static string sHookState = "not booted";
+
+        static void Say(string line) { AtlasNative.Say(line); }
+        static int Now() { return System.Environment.TickCount; }
+        static void Fault(string step, Exception e) { if (++sFaults <= 3) Say("atlas:fog FAULT step=" + step + " " + e.GetType().Name + ": " + e.Message); }
+
+        // ---- boot: the gate swaps go in before the game compiles DoRoute (first world load start) ----
+        public static void Boot()
+        {
+            if (sBooted) return;
+            if (!AtlasNative.Decided("fog", AtlasNative.kRings, BootLate)) return;   // not known yet (docs/031 §16.2): retried
+            if (!AtlasNative.Has(AtlasNative.kRings)) { sBooted = true; return; }     // never call a missing internal call
+            int gate;
+            try { gate = RingsNative.FogSwitch(1); } catch (Exception) { return; }
+            sBooted = true;
+            if (gate != 1) { sHookState = "off"; return; }
+            string a = FreezeSwap.Patch(typeof(SimRoutingComponent), "DoRoute", new Type[] { typeof(Route) }, typeof(FgSimRouteHook), "DoRouteHook", "DoRouteOrig");
+            string b = FreezeSwap.Patch(typeof(CarRoutingComponent), "DoRoute", new Type[] { typeof(Route) }, typeof(FgCarRouteHook), "DoRouteHook", "DoRouteOrig");
+            sHooked = a == null;   // the Sim hook is the gate; the car hook only adds driving
+            sHookState = "sim " + (a == null ? "in" : "REFUSED " + a) + ", car " + (b == null ? "in" : "REFUSED " + b);
+            Say("atlas:fog gate " + kBuild + " hooks " + sHookState + (sHooked ? "" : " (CrossGate stays off: no route is held)"));
+        }
+        public static void BootLate() { if (!sBooted) Boot(); }
+
+        // ---- per pager update ----
+        internal static void Update(int live)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRings)) return; // never call a missing internal call (icall-guard-check)
+            sStages = (live & kBitStages) != 0; sPrefetch = (live & kBitPrefetch) != 0;
+            sGate = sHooked && (live & kBitGate) != 0;
+            if ((live & (kBitStages | kBitGate | kBitPrefetch)) == 0) return;
+            try
+            {
+                if (!GameStates.IsLiveState || GameStates.IsTravelling) return;   // stages keep their last state
+                Dictionary<ulong, bool> pending = new Dictionary<ulong, bool>();
+                PendingLots(pending);
+                sT.Begin();
+                int n = RingsNative.FogTiles();
+                for (int i = 0; i < n; i++)
+                    sT.Tile(RingsNative.FogTileAt(i, 0), RingsNative.FogTileAt(i, 1), RingsNative.FogTileAt(i, 2) == 1, RingsNative.FogTileAt(i, 3), RingsNative.FogTileAt(i, 4));
+                sCentre.Clear();
+                List<Lot> wantLots = new List<Lot>();
+                foreach (object o in LotManager.AllLots)
+                {
+                    Lot lot = o as Lot;
+                    if (lot == null || lot.IsWorldLot) continue;
+                    Vector3 c = lot.GetCenterPosition();
+                    bool p = pending.ContainsKey(lot.LotId);
+                    sT.Lot(lot.LotId, FogCore.Tile(c.x), FogCore.Tile(c.z), p);
+                    if (p) { sCentre[lot.LotId] = c; wantLots.Add(lot); }
+                }
+                List<string> lines = new List<string>();
+                sT.Commit(Now(), lines);
+                foreach (string l in lines) Say(l);
+                List<ulong> ids = new List<ulong>(); List<long> tiles = new List<long>();
+                sT.Clouded(ids, tiles);
+                RingsNative.FogBegin();
+                foreach (ulong id in ids) RingsNative.FogLot((uint)id, (uint)(id >> 32), Waited(id) ? 2 : 1);
+                RingsNative.FogCommit();
+                if (sPrefetch) Plan(wantLots);
+                else { sPrefetchLots.Clear(); RingsNative.FogNext(0, 0, 0); }
+            }
+            catch (Exception e) { Fault("update", e); }
+        }
+
+        // born lots still empty (the one in flight included) and the P1 dropped lot
+        static void PendingLots(Dictionary<ulong, bool> into)
+        {
+            if (!AtlasNative.Has(AtlasNative.kBorn)) return; // never call a missing internal call (icall-guard-check)
+            int n = Native.BornCount();
+            for (int i = 0; i < n; i++) into[Native.BornId(i)] = true;
+            ulong d = PagedLots.DroppedLot();
+            if (d != 0) into[d] = true;
+        }
+        static bool PendingNow(ulong lotId)
+        {
+            if (lotId == 0) return false;
+            if (PagedLots.DroppedLot() == lotId) return true;
+            if (!AtlasNative.Has(AtlasNative.kBorn)) return false; // never call a missing internal call (icall-guard-check)
+            int n = Native.BornCount();
+            for (int i = 0; i < n; i++) if (Native.BornId(i) == lotId) return true;
+            return false;
+        }
+
+        // ---- queries for other lanes ----
+        // the lot has a cloud now (pending content); false when the fog is off
+        public static bool LotClouded(ulong lotId) { return sT.LotPending(lotId); }
+        // a producer's terrain mark for window tile (tx, tz) (floor(metres / 2048)); harness entry too
+        public static string Mark(int tx, int tz, int pending, int terrainMs, int routingMs)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRings)) return "skipped: " + AtlasNative.Missing(AtlasNative.kRings); // never call a missing internal call (icall-guard-check)
+            RingsNative.FogMark(tx, tz, pending, terrainMs, routingMs);
+            return "marked " + FogCore.TileName(tx, tz) + (pending != 0 ? " pending" : " done");
+        }
+
+        // ---- crossing gate ----
+        sealed class Held { public ulong Lot; public int Tx, Tz; public bool Household, Top; public int T0; }
+        static readonly Dictionary<ulong, Held> sHeld = new Dictionary<ulong, Held>();   // by Sim object id
+
+        static bool Waited(ulong lotId) { foreach (Held h in sHeld.Values) if (h.Lot == lotId) return true; return false; }
+
+        static bool HouseholdOf(Sim s)
+        {
+            try
+            {
+                Household hh = Household.ActiveHousehold;
+                return FogCore.HouseholdScope(s == Sim.ActiveActor, hh != null && s.Household == hh, s.SimDescription != null, s.Household != null);
+            }
+            catch (Exception) { return true; }   // unknown scope counts as household
+        }
+
+        static bool SaveOrTravel()
+        {
+            try { return GameStates.IsTravelling || Sims3.Gameplay.UI.Responder.Instance.OptionsModel.SaveGameInProgress; } catch (Exception) { return true; }
+        }
+
+        static void HoldLine(bool household, string line)
+        {
+            if (household || ++sNpcLines <= kNpcLines) Say(line); else sNpcQuiet++;
+        }
+
+        // From the DoRoute hooks, on the Sim's own task: 0 = run the route, -1 = the route fails (an NPC gave up).
+        internal static int Hold(Sim sim, Route r)
+        {
+            if (!sGate || sim == null || r == null) return 0;
+            Held h = null; int act = FogCore.kGo, held = 0; string end = null;
+            ulong simId = 0, lotId = 0; int tx = 0, tz = 0;
+            try
+            {
+                if (sim.HasBeenDestroyed || !r.PlanResult.Succeeded()) return 0;   // EA's failure path owns a failed plan
+                Vector3 dest;
+                if (!r.GetDestPoint(out dest)) return 0;
+                Lot lot = LotManager.GetLotAtPoint(dest);
+                lotId = lot != null && !lot.IsWorldLot ? lot.LotId : 0;
+                tx = FogCore.Tile(dest.x); tz = FogCore.Tile(dest.z);
+                Vector3 at = sim.Position;
+                bool inTile = FogCore.Tile(at.x) == tx && FogCore.Tile(at.z) == tz, onLot = lot != null && sim.LotCurrent == lot;
+                bool hh = HouseholdOf(sim);
+                simId = sim.ObjectId.Value;
+                bool lotPending = PendingNow(lotId), terrainPending = sT.TerrainPending(tx, tz);
+                sT.Need(lotId, tx, tz, lotPending, terrainPending);
+                int last = Now();
+                while (true)
+                {
+                    act = FogCore.Gate(terrainPending, inTile, lotPending, onLot, hh, held);
+                    if (act != FogCore.kHold && act != FogCore.kTop) break;
+                    string who = "Edge hold: sim 0x" + simId.ToString("X16") + " lot 0x" + lotId.ToString("X16") + " household=" + (hh ? 1 : 0);
+                    if (h == null)
+                    {
+                        h = new Held(); h.Lot = lotId; h.Tx = tx; h.Tz = tz; h.Household = hh; h.T0 = last;
+                        sHeld[simId] = h;
+                        HoldLine(hh, who + " tile " + FogCore.TileName(tx, tz) + " why=" + (terrainPending && !inTile ? "terrain" : "lot") + " held");
+                    }
+                    if (act == FogCore.kTop && !h.Top) { h.Top = true; HoldLine(hh, who + " top priority after " + held + " ms"); }
+                    if (!sGate || sim.HasBeenDestroyed || sim.HasExitReason() || !GameStates.IsLiveState || SaveOrTravel()) { end = "ended (cancel, save, travel or gate off)"; act = FogCore.kGo; break; }
+                    Simulator.Sleep(10);
+                    int now = Now();
+                    held += Math.Min(Math.Max(0, unchecked(now - last)), 1000);   // a pause is not counted as waiting
+                    last = now;
+                    lotPending = PendingNow(lotId); terrainPending = sT.TerrainPending(tx, tz);
+                }
+            }
+            catch (Exception e) { Fault("hold", e); end = "ended (fault)"; act = FogCore.kGo; }
+            if (h == null) return 0;
+            sHeld.Remove(simId);
+            sT.Hold(tx, tz, held, h.Household);
+            if (end == null) end = act == FogCore.kGiveUp ? "gave up" : act == FogCore.kCeiling ? "ceiling" : "released";
+            HoldLine(h.Household, "Edge hold: sim 0x" + simId.ToString("X16") + " lot 0x" + lotId.ToString("X16") + " household=" + (h.Household ? 1 : 0) + " " + end + " after " + held + " ms"
+                + (act == FogCore.kGiveUp ? " (route fails, NPC replans)" : act == FogCore.kCeiling ? " (route goes as in vanilla)" : ""));
+            try
+            {
+                if (act == FogCore.kGiveUp) { sim.AddExitReason(ExitReason.RouteFailed); return -1; }
+                if (end == "released") r.Replan();   // the lot or ground changed while the Sim waited; a failed replan takes EA's failure path
+            }
+            catch (Exception e) { Fault("hold-end", e); }
+            return 0;
+        }
+
+        // 7c: a lot a Sim waits to enter jumps Born's load queue (household holds first, the top-priority ones first)
+        internal static ulong QueueJump(out string why)
+        {
+            why = null; Held best = null;
+            foreach (Held h in sHeld.Values)
+            {
+                if (h.Lot == 0) continue;
+                if (best == null || (h.Top && !best.Top) || (h.Household && !best.Household && h.Top == best.Top)) best = h;
+            }
+            if (best == null || !PendingNow(best.Lot)) return 0;
+            why = best.Household ? "fog gate: household Sim waits" : "predict fog gate: NPC waits";   // "predict": not a household reason
+            return best.Lot;
+        }
+        // a household Sim held > 10 s for this lot: loader A finishes it now
+        internal static bool Hurry(ulong lotId) { foreach (Held h in sHeld.Values) if (h.Lot == lotId && h.Top) return true; return false; }
+
+        // ---- prefetch ----
+        static readonly List<ulong> sPrefetchLots = new List<ulong>();
+        static void Plan(List<Lot> lots)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRings)) return; // never call a missing internal call (icall-guard-check)
+            sPrefetchLots.Clear();
+            Household hh = Household.ActiveHousehold;
+            if (hh == null) { RingsNative.FogNext(0, 0, 0); return; }
+            List<Vector3> views = Rings.Viewers(hh, new List<Sim>());
+            float horizon = 3f * (AtlasNative.Has(AtlasNative.kP1) ? Native.FarM() : 150f);
+            List<FogCore.Want> wants = new List<FogCore.Want>();
+            List<long> general = new List<long>();
+            sT.GeneralTiles(general);
+            foreach (long k in general)
+            {
+                FogCore.Want w = new FogCore.Want(); w.Terrain = true; w.Tx = FogCore.KeyX(k); w.Tz = FogCore.KeyZ(k); w.Dist = float.MaxValue;
+                foreach (Vector3 v in views) w.Dist = Math.Min(w.Dist, FogCore.TileDist(w.Tx, w.Tz, v.x, v.z));
+                wants.Add(w);
+            }
+            foreach (Lot lot in lots)
+            {
+                Vector3 c = sCentre[lot.LotId];
+                FogCore.Want w = new FogCore.Want(); w.Lot = lot.LotId; w.Tx = FogCore.Tile(c.x); w.Tz = FogCore.Tile(c.z); w.Dist = float.MaxValue;
+                w.TilePending = sT.TerrainPending(w.Tx, w.Tz);
+                foreach (Vector3 v in views) w.Dist = Math.Min(w.Dist, PagedLots.Dist(v, lot));
+                wants.Add(w);
+            }
+            bool next = false;
+            foreach (FogCore.Want w in FogCore.PrefetchOrder(wants, horizon))
+            {
+                if (w.Terrain) { if (!next) { next = true; RingsNative.FogNext(1, w.Tx, w.Tz); sT.PrefetchedTile(w.Tx, w.Tz); } }
+                else if (!w.TilePending) sPrefetchLots.Add(w.Lot);
+            }
+            if (!next) RingsNative.FogNext(0, 0, 0);
+        }
+        // Born.Tick: the nearest pending lot prefetch wants (0 none); Prefetched when its page-in starts
+        internal static ulong PrefetchNext(int nth) { return sPrefetch && nth < sPrefetchLots.Count ? sPrefetchLots[nth] : 0; }
+        internal static void Prefetched(ulong lotId) { sT.Prefetched(lotId); }
+
+        // ---- clouds per stage (Island Paradise's cloud effect, as EdgeClouds) ----
+        static readonly Dictionary<string, VisualEffect> sFx = new Dictionary<string, VisualEffect>();
+        static int sFxRev = -1, sFxX = int.MinValue, sFxZ;
+        internal static int CloudCount { get { return sFx.Count; } }
+
+        internal static void CloudsClear(string why)
+        {
+            int n = sFx.Count;
+            foreach (VisualEffect e in sFx.Values) try { e.Stop(VisualEffect.TransitionType.HardTransition); e.Dispose(); } catch (Exception) { }
+            sFx.Clear(); sFxRev = -1; sFxX = int.MinValue;
+            if (n > 0 && why != null) Say("atlas:fog clouds cleared n=" + n + " why=" + why);
+        }
+
+        // live bit 256: a cloud per pending lot on ready ground and a grid of clouds over general tiles, inside the camera's
+        // D1 box, nearest the camera first, at most MaxClouds; changed in place when a stage or lot changes
+        internal static void CloudsUpdate(int live)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRings)) return; // never call a missing internal call (icall-guard-check)
+            if ((live & kBitStages) == 0) { if (sFx.Count > 0) CloudsClear("switch-off"); return; }
+            try
+            {
+                int why = Rings.LiftWhy(Household.ActiveHousehold);
+                if (why != Rings.kOk && why != Rings.kNoHousehold) { if (sFx.Count > 0) CloudsClear("lifted-" + why); return; }
+                string name = Rings.EffectName();
+                if (name == null) return;
+                int sq = RingsNative.SquareM(), d1 = RingsNative.D1Rings(), max = RingsNative.MaxClouds();
+                Vector3 c = CameraController.GetTarget();
+                int sx = (int)Math.Floor(c.x / sq), sz = (int)Math.Floor(c.z / sq);
+                if (sx == sFxX && sz == sFxZ && sT.Rev == sFxRev) return;
+                float x0 = (sx - d1) * sq, x1 = (sx + d1 + 1) * sq, z0 = (sz - d1) * sq, z1 = (sz + d1 + 1) * sq;
+                List<KeyValuePair<float, KeyValuePair<string, Vector3>>> cand = new List<KeyValuePair<float, KeyValuePair<string, Vector3>>>();
+                List<ulong> ids = new List<ulong>(); List<long> tiles = new List<long>();
+                sT.Clouded(ids, tiles);
+                for (int i = 0; i < ids.Count; i++)
+                {
+                    Vector3 p;
+                    if (sT.StageOf(FogCore.KeyX(tiles[i]), FogCore.KeyZ(tiles[i])) == FogCore.kGeneral || !sCentre.TryGetValue(ids[i], out p)) continue;   // general tiles: the tile grid covers it
+                    if (p.x < x0 || p.x > x1 || p.z < z0 || p.z > z1) continue;
+                    cand.Add(Cand("l" + ids[i].ToString("X"), p.x, p.z, c));
+                }
+                List<long> general = new List<long>();
+                sT.GeneralTiles(general);
+                float step = sq / 2f;
+                foreach (long k in general)
+                {
+                    float tx0 = Math.Max(x0, FogCore.KeyX(k) * FogCore.kTileM), tx1 = Math.Min(x1, (FogCore.KeyX(k) + 1) * FogCore.kTileM);
+                    float tz0 = Math.Max(z0, FogCore.KeyZ(k) * FogCore.kTileM), tz1 = Math.Min(z1, (FogCore.KeyZ(k) + 1) * FogCore.kTileM);
+                    for (float gx = (float)Math.Ceiling(tx0 / step) * step; gx < tx1; gx += step)
+                        for (float gz = (float)Math.Ceiling(tz0 / step) * step; gz < tz1; gz += step)
+                            cand.Add(Cand("t" + (int)gx + "," + (int)gz, gx, gz, c));
+                }
+                cand.Sort(delegate(KeyValuePair<float, KeyValuePair<string, Vector3>> a, KeyValuePair<float, KeyValuePair<string, Vector3>> b) { return a.Key.CompareTo(b.Key); });
+                Dictionary<string, Vector3> want = new Dictionary<string, Vector3>();
+                for (int i = 0; i < cand.Count && want.Count < max; i++) want[cand[i].Value.Key] = cand[i].Value.Value;
+                int removed = 0, added = 0;
+                foreach (string key in new List<string>(sFx.Keys))
+                {
+                    if (want.ContainsKey(key)) continue;
+                    try { sFx[key].Stop(VisualEffect.TransitionType.SoftTransition); sFx[key].Dispose(); } catch (Exception) { }
+                    sFx.Remove(key); removed++;
+                }
+                foreach (KeyValuePair<string, Vector3> kv in want)
+                {
+                    if (sFx.ContainsKey(kv.Key)) continue;
+                    VisualEffect e = VisualEffect.Create(name);
+                    if (e == null) continue;
+                    e.SetPosAndOrient(new Vector3(kv.Value.x, World.GetTerrainHeight(kv.Value.x, kv.Value.z), kv.Value.z), Vector3.UnitX, Vector3.UnitY);
+                    e.Start();
+                    sFx[kv.Key] = e; added++;
+                }
+                sFxX = sx; sFxZ = sz; sFxRev = sT.Rev;
+                RingsNative.Clouds(Rings.EdgeCount + sFx.Count);
+                if (added + removed > 0) Say("atlas:fog clouds n=" + sFx.Count + " (+" + added + " -" + removed + ") of " + cand.Count + " wanted, cap " + max + ", square " + sx + "," + sz);
+            }
+            catch (Exception e) { Fault("clouds", e); CloudsClear("fault"); }
+        }
+        static KeyValuePair<float, KeyValuePair<string, Vector3>> Cand(string key, float x, float z, Vector3 cam)
+        {
+            float dx = x - cam.x, dz = z - cam.z;
+            return new KeyValuePair<float, KeyValuePair<string, Vector3>>(dx * dx + dz * dz, new KeyValuePair<string, Vector3>(key, new Vector3(x, 0f, z)));
+        }
+
+        // ---- world start / quit, status ----
+        internal static void WorldStart() { CloudsClear(null); sT.Clear(); sHeld.Clear(); sPrefetchLots.Clear(); sCentre.Clear(); sNpcLines = 0; }
+        internal static void Quit()
+        {
+            if (sT.Holds + sT.Hits > 0 || sHeld.Count > 0 || sNpcQuiet > 0)
+                Say("atlas:fog quit: edge holds " + sT.Holds + " (" + (long)sT.HoldMs + " ms, household max " + sT.HhMaxMs + " ms), prefetch hits " + sT.Hits
+                    + ", still held " + sHeld.Count + ", NPC hold lines not written " + sNpcQuiet + ", tiles tracked " + sT.TilesTracked);
+            sGate = false;
+            CloudsClear("world-quit");
+            sT.Clear(); sHeld.Clear(); sPrefetchLots.Clear(); sCentre.Clear(); sNpcQuiet = 0;
+        }
+
+        // harness: counters
+        public static Dictionary<string, object> Status()
+        {
+            Dictionary<string, object> r = new Dictionary<string, object>();
+            r["build"] = kBuild; r["hooks"] = sHookState; r["gate"] = sGate; r["stages"] = sStages; r["prefetch"] = sPrefetch;
+            r["holds"] = sT.Holds; r["holdMs"] = (long)sT.HoldMs; r["householdMaxMs"] = sT.HhMaxMs; r["prefetchHits"] = sT.Hits;
+            r["held"] = sHeld.Count; r["clouds"] = sFx.Count; r["tiles"] = sT.TilesTracked; r["faults"] = sFaults;
+            return r;
+        }
+    }
+
+    // CrossGate swaps (Fog.Boot). `this` is the real component; the stubs get EA's (or the previous swap's) body.
+    public class FgSimRouteHook
+    {
+        public bool DoRouteHook(Route r)
+        {
+            if (Fog.sGate && Fog.Hold(((SimRoutingComponent)(object)this).OwnerSim, r) < 0) return false;
+            return DoRouteOrig(r);
+        }
+        public bool DoRouteOrig(Route r) { return false; }
+    }
+    public class FgCarRouteHook
+    {
+        public bool DoRouteHook(Route r)
+        {
+            if (Fog.sGate)
+            {
+                Vehicle v = ((CarRoutingComponent)(object)this).OwnerVehicle;
+                if (v != null && Fog.Hold(v.Driver, r) < 0) return false;
+            }
+            return DoRouteOrig(r);
+        }
+        public bool DoRouteOrig(Route r) { return false; }
+    }
+}
