@@ -2830,6 +2830,122 @@ bench mode `rebasewalk-test.exe bench`).
 
 Claims: I-022-108 a shift-class script value outside the live window is not moved by a slide (large worlds) [inferred]. I-022-109 `World.LotGetWorldToLotTransform` reads the native lot after the L pass, so the refetch is the slid inverse [inferred; live check: the one-way line `derived: lot transforms N refetched, changed M` with M = N on a real step, and the round trip `differs 0`].
 
+### 8.8.29 No long black screen: Rd registry, tile-local storage, pending outside, fog (2026-12-04, branch `feature/lazy-slide-fog-1204`; part built, no game run)
+
+Rodney 2026-12-04: "For those outside the window, we don't see those so they could be loaded offscreen. Why would we
+keep a black screen 60 s if those are done in the background? If they're not yet done, we can just do a cloud above the
+tile (fog of war)." And: "each tile contains its own coordinates, so a slide only moves our household or things crossing
+lots; we don't track everything." No refusal stopgap for a known case.
+
+**Where the 60 s came from.** The native gate is ~32 ms of work, ~102 ms wall on SV (§8.8.25) [verified, log]. The
+black layer stays up for the script half: Rd walks the whole managed heap (236k objects on SV, 2.9-4.7 us each offline,
+slower in the game's Mono) to find 14 shift keys (§8.8.28) [verified count, inferred game cost].
+
+#### Storage model (Rodney's rule, ahead of any pending-outside work)
+
+1. **At rest = tile-local.** Everything not live (P1 pages, the far store, region and strip data, born sources, sidecar
+   placement) stores a position as tile id + position relative to that tile's origin. A slide never touches it. The
+   tile's origin in the window frame is applied once, when it is loaded or paged in.
+2. **What already follows the rule** [verified in code]: region world files are their own 2048 m worlds in their own
+   frame (tile-local by construction); R-7 cell keys, the seam stash and strip packs are cell-keyed; PR #18's `<page>.shift`
+   records the window shift at page-out, which with the page's lot cell is the same information as tile id + local
+   (origin in the window frame = tile origin + shift at page-in). It generalizes to: `local = pos - origin(tile, epoch of
+   write)`, `pos at load = local + origin(tile, now)`. No epoch delta table is needed once every store writes tile-local.
+3. **Live inside the window still shifts.** EA's native structures and script fields hold window-absolute coordinates and
+   EA's math is not changed: the native gate stays atomic (S-set) and the script half shifts through the registry below,
+   in the same tick.
+4. **Crossing a tile edge.** A live entity's tile id is computed from its position when it is written to a store (page-out,
+   park, far-desc hand-off), not tracked per tick: the write is the only reader of tile id + local, so "updated as it
+   crosses" costs one division at write time [inferred: no reader of a stored tile id exists between writes]. A crossing
+   Sim or object that is paged later gets the tile it stands in at that moment.
+
+**What stays live outside the window** (the only work "pending outside" can be about) [inferred from a grep of our
+script half and §8.8.28; the registry census counts it live, see below]:
+
+| Item | Live outside? | Handling |
+|---|---|---|
+| P1 pages, far store, born sources, region and strip data | no (at rest) | tile-local, never shifted by a slide |
+| Far-desc records (FarDesc*.cs) | no positions held [verified: no Vector3 in FarDesc*.cs] | none |
+| Out-of-world markers (`Vector3.OutOfWorld` -20000, inventories, hidden) | not world positions | leave (§8 range rule) |
+| Script positions held by live objects that point outside the window (route targets, long-route legs, a lot's cached inverse transform) | yes: I-022-108 | derived rows are refetched; other shift-class hits outside the window: pending (below); counted first |
+| Houseboats moved by FarDock (FarDock.cs) | in the window while live | registry |
+| Parked Sims' `Pos0` (Park.cs) | in the window | registry (our own type; classify before one-way slides) |
+| Non-household Sims in the dropped column | leave the window through EA's reset-to-home (§8.8.27 parking design) | never live outside |
+| Household, selected, unknown-scope Sims | never dropped (hub waits) | untouched |
+
+So "pending outside" shrinks to the I-022-108 row. Before building it, the census must say how many such hits exist on
+a 4096 set (RUN FIRST: the queue's census step logs `Rd row` with the window filter off for a count only).
+
+#### 1. Registry (built: `[Rebase] RdRegistry`, default 0)
+
+The full walk finds each non-leave hit from some root (a live GameObject or a static type) at some depth. The census
+(`RebaseWalk.HitRoots`, `HitDepth`, `RootTypes`) records the root types and the deepest object depth where a non-leave
+hit lies. A registry walk visits only roots of a hit type, roots of a type the census never saw (new kinds of objects),
+and statics of a hit type, to that depth. On the same heap it sees exactly the full walk's rows: every object on the
+census path from its root lies at BFS depth <= the hit's depth, and the BFS order of the kept roots is unchanged, so the
+same root claims each node with the same household flag [inferred proof; self-checked on a fake heap].
+
+- Census: in the background on the rebase task, world running, 4 ms slices, every 300 s; a queued command ends it at the
+  next slice (registry kept). With no census yet, the slide's full walk becomes the census.
+- `RdRegistry=1`: precheck and round trip use the registry walk. `RdRegistry=2` (debug): both walks, compared
+  (`Rd registry check: equal|DIFF ...`); on a difference the full walk is used and becomes the census.
+- Gap (shortcut, comment in code): a holder created after the census under a root type the census saw without a hit is
+  missed until the next census. The unclassified-key block, Validate and the native gate remain; RdRegistry=2 shows it.
+  Upgrade: per-type create hooks, if the check ever shows a DIFF.
+- Cost (inferred until live): SV census 236k objects once per 5 min in 4 ms slices (~1-2.5 s CPU spread over ticks);
+  the slide walks lots, parking, cars, instruments, cabinets, rinks, effect owners and their statics to depth D.
+
+#### 2. Black layer (built: `[Rebase] BlackLayerSkipMs`, default 0)
+
+The hub measures the in-window part (drain + native gate + in-window Rd, ending at the shift and the derived refetch) and
+logs `Rd cost: in-window N ms, black layer M ms|skipped, registry T root types, depth D, census A s old, pending at
+commit 0`. With `BlackLayerSkipMs=N` the next slide shows no black layer when the last in-window part took < N ms (33 =
+two frames); the first slide of a session is black. Without the layer no mixed frame can show: the native S-set is
+atomic, the shift rows move in the native PASS tick with no yield, the precheck walk writes nothing [inferred].
+Expected (inferred): in-window part = gate wall ~100 ms + registry walk; under 33 ms only once HoldMain/SplitRender cut
+the gate wall, so the first live target is "black layer = a few frames", not zero.
+
+#### 3. Pending outside (designed, not built: `[Rebase] LazyOutside`)
+
+Only the I-022-108 hits (live script positions outside the window). At the slide they are recorded with the slide's
+epoch (as P1 pages are), shifted in budgeted chunks after the commit (sim thread; nearest tile first), and counted on the
+cost line (`pending at commit`, `background ms per frame`, `all pending done after`). Sim safety: a lot whose script
+fields are pending is kept from autonomy, routing targets and travel as a paged lot is (P1's refusal set; to be read in
+PagedLots before building), a Sim that targets it waits or bumps it to the front; a household-scope Sim's active target
+is shifted synchronously first. If the census shows no such hits on the 4096 set, this item is closed instead.
+
+#### 4. Fog on pending tiles (designed, not built: `[Rebase] FogPending`)
+
+The rings EdgeClouds draw a cloud over each tile with pending work (script pending rows, or SplitRender's R-set chunks
+still queued) and lift it when the tile is done; the camera never shows stale geometry. Self-check: fog set == pending
+tile set.
+
+Self-check `tools/selftest/rebasewalk`: 40 checks (33 before; new: census root types and depth, registry equals the full
+walk and walks <10% of the objects, a new root type is walked, a new holder under a hit root type is found, registry
+one-way +d then -d bit for bit).
+
+Claims: I-022-110 the registry walk equals the full walk on an unchanged heap [inferred; self-checked offline; live:
+`Rd registry check: equal` with RdRegistry=2]. I-022-111 skipping the black layer shows no mixed frame for the S-set and
+the script half [inferred]. I-022-112 the only live content outside the window is script positions of I-022-108 [inferred].
+
+#### 5. Rodney's decision 2026-12-04: no black screen, clouds until ready, a crossing gate (designed, not built)
+
+Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measuring step.
+- **Black layer off on the normal path.** The camera and in-view models move in the S commit's frame (SplitRender writes
+  in-view models first, the camera inside pass L), so the visible area never shows a mismatch [inferred]. The black layer
+  stays only as the HoldMain fallback visual. Open: a frame where in-view content cannot move together (a scene model
+  outside SplitRender's first budget but in view) must be reported by the live check, not assumed away.
+- **Clouds (EdgeClouds) on every tile not ready:** the entered strip while R-9 builds it, pending outside content (item
+  3), tiles still loading from tile-local storage. A cloud lifts when its tile is ready.
+- **Crossing gate.** Routes into a not-ready tile are held at the tile edge until ready: walking, driving, autonomy
+  targets, travel. Household Sims follow the existing ceilings: a household Sim that would wait > 10 s makes its tile top
+  priority (logged); NPC routes wait longer or replan. Household Sims are never teleported or moved by us.
+- **Prefetch.** Load and build the next tiles before anyone reaches the edge (camera / household distance to the edge),
+  so the gate almost never holds anyone. Hold count and hold ms go on the `cost:` line.
+- **R-9 strip build in the background** under a cloud, not inside the gate; timed.
+- Queue checks to add when built: no black-layer line on the normal path; a cloud over a pending tile; a Sim held at the
+  edge, then released; household hold < 10 s; prefetch hits.
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,

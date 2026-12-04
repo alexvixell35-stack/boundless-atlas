@@ -97,7 +97,7 @@ namespace Atlas
             public new bool Equals(object a, object b) { return ReferenceEquals(a, b); }
             public int GetHashCode(object o) { return RuntimeHelpers.GetHashCode(o); }
         }
-        struct Work { public object O; public string Label; public bool Hh, Keyed; public int Depth; }
+        struct Work { public object O; public string Label; public bool Hh, Keyed; public int Depth; public Type R; }
 
         // settings
         public float X0, X1, Z0, Z1;
@@ -111,6 +111,13 @@ namespace Atlas
         // results
         public int Objects, Roots, StaticTypes, StaticFields, UnreadTypes, UnreadFields, Fields, InWindow, Moved, Skipped, Mismatches, Errors, DepthCut;
         int mDepth = -1;   // depth of the object being visited; roots and statics are pushed at depth 0
+        // Registry (docs/022 §8.8.29, [Rebase] RdRegistry): the root (or static) type every queued object was first
+        // reached from, the types and the deepest object depth where a non-leave hit was found, and every root type seen.
+        // A walk of only those root types (plus types not seen) and statics, to that depth, sees the same hits on the same
+        // heap: every object on the census path from its root lies at depth <= the hit's depth (BFS), so it is reached.
+        Type mRoot;
+        public readonly Dictionary<Type, bool> HitRoots = new Dictionary<Type, bool>(), RootTypes = new Dictionary<Type, bool>();
+        public int HitDepth;
         public bool Truncated;
         public readonly Dictionary<string, Row> Rows = new Dictionary<string, Row>();
         public int Ms, Slices = 1, MaxSliceMs;
@@ -156,6 +163,7 @@ namespace Atlas
                 Roots++;
                 bool hh = true;
                 try { hh = scope == null || scope(r); } catch (Exception) { hh = true; }
+                mRoot = r.GetType(); RootTypes[mRoot] = true;
                 Push(r, null, hh, false);
             }
             Drain();
@@ -172,7 +180,7 @@ namespace Atlas
             if (mDepth + 1 > MaxDepth) { DepthCut++; return; }
             if (mSeen.Count >= MaxObjects) { Truncated = true; return; }
             mSeen[o] = true;
-            Work w; w.O = o; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Depth = mDepth + 1;
+            Work w; w.O = o; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Depth = mDepth + 1; w.R = mRoot;
             mQ.Enqueue(w);
         }
 
@@ -199,7 +207,7 @@ namespace Atlas
                 Work w = mQ.Dequeue();
                 Objects++;
                 if (!Slice()) { mQ.Clear(); return; }
-                mDepth = w.Depth;
+                mDepth = w.Depth; mRoot = w.R;
                 try { Visit(w); } catch (Exception) { Errors++; }
                 mDepth = -1;
             }
@@ -335,6 +343,7 @@ namespace Atlas
             }
             row.Hits++;
             if (hh) row.Household++;
+            if (row.Kind != Kind.Leave && mRoot != null) { HitRoots[mRoot] = true; if (mDepth > HitDepth) HitDepth = mDepth; }
             bool exact = Exact(x, Dx) && Exact(z, Dz);
             if (!exact) row.Inexact++;
             if (!In((float)(x + Dx), (float)(z + Dz))) row.Dropped++;
@@ -399,6 +408,7 @@ namespace Atlas
             try { fs = t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly); }
             catch (Exception) { Errors++; return; }
             bool any = false, init = t.TypeInitializer != null, unread = false;
+            mRoot = t;
             foreach (FieldInfo f in fs)
             {
                 if (f.IsLiteral) continue;
@@ -422,6 +432,38 @@ namespace Atlas
             }
             if (any) StaticTypes++;
             if (unread) UnreadTypes++;
+        }
+
+        // ---- registry (§8.8.29) ----
+
+        // the roots a registry walk visits: types with a hit in the census, and types the census never saw as a root
+        // shortcut: a holder created later under a root type the census saw without a hit is missed until the next
+        // census (the background census reruns; RdRegistry=2 compares with the full walk). Upgrade: per-type create hooks.
+        public static List<object> RegistryRoots(IEnumerable<object> all, RebaseWalk census)
+        {
+            List<object> l = new List<object>();
+            foreach (object o in all) { if (o == null) continue; Type t = o.GetType(); if (census.HitRoots.ContainsKey(t) || !census.RootTypes.ContainsKey(t)) l.Add(o); }
+            return l;
+        }
+        public static List<Type> RegistryStatics(IEnumerable<Type> all, RebaseWalk census)
+        {
+            List<Type> l = new List<Type>();
+            if (all != null) foreach (Type t in all) if (census.HitRoots.ContainsKey(t)) l.Add(t);
+            return l;
+        }
+        // the same verdict: every row with the same kind and the same hit, dropped, inexact and household counts; null = equal
+        public static string Diff(RebaseWalk a, RebaseWalk b)
+        {
+            foreach (Row r in a.Rows.Values)
+            {
+                Row o; if (!b.Rows.TryGetValue(r.Key, out o)) return "row " + r.Key + " only in the first walk";
+                if (o.Kind != r.Kind || o.Hits != r.Hits || o.Dropped != r.Dropped || o.Inexact != r.Inexact || o.Household != r.Household)
+                    return "row " + r.Key + ": hits " + r.Hits + " vs " + o.Hits + ", dropped " + r.Dropped + " vs " + o.Dropped + ", household " + r.Household + " vs " + o.Household;
+            }
+            foreach (string k in b.Rows.Keys) if (!a.Rows.ContainsKey(k)) return "row " + k + " only in the second walk";
+            if (a.mRec.Count != b.mRec.Count) return "recorded " + a.mRec.Count + " vs " + b.mRec.Count;
+            if (a.UnreadFields != b.UnreadFields) return "unread statics " + a.UnreadFields + " vs " + b.UnreadFields;
+            return null;
         }
 
         // ---- verdict ----

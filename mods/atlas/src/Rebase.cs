@@ -116,7 +116,7 @@ namespace Atlas
         {
             while (mRunning)
             {
-                try { Rebase.RunQueued(); }
+                try { Rebase.RunQueued(); Rebase.CensusTick(); }
                 catch (Exception e) { Rebase.Say("RESULT FAIL command threw " + e.GetType().Name + ": " + e.Message); }
                 Simulator.Sleep(10);
             }
@@ -230,14 +230,21 @@ namespace Atlas
                 string why = SlideRefusal(dx, dz, true);
                 if (why != null) return Refuse(why);
             }
-            Say("hub: '" + text + "' black layer on, draining the route worker");
+            // §8.8.29 BlackLayerSkipMs: no black layer when the previous in-window part was under N ms (first slide: black)
+            int skipMs = (int)RebaseNative.Window(11);
+            bool useBlack = !(skipMs > 0 && sLastInWindowMs >= 0 && sLastInWindowMs < skipMs);
+            Say("hub: '" + text + "' black layer " + (useBlack ? "on" : "skipped (last in-window part " + sLastInWindowMs + " ms < " + skipMs + ")") + ", draining the route worker");
             bool black = false;
             int r = -1;
             string tail = "";
+            long t0 = ClockUs(), tIn = -1;
             try
             {
-                UIManager.BlackBackground(true); black = true;
-                Simulator.Sleep(1); Simulator.Sleep(1);   // the layer is drawn by the main thread before the gate
+                if (useBlack)
+                {
+                    UIManager.BlackBackground(true); black = true;
+                    Simulator.Sleep(1); Simulator.Sleep(1);   // the layer is drawn by the main thread before the gate
+                }
                 int d = Drain();
                 if (d != 0) return Refuse(d == 1 ? "route-worker-busy" : "drain " + d);
                 if (slide)
@@ -254,7 +261,7 @@ namespace Atlas
                     for (int tries = 1; tries <= 3; tries++)
                     {
                         long print = RootPrint();
-                        pre = Walk(dx, dz, 0, "precheck", true);
+                        pre = RdWalk(dx, dz, 0, "precheck", true);
                         string b = pre.Block();
                         if (b != null) { block = b; break; }
                         if (RootPrint() == print && pre.Validate()) { block = null; break; }
@@ -270,6 +277,7 @@ namespace Atlas
                     {
                         int moved = pre.Apply();
                         int bad; string derived = Derived(null, out bad);   // same tick: the sim never sees the old cache
+                        tIn = ClockUs();
                         tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + derived + ", " + PageInEntered(dx, dz);
                         if (moved != pre.Recorded || pre.Errors > 0 || bad > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", errors " + pre.Errors + ", " + derived + " (native side already moved: session damaged)"); }
                     }
@@ -282,7 +290,8 @@ namespace Atlas
                     {
                         // derived rows: the native round trip must give every lot transform back bit for bit (nothing written)
                         int bad; string derived = Derived(before, out bad);
-                        RebaseWalk m = Walk(dx, dz, dx != 0 || dz != 0 ? 2 : 0, "round trip");
+                        RebaseWalk m = RdWalk(dx, dz, dx != 0 || dz != 0 ? 2 : 0, "round trip", false);
+                        tIn = ClockUs();
                         tail = ", script half: " + m.Line() + ", " + derived;
                         // a walk that did not finish under the fade checked only part of the heap
                         if (m.Mismatches > 0 || m.Truncated || bad > 0) r = 0;
@@ -293,6 +302,11 @@ namespace Atlas
             {
                 try { RebaseNative.Drain(0); } catch (Exception) { }
                 if (black) try { UIManager.BlackBackground(false); } catch (Exception) { }
+                long t1 = ClockUs();
+                if (tIn >= 0) sLastInWindowMs = (int)((tIn - t0) / 1000);
+                // cost (§8.8.29): the in-window part (drain + native gate + in-window Rd), the black layer as shown
+                Say("Rd cost: in-window " + (tIn >= 0 ? ((tIn - t0) / 1000).ToString() : "-") + " ms, black layer " + (black ? ((t1 - t0) / 1000) + " ms" : "skipped")
+                    + ", registry " + (sCensus == null ? "none" : sCensus.HitRoots.Count + " root types, depth " + sCensus.HitDepth + ", census " + sCensusAgeLine()) + ", pending at commit 0 (LazyOutside not built)");
             }
             // -5: the binade or physics-root precheck (nothing written; allowed for a round trip on a 2048 m world)
             string line = r == 1 ? "RESULT PASS " + text + tail : r == 0 ? "RESULT FAIL " + text + tail : r == -99 ? "RESULT FAIL fault (damaged)"
@@ -492,7 +506,7 @@ namespace Atlas
         // ---- Rd: the script-held positions (P3: RebaseWalk, a bounded heap walk from the live objects and the statics) ----
 
         static List<Type> sStaticTypes;
-        internal static void ForgetTypes() { sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
+        internal static void ForgetTypes() { ForgetRegistry(); sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
 
         // EA's microsecond StopWatch for the walk's slices (the game's System.dll has no Stopwatch); freed at Halt
         static StopWatch sClock;
@@ -587,16 +601,66 @@ namespace Atlas
         // walks with the world running, 8 ms per tick, at most 120 s (a census, nothing written). The live SV round trip
         // spent two thirds of its 20 s cap in 758 yields of 8 ms slices and stopped at 236k objects (12-04).
         const int kSliceMs = 8, kBlackSliceMs = 50;
+
+        // ---- registry (§8.8.29, [Rebase] RdRegistry): a background census (world running, small slices) finds the root
+        // types and depth where non-leave script positions live; a slide walks only those (plus root types the census never
+        // saw). RdRegistry=2 also runs the full walk and compares (debug). No census yet: the full walk, which then serves
+        // as the census.
+        static RebaseWalk sCensus;
+        static long sCensusAtUs = -1;
+        static int sLastInWindowMs = -1;
+        const int kCensusSliceMs = 4, kCensusEveryMs = 300000;
+        static string sCensusAgeLine() { return sCensusAtUs < 0 ? "-" : ((ClockUs() - sCensusAtUs) / 1000000) + " s old"; }
+        internal static void ForgetRegistry() { sCensus = null; sCensusAtUs = -1; sLastInWindowMs = -1; }
+
+        internal static void CensusTick()
+        {
+            if (sQueued != null || !AtlasNative.Has(AtlasNative.kRebase)) return;
+            if ((int)RebaseNative.Window(10) == 0) return;
+            if (sCensus != null && ClockUs() - sCensusAtUs < (long)kCensusEveryMs * 1000) return;
+            float[] b = Box();
+            RebaseWalk w = new RebaseWalk();
+            w.X0 = b[0]; w.X1 = b[1]; w.Z0 = b[2]; w.Z1 = b[3]; w.Mode = 0;
+            w.BudgetMs = kCensusSliceMs; w.MaxTotalMs = 600000; w.NowUs = ClockUs;
+            // a queued command ends the census at its next slice (truncated: the old registry stays)
+            w.Yield = delegate { Simulator.Sleep(0); if (sQueued != null) w.MaxTotalMs = 0; };
+            w.Run(Roots(), RootScope, StaticTypes());
+            if (w.Truncated) { Say("Rd registry census: cut short (" + w.Ms + " ms), registry kept"); sCensusAtUs = ClockUs(); return; }
+            sCensus = w; sCensusAtUs = ClockUs();
+            Say("Rd registry census: " + w.HitRoots.Count + " root types with positions, depth " + w.HitDepth + ", root types seen " + w.RootTypes.Count + ", " + w.Line());
+        }
+
+        // the slide's Rd: the registry walk when RdRegistry >= 1 and a census exists, else the full walk
+        static RebaseWalk RdWalk(int dx, int dz, int mode, string what, bool record)
+        {
+            int reg = AtlasNative.Has(AtlasNative.kRebase) ? (int)RebaseNative.Window(10) : 0;
+            if (reg == 0 || sCensus == null)
+            {
+                RebaseWalk f = Walk(dx, dz, mode, what, record);
+                if (reg != 0 && !f.Truncated) { sCensus = f; sCensusAtUs = ClockUs(); }
+                return f;
+            }
+            RebaseWalk w = Walk(dx, dz, mode, what + " (registry)", record, RebaseWalk.RegistryRoots(Roots(), sCensus), RebaseWalk.RegistryStatics(StaticTypes(), sCensus), sCensus.HitDepth);
+            if (reg == 2)
+            {
+                RebaseWalk full = Walk(dx, dz, mode, what + " (full, registry check)", record);
+                string d = RebaseWalk.Diff(full, w);
+                Say("Rd registry check: " + (d == null ? "equal" : "DIFF " + d));
+                if (d != null) { sCensus = full; sCensusAtUs = ClockUs(); return full; }   // the full walk is the authority
+            }
+            return w;
+        }
         static RebaseWalk Walk(int dx, int dz, int mode, string what) { return Walk(dx, dz, mode, what, false); }
-        static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record)
+        static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record) { return Walk(dx, dz, mode, what, record, Roots(), StaticTypes(), int.MaxValue); }
+        static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record, List<object> roots, List<Type> statics, int maxDepth)
         {
             float[] b = Box();
             RebaseWalk w = new RebaseWalk();
             bool dry = what == "dry run";
             w.X0 = b[0]; w.X1 = b[1]; w.Z0 = b[2]; w.Z1 = b[3]; w.Dx = dx; w.Dz = dz; w.Mode = mode;
             w.Record = record; w.BudgetMs = dry ? kSliceMs : kBlackSliceMs; w.MaxTotalMs = dry ? 120000 : 60000;
-            w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); };
-            w.Run(Roots(), RootScope, StaticTypes());
+            w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); }; w.MaxDepth = maxDepth;
+            w.Run(roots, RootScope, statics);
             Say("pass Rd " + what + " (script half): " + w.Line());
             int n = 0;
             foreach (RebaseWalk.Row r in w.Sorted())
