@@ -577,7 +577,7 @@ static int __cdecl WrPondLoaded(DWORD pond, DWORD idx) {
     Item* it = cnt > 0 ? (Item*)calloc(cnt, sizeof(Item)) : NULL;
     const int n = it ? PondItems(pond, idx, it, cnt, 0) : -1;
     if (n <= 0) { free(it); SetDamaged("wr-pond-shape: a pond of unknown shape stays at the origin frame"); return 1; }
-    SlotRef s[kMaxSlots]; Slots(it[0], s);
+    SlotRef s[kMaxSlots]; Slots(it[n - 1], s);   // the pond is the last item (G-692)
     const float kx = KeyF(s[0]), kz = KeyF(s[1]), dx = (float)g_wr.S[0], dz = (float)g_wr.S[1];
     const bool fits = WrPondFits(it, n, dx, dz) != 0;
     if (!fits) { g_wrPondRange++; SetDamaged("wr-pond-range: a pond would leave the signed short range of its surface (G-656); held, not shifted"); }
