@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Atlas
@@ -45,9 +46,36 @@ namespace Atlas
         public sealed class Parked
         {
             public ulong Id; public float X, Y, Z; public object Handle;
+            public bool Tl; public int Tx, Tz; public float Lx, Lz;   // [Rebase] ParkTileLocal: tile id + position local to it
             public Parked(ulong id, float x, float y, float z, object handle) { Id = id; X = x; Y = y; Z = z; Handle = handle; }
         }
         public static void Shift(List<Parked> list, int dx, int dz) { foreach (Parked p in list) { p.X += dx; p.Z += dz; } }
+
+        // [Rebase] ParkTileLocal (docs/022 §8.8.29 storage model, native tilelocal.h): the record at rest is the 2048 m tile
+        // and the position local to that tile's origin; origin(tile, window shift s) = tile * 2048 + s
+        public const int kTileM = 2048;
+        static int TileOf(float v, int s) { return (int)Math.Floor(((double)v - s) / kTileM); }
+        public static void ToTile(Parked p, int sx, int sz)
+        {
+            p.Tl = true; p.Tx = TileOf(p.X, sx); p.Tz = TileOf(p.Z, sz);
+            p.Lx = (float)((double)p.X - ((double)p.Tx * kTileM + sx)); p.Lz = (float)((double)p.Z - ((double)p.Tz * kTileM + sz));
+        }
+        // after a slide (dx, dz) that left the window shift at (sx, sz): a tile-local record takes its tile's origin now,
+        // any other record carries the step
+        public static void Shift(List<Parked> list, int dx, int dz, int sx, int sz)
+        {
+            foreach (Parked p in list)
+            {
+                if (!p.Tl) { p.X += dx; p.Z += dz; continue; }
+                p.X = (float)((double)p.Lx + (double)p.Tx * kTileM + sx); p.Z = (float)((double)p.Lz + (double)p.Tz * kTileM + sz);
+            }
+        }
+        // the whole-metre step that brings an entity standing at (cx, cz) to its record; false: not whole metres or not exact
+        public static bool Step(Parked p, float cx, float cz, out int dx, out int dz)
+        {
+            dx = (int)Math.Round((double)p.X - cx); dz = (int)Math.Round((double)p.Z - cz);
+            return (float)(cx + dx) == p.X && (float)(cz + dz) == p.Z;
+        }
         // the parked items whose position is inside the window now; they leave the list (the caller restores them)
         public static List<Parked> TakeDue(List<Parked> list, float[] b)
         {

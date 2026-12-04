@@ -155,6 +155,10 @@ namespace Atlas
         public static bool IsPos(Type t) { return t != null && (t.FullName == "Sims3.SimIFace.Vector3" || t.FullName == "Sims3.SimIFace.Matrix44"); }
         static bool Inner(Type t) { string n = t.Namespace; return n != null && (n == "System" || n.StartsWith("System.")); }
 
+        // one root alone (§8.8.31 restore of a parked object): the objects in skip are never entered, so other live objects
+        // keep their own frame. Call before Run.
+        public void Skip(IEnumerable<object> skip) { foreach (object o in skip) if (o != null) mSeen[o] = true; }
+
         public void Run(IEnumerable<object> roots, Scope scope, IEnumerable<Type> staticTypes)
         {
             mTotal0 = mSlice0 = Now();

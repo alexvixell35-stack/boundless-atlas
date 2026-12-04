@@ -2951,11 +2951,23 @@ anything was created.
   the native slide refuses it (safety net). While parked it is outside the window: Rd neither shifts nor refuses it.
   Self-check: 7 checks (refusal without parking, none with it, registry equal, holder moved with the step, record parked,
   untouched while parked, record back inside the window with the steps applied).
-  **Open, parking lane** [inferred from code]: later slides move neither the parked object's native items (outside the
-  window) nor its script fields, while its parked record follows every step; `RestoreParkedObjects` calls AddToWorld only,
-  so an object back after a net step other than its parking step's reverse sits off by that difference, native and
-  script alike. Fix: at restore, move the object by (record - current position) natively and through an Rd walk of that
-  one root, or store it tile-local while parked.
+  **Restore (built: `[Rebase] ParkTileLocal`, default 0, branch `feature/park-tile-local-restore-1204`).** Later
+  slides move neither a parked object's native items (outside the window [inferred from code]) nor its script fields,
+  while its parked record follows every step; with AddToWorld alone an object back after a net step other than the
+  reverse of its parking step sat off by the difference. With the switch on, a parked Sim's or object's record is kept
+  as its 2048 m tile + the position local to it (`SlideParkCore.ToTile`, the tilelocal.h rule: origin = tile * 2048 +
+  window shift) and read back as local + origin now. A parked object coming back is first moved by (record - its
+  position): an Rd walk of that one root in its own frame (window box minus the step, every other live object skipped
+  with `RebaseWalk.Skip`) records its script holders, EA's `SetPosition` moves it natively, the holders take the step,
+  then AddToWorld (`hub: parked object <id> moved by (dx, dz) to its tile-local record: native (x, z), script holders
+  n of m`). A step that is not exact, or an unclassified / refuse / inexact holder, keeps it parked with a line saying
+  so. Edits outside our files: `Rebase.cs` ParkSims / ParkObjects (record made tile-local), RestoreParkedObjects (move
+  before AddToWorld), RestoreParked (record read in the current shift); `SlideParkCore.cs` (record fields, ToTile, Shift
+  with the shift, Step). Switch off: records carry the steps as before, no move. Self-check (rebasewalk, 5): record at
+  rest = tile + local; slides +32, +64, -128 (net -32) none refused, the object untouched while parked; off and on give
+  the same record; back at 2008 with step (-64, 0); restored exactly at 2008 native and script, the live object it points
+  at untouched. Open [inferred]: `SetPosition` on an object out of the world moves its model and shape as for one in
+  the world; objects parked in a save (LoadParkedObjects) keep the old record (their position at load).
 
 #### 2. Black layer (built: `[Rebase] BlackLayerSkipMs`, default 0)
 

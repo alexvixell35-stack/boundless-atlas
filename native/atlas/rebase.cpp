@@ -154,6 +154,7 @@ static int g_ttActive;      // R-8 (rebase-tt.inl): terrain tables move this run
 static int g_ttShift[2];    // metres the terrain tables stand shifted (site H subtracts it); 0 at world load
 static int g_rdRegistry;    // [Rebase] RdRegistry (docs/022 §8.8.29): 0 full heap walk, 1 registry walk, 2 registry + full walk compared
 static int g_blackSkipMs;   // [Rebase] BlackLayerSkipMs (§8.8.29): 0 always black; N: no black layer when the last measured in-window part took < N ms
+static int g_parkTile;      // [Rebase] ParkTileLocal (§8.8.29): 1 = parked Sims and objects at rest as tile + local, objects moved to it at restore
 static int g_noBlack;       // [Rebase] NoBlackLayer (§8.8.29 item 5): 1 = no black layer on the normal path (SplitRender=1, HoldMain=0)
 static int g_lotCells;      // [Rebase] LotCells (docs/058 option C, lot-only): the script R-9 pre-page tests a lot by its footprint
 static int g_wrLoading;     // window restore (rebase-wr.inl): the load-time run is in progress (G is built after load, not moved)
@@ -3022,6 +3023,7 @@ static float __cdecl IcWindow(int i) {
   if (i == 10) return (float)g_rdRegistry;   // §8.8.29 script half switches
   if (i == 11) return (float)g_blackSkipMs;
   if (i == 12) return (float)g_noBlack;
+  if (i == 14) return (float)g_parkTile;
   if (i == 13) return g_split && !g_holdMain ? 1.0f : 0.0f;   // the normal path: the black layer is the HoldMain path's only   // [Rebase] LotCells (docs/058 option C): the script half tests lot footprints
   if (!wm || !rw || i < 0 || i > 3) return 0.0f;
   int w = (int)RD(rw + 0x54), h = (int)RD(rw + 0x58);
@@ -3080,6 +3082,7 @@ static DWORD WINAPI Boot(LPVOID) {
   g_rdRegistry = (int)GetPrivateProfileIntW(L"Rebase", L"RdRegistry", 0, ini); if (g_rdRegistry < 0 || g_rdRegistry > 2) g_rdRegistry = 0;
   g_blackSkipMs = (int)GetPrivateProfileIntW(L"Rebase", L"BlackLayerSkipMs", 0, ini); if (g_blackSkipMs < 0 || g_blackSkipMs > 1000) g_blackSkipMs = 0;
   g_noBlack = (int)GetPrivateProfileIntW(L"Rebase", L"NoBlackLayer", 0, ini) == 1;
+  g_parkTile = (int)GetPrivateProfileIntW(L"Rebase", L"ParkTileLocal", 0, ini) == 1;
   g_holdMain = (int)GetPrivateProfileIntW(L"Rebase", L"HoldMain", 0, ini) == 1;
   g_offload = (int)GetPrivateProfileIntW(L"Rebase", L"Offload", 0, ini);
   g_split = (int)GetPrivateProfileIntW(L"Rebase", L"SplitRender", 0, ini) == 1;
@@ -3135,7 +3138,7 @@ static DWORD WINAPI Boot(LPVOID) {
         g_gridKeys && !g_gridShape ? ", off: shape" : "", r7, kR7N, g_cellKeys, g_inferred);
     if (g_terrainSlide && (!g_cellKeys || !g_gridKeys || !g_gridShape)) { Log("R-8 off: TerrainSlide=1 needs CellKeys=1 and GridKeys=1 (G shape %s); terrain tables not moved", g_gridShape ? "ok" : "bad"); g_terrainSlide = 0; }
     g_r7Sites = kR7N + (g_terrainSlide ? 1 : 0);   // R-8: site H joins the R-7 install (all eight or none)
-    Log("RdRegistry=%d BlackLayerSkipMs=%d NoBlackLayer=%d (docs/022 §8.8.29: script Rd by the type registry, black layer skipped under N ms, none on the normal path)", g_rdRegistry, g_blackSkipMs, g_noBlack);
+    Log("RdRegistry=%d BlackLayerSkipMs=%d NoBlackLayer=%d ParkTileLocal=%d (docs/022 §8.8.29: script Rd by the type registry, black layer skipped under N ms, none on the normal path, parked records tile-local)", g_rdRegistry, g_blackSkipMs, g_noBlack, g_parkTile);
     Log("LotCells=%d (docs/058: script R-9 pre-page by the lot footprint; the one-way test always tests it)", g_lotCells);
     Log("R-8: TerrainSlide=%d (terrain tables move on whole-cell steps; one-way slides stay refused: entered strip)", g_terrainSlide);
     R9Start();

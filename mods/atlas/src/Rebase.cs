@@ -432,7 +432,9 @@ namespace Atlas
                     if (s.Parent != null || HouseboatGuard.Any(s, delegate(float x, float z) { return true; })) continue;   // riding or on a boat: the boat's own rule (HB-1)
                     s.InteractionQueue.CancelAllInteractions();
                     s.Destroy();
-                    SlideParkCore.Add(sParked, new SlideParkCore.Parked(d.SimDescriptionId, p.x, p.y, p.z, d));
+                    SlideParkCore.Parked rec = new SlideParkCore.Parked(d.SimDescriptionId, p.x, p.y, p.z, d);
+                    if (ParkTile()) SlideParkCore.ToTile(rec, ShiftNow(0), ShiftNow(1));   // §8.8.29: at rest as tile + local
+                    SlideParkCore.Add(sParked, rec);
                     n++; sParkedTotal++;
                 }
                 catch (Exception e) { Say("hub: park: " + SafeName(s) + " threw " + e.GetType().Name + " (left in place; the native precheck refuses if it stays in the column)"); }
@@ -477,7 +479,9 @@ namespace Atlas
                     if (!SlideParkCore.Dropped(b, p.x, p.z, dx, dz) || ObjectAction(o) != SlideParkCore.ObjAction.Park) continue;
                     o.RemoveFromWorld();
                     if (o.InWorld) { odd++; continue; }   // an override that kept it in the world: left, the precheck refuses
-                    SlideParkCore.Add(sParkedObj, new SlideParkCore.Parked(o.ObjectId.Value, p.x, p.y, p.z, o));
+                    SlideParkCore.Parked rec = new SlideParkCore.Parked(o.ObjectId.Value, p.x, p.y, p.z, o);
+                    if (ParkTile()) SlideParkCore.ToTile(rec, ShiftNow(0), ShiftNow(1));   // §8.8.29: at rest as tile + local
+                    SlideParkCore.Add(sParkedObj, rec);
                     n++; sObjParkedTotal++;
                 }
                 catch (Exception) { odd++; }   // unknown state: left in place (native refusal, safety net)
@@ -490,8 +494,8 @@ namespace Atlas
         static string RestoreParkedObjects(int dx, int dz)
         {
             if (!AtlasNative.Has(AtlasNative.kRebase) || !ParkedCall()) return null;
-            SlideParkCore.Shift(sParkedObj, dx, dz);
-            int back = 0, skip = 0;
+            SlideParkCore.Shift(sParkedObj, dx, dz, ShiftNow(0), ShiftNow(1));
+            int back = 0, skip = 0, moved = 0;
             List<SlideParkCore.Parked> due = SlideParkCore.TakeDue(sParkedObj, Box());
             foreach (SlideParkCore.Parked p in due)
             {
@@ -499,13 +503,43 @@ namespace Atlas
                 try
                 {
                     if (o == null || o.HasBeenDestroyed || o.InWorld) { skip++; continue; }   // gone, or EA put it back meanwhile
+                    if (p.Tl) { int m = MoveToRecord(o, p); if (m < 0) { skip++; continue; } moved += m; }   // left out of the world: logged
                     o.AddToWorld(); back++;
                 }
                 catch (Exception) { skip++; }
             }
             SyncParkedNative();
             sObjRestoredTotal += back;
-            return due.Count == 0 && dx == 0 && dz == 0 ? null : "parked objects: restored " + back + ", skipped " + skip + ", still parked " + sParkedObj.Count + " (total parked " + sObjParkedTotal + ")";
+            return due.Count == 0 && dx == 0 && dz == 0 ? null : "parked objects: restored " + back + (moved > 0 ? " (" + moved + " moved to their tile-local record)" : "") + ", skipped " + skip + ", still parked " + sParkedObj.Count + " (total parked " + sObjParkedTotal + ")";
+        }
+        // [Rebase] ParkTileLocal (§8.8.29): the window shift now (metres) and the switch (read back from atlas.asi)
+        static int ShiftNow(int axis) { return (int)RebaseNative.Window(4 + axis); }
+        static bool ParkTile() { return AtlasNative.Has(AtlasNative.kRebase) && (int)RebaseNative.Window(14) == 1; }
+        // a parked object back inside the window: slides after its parking moved neither its native items (outside the
+        // window) nor its script fields, so it is moved by (record - its position) natively (EA's SetPosition) and through
+        // an Rd walk of that one root (every other live object skipped), before AddToWorld. 1 moved, 0 nothing to move,
+        // -1 refused (a step that is not exact, or a script holder the walk could not move): the object stays parked out of
+        // the world and the line says so.
+        static int MoveToRecord(GameObject o, SlideParkCore.Parked p)
+        {
+            Vector3 c = o.Position;
+            int ddx, ddz;
+            if (!SlideParkCore.Step(p, c.x, c.z, out ddx, out ddz)) { Say("hub: parked object " + o.ObjectId.Value.ToString("x") + ": step to its record (" + p.X + ", " + p.Z + ") from (" + c.x + ", " + c.z + ") not exact: kept parked"); return -1; }
+            if (ddx == 0 && ddz == 0) return 0;
+            float[] b = Box();
+            RebaseWalk w = new RebaseWalk();
+            w.X0 = b[0] - ddx; w.X1 = b[1] - ddx; w.Z0 = b[2] - ddz; w.Z1 = b[3] - ddz;   // the window in the object's own (stale) frame
+            w.Dx = ddx; w.Dz = ddz; w.Mode = 0; w.Record = true;
+            List<object> others = Roots(); others.Remove(o);
+            w.Skip(others);
+            w.Run(new object[] { o }, delegate(object r) { return false; }, null);
+            if (w.Truncated || w.Errors > 0 || w.Count(RebaseWalk.Kind.Unclassified) > 0 || w.Count(RebaseWalk.Kind.Refuse) > 0 || w.Recorded != w.Count(RebaseWalk.Kind.Shift))
+            { Say("hub: parked object " + o.ObjectId.Value.ToString("x") + ": its script positions cannot all move by (" + ddx + ", " + ddz + "): " + w.Line() + "; kept parked"); return -1; }
+            o.SetPosition(new Vector3(p.X, c.y, p.Z));
+            int moved = w.Apply();
+            Vector3 n = o.Position;
+            Say("hub: parked object " + o.ObjectId.Value.ToString("x") + " moved by (" + ddx + ", " + ddz + ") to its tile-local record: native (" + n.x + ", " + n.z + "), script holders " + moved + " of " + w.Recorded);
+            return 1;
         }
         // at the load: the objects the save's sidecar names (out of the world when saved) come back into the list, or into
         // the world when inside the window; gone or already in the world: dropped from the list (clean up on load)
@@ -536,7 +570,7 @@ namespace Atlas
         // after a one-way slide: parked positions follow it, the ones inside the window again come back
         static string RestoreParked(int dx, int dz)
         {
-            SlideParkCore.Shift(sParked, dx, dz);
+            SlideParkCore.Shift(sParked, dx, dz, ShiftNow(0), ShiftNow(1));
             int back = 0, skip = 0;
             foreach (SlideParkCore.Parked p in SlideParkCore.TakeDue(sParked, Box()))
             {
