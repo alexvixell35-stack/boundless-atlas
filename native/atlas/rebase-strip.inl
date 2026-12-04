@@ -345,7 +345,10 @@ static int R9One(const R9State& s, R9Cell& e, int x, int z, int sx, int sz, DWOR
   RF(d + 0x20) = Sh(RF(d + 0x20), (float)ddx); RF(d + 0x28) = Sh(RF(d + 0x28), (float)ddz);
   R9GridDesc(s, e, d);   // the grid half: the source's paint header record (no-op without it)
   u = g_now(); g_sbc.cells += u - t; t = u;
-  g_r9DescBuild(s.td, x, z, res);
+  // EA finds the descriptor in the place grid TD+0xBC by (x >> 8, z >> 8) and returns without building outside it
+  // (unsigned tests at 0xC2A85F and 0xC2A055): so the slot's place, not (x, z). They differ in the rollback, where the
+  // wrapped cell's x / z lie outside the grid (ox = -256): with (x, z) the old kd-trees and the shape never came back
+  g_r9DescBuild(s.td, e.x, e.z, res);
   u = g_now(); g_sbc.meshes += u - t; t = u;
   // cell: 0xC86170, then the 0xC815E0 loop body from the descriptor
   g_r9Ctor(c);
@@ -364,7 +367,7 @@ static int R9One(const R9State& s, R9Cell& e, int x, int z, int sx, int sz, DWOR
   g_r9Stream(s.owner, c);
   u = g_now(); g_sbc.meshes += u - t; t = u;
   DWORD* sp = (DWORD*)(DWORD_PTR)(c + 0x70);
-  g_r9Clone(s.td, (int)RD(c + 0xC), (int)RD(c + 0x10), sp);
+  g_r9Clone(s.td, e.x + (int)(w >> 1), e.z + (int)(h >> 1), sp);
   if (*sp) g_r9ShapeAdd(*sp);
   u = g_now(); g_sbc.kd += u - t; t = u;
   R9ModelSwap(oldModel, RD(c + 0x6C));

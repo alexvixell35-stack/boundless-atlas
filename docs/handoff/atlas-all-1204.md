@@ -166,6 +166,20 @@ that: the save gate (`PagedLots.DropGate`), the probe command and the slide's ca
   `ReBorn=0` too. No line, nothing reads the set while off, cleared at world quit. Left as it is: a test of `On()`
   there could lose lots paged in before the internal calls are registered [inferred].
 
+### 5.7 The R-9 rollback asked EA's builders outside the grid (found by the over-read sweep, fixed here)
+The sweep after 5.1: atlas.asi built with AddressSanitizer (`/fsanitize=address`, 2048-byte heap redzones) and every
+self-check export run under rundll32, the meta scope too. Control: with 5.1's fix taken out, ASan names the read 376
+bytes past the 64-byte block in `FakeElemFix` [verified]. One report in the 16 exports:
+- `rebase-strip-check.inl:29` (`FkDescBuild`) and `:20` (`FkClone`) read `grid[-1]`, 4 bytes before the 64-byte grid
+  block, and wrote a frame and a shape through that word. `R9Undo` rebuilds a cell at the wrapped cell's x / z
+  (`ox = -256`), and `R9One` passed those to the builders (`rebase-strip.inl:348`, `:367`).
+- In the game EA's `0xC2A840` and `0xC2A040` test the grid bounds unsigned and return [verified, capstone on the
+  installed 1.67 copy]: the rollback left the entered cell's kd-trees and gave no shape, so `R9Undo` answered 0 and the
+  session was marked damaged [inferred; no rollback has run in a game].
+- Fix: `R9One` asks both with the slot's place; the fakes test the bounds as EA does. `RB_VERSION` stays 30.
+- Limit of the method: stack and static fakes have ASan's small compile-time redzones, so a read far past one of them
+  can land in a neighbour and stay unseen.
+
 ### 5.6 Looked for and not found
 - G-720 again (a Mono array bounded by the pad word at `+12`): the six internal calls that take an array read
   max_length at `+8` or take the length from the script with the right value: `FarDesc.Put`, `FarDesc.GetCopy`,

@@ -17,7 +17,8 @@ static void FkStream(DWORD, DWORD c) {   // 0xC83D00 with LOD 0: state 2, then 0
   RF(m + 0xB0) = (float)(int)RD(c + 0xC); RF(m + 0xB8) = (float)(int)RD(c + 0x10); RD(c + 0x6C) = m;
 }
 static void FkClone(DWORD td, int cx, int cz, DWORD* out) {   // 0xC2A040: the descriptor at the centre, its +0x38 copied
-  R9Rec('K'); const DWORD d = RD(RD(td + 0xBC) + 4 * ((cz >> 8) * (int)RD(td + 0xCC) + (cx >> 8))), s = RD(d + 0x38);
+  R9Rec('K'); if ((DWORD)(cx >> 8) >= RD(td + 0xCC) || (DWORD)(cz >> 8) >= RD(td + 0xD0)) return;   // EA's unsigned test at 0xC2A055: outside the grid nothing is read or written
+  const DWORD d = RD(RD(td + 0xBC) + 4 * ((cz >> 8) * (int)RD(td + 0xCC) + (cx >> 8))), s = RD(d + 0x38);
   if (!s) { *out = 0; return; }
   DWORD n = R9Alloc(0x20); RF(n + 0x10) = RF(s + 0x10); RF(n + 0x18) = RF(s + 0x18); *out = n;
 }
@@ -26,6 +27,7 @@ static void FkShapeRemove(DWORD) { R9Rec('R'); g_r9Removed++; }
 static void FkModelRemove(DWORD) { R9Rec('M'); }
 static int FkDescBuild(DWORD td, int x, int z, DWORD res) {   // 0xC2A840 with a tree: frame = centre + {0, H, 0, 0}, new shape
   R9Rec('B'); if (!res) return 0;
+  if ((DWORD)(x >> 8) >= RD(td + 0xCC) || (DWORD)(z >> 8) >= RD(td + 0xD0)) return 1;   // EA's unsigned test at 0xC2A85F: outside the grid it builds nothing (the wrapper cannot tell)
   const DWORD d = RD(RD(td + 0xBC) + 4 * ((z >> 8) * (int)RD(td + 0xCC) + (x >> 8)));
   RF(d + 0x20) = RF(d + 0x10); RF(d + 0x24) = (float)RD(td + 0x34) * 0.5f; RF(d + 0x28) = RF(d + 0x14); RF(d + 0x2C) = 0.0f; RD(d + 0x30) = res;
   DWORD s = R9Alloc(0x20); RF(s + 0x10) = RF(d + 0x20); RF(s + 0x18) = RF(d + 0x28); RD(d + 0x38) = s;
