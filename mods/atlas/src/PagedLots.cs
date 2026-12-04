@@ -920,6 +920,27 @@ namespace Atlas
         static readonly Dictionary<ulong, Cycle> sParked = new Dictionary<ulong, Cycle>();
         internal static int ParkedCount { get { return sParked.Count; } }
         internal static bool IsParked(ulong lot) { return sParked.ContainsKey(lot); }
+        // For callers that page several lots (the R-9 leaving strip in Rebase.cs, which asked DroppedLot() and refused a
+        // second lot): is this lot's page out and the lot empty, as the current cycle or a parked one
+        public static bool IsDropped(ulong lot) { return lot != 0 && ((sStage == kDropped && sLot == lot) || sParked.ContainsKey(lot)); }
+        public static List<ulong> DroppedLots()
+        {
+            List<ulong> r = new List<ulong>(sParked.Keys);
+            if (sStage == kDropped) r.Add(sLot);
+            return r;
+        }
+        // One lot out and set aside, so the next can follow: 'out', 'drop', then Park. The result line of the step that
+        // stopped it, or of the drop when all three passed. A refused drop leaves the lot untouched and no page pending.
+        public static string OutDropPark(ulong lot)
+        {
+            if (sStage == kDropped && !Park()) return "p1: RESULT REFUSED the dropped cycle of lot 0x" + sLot.ToString("X16") + " cannot be parked (atlas.asi older than P1 version 4, or a command is running)";
+            string r = Run(kCmdOut, lot);
+            if (!r.StartsWith("p1: RESULT PASS")) return r;
+            r = Run(kCmdDrop, 0);
+            if (!r.StartsWith("p1: RESULT PASS")) { AbandonWritten(); return r; }
+            Park();   // false on an older atlas.asi: the lot stays the current cycle, as before
+            return r;
+        }
 
         internal static bool Park()
         {
