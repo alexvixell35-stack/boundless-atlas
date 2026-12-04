@@ -148,6 +148,7 @@ namespace Atlas
             Predict.WorldQuit();                     // docs/050: planner and read-ahead state go with the world
             Recloud.WorldQuit();                     // docs/071: P1 abandons a page that is out; the maps go with the world
             TilePage.WorldQuit();
+            ReBorn.WorldQuit();                      // docs/071: the dirty record names the closed world's lots
             if (!AtlasNative.Has(AtlasNative.kBorn)) return;
             try { int n = Native.BornQuit(); if (n > 0) Say("atlas:born world-quit lots=" + n + " empty born lots dropped from the session"); } catch (Exception) { }
         }
