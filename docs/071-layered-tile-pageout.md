@@ -46,6 +46,13 @@ Clouded load also works in reverse: a loaded lot can be paged back out under fog
 ## Claims
 
 - Inferred: the three layers cover all holder kinds of docs/070 except the world-level ones listed in layer 3. Check against docs/070 before building.
+  **Checked 2026-12-04 (static, inferred from the docs/070 table): not quite.** Of the 51 kinds, 26 go with a layer,
+  18 hold no content of a tile (a stored position stays valid when its tile pages out), and **7 are gaps** (one of
+  them, locomotion bodies, partly covered): sea tiles,
+  ponds, pond nodes and the water grid keys (proposed layer 3 kind "water"), road elements, bridges, stickers and rail
+  (proposed kind "roads"; the list has only the route graph), and lots or objects across a tile edge (the census
+  charges a lot to one tile). Rows: `docs/data/tile-pageout-layers.json`; `node tools/tile-layers-check.ts` fails on a
+  holder kind without a row, `--strict` fails on a gap.
 - Inferred: off-lot world objects need a street cloud. Not yet counted or measured.
 
 ## Build (2026-12-04, branch `feature/stream-next-1204`, not run)
