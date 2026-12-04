@@ -156,6 +156,10 @@ hold the hub's step (smaller step or wait), never cut. Offline only. Next: the o
 format extracted from source to `log-formats.json` next to atlas.asi and atlas.package (build fails if extraction fails); `stage-build.ts`
 copies it and prints added / removed / changed formats plus the s3 queue log rules that break (`--strict` blocks). A new native log
 wrapper must be added to `WRAPPERS` in the tool. s3 `preflight.ts` reads the manifest first, binary strings as fallback.
+Commit stamp (2026-12-04): the atlas.asi start line ends `..., link stamp 0x%08X, commit <sha7>[+dirty]` (`build.cmd`
+`/DATLAS_COMMIT_ID`) and the script half says `atlas:script pkg=<id> (script half loadA-5), commit <sha7>[+dirty]` (`build-mod.ts`
+`BuildId.Commit`); s3 preflight checks both came from one commit and proves `atlasRequires`. Queue regexes anchored `link stamp
+0x[0-9A-F]{8}$` or `loadA-5\)$` stop matching on stamped builds: drop the `$` when repinning.
 
 0v. Multi-window MW-1 + MW-3 built 2026-12-04, after the 12-10 release in priority (docs/069, branch
 `feature/mw-slots-tracker-1204`, `[MultiWindow] Track=0`, test-only `TestTier=0`, native group 15): slot packer and

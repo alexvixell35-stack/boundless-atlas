@@ -49,7 +49,10 @@ const h = createHash('sha256');
 for (const f of csFiles) h.update(f + '\n' + readFileSync(join(src, f), 'utf8').replace(/\r\n/g, '\n') + '\n');
 const PKG_ID = h.digest('hex').slice(0, 8);
 const idFile = join(out, 'BuildId.g.cs');
-writeFileSync(idFile, `namespace Atlas { public static class BuildId { public const string Pkg = "${PKG_ID}"; } }\n`);
+// build commit, logged after the id ("atlas:script pkg=<id> (script half ...), commit <sha>[+dirty]"), same stamp as atlas.asi
+const git = (...a: string[]) => { try { return execFileSync('git', ['-C', ROOT, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
+const COMMIT = (git('rev-parse', '--short=7', 'HEAD') || 'unknown') + (git('status', '--porcelain', '--untracked-files=no') ? '+dirty' : '');
+writeFileSync(idFile, `namespace Atlas { public static class BuildId { public const string Pkg = "${PKG_ID}"; public const string Commit = "${COMMIT}"; } }\n`);
 execFileSync(CSC, ['/nologo', '/nostdlib+', '/noconfig', '/target:library', '/optimize+', '/langversion:5', '/warn:4', '/warnaserror+',
   `/out:${dll}`, ...REFS.map(r => `/reference:${join(REF_DIR, `${r}.dll`)}`),
   ...csFiles.map(f => join(src, f)), idFile], { stdio: 'inherit' });
