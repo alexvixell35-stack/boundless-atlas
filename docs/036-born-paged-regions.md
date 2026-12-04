@@ -330,7 +330,7 @@ first: whether the post-load of any record depends on its position in the stream
 | I-036-2 | A deferred per-lot load without the world-load events gives the same objects and state as at world load, for lots without the §7 pins | [inferred]; census, worth and T9 in the queue |
 | I-036-3 | A 2048 m class region has 0-10% D0 lots under default rings | [inferred] from the docs/019 ring table |
 | I-036-5 | Story progression and real estate act only on residential lots and purchasable venue types, so a skipped lot is never treated as vacant | [inferred] |
-| I-036-6 | The world package's vtable is `0xFB2600` | [inferred]; logged at runtime (reason 5) |
+| I-036-6 | The world package's vtable is `0xFB2600` | [inferred]; logged at runtime (reason 5). **Not so in the first game run** (2026-12-04, a new game of Sunset Valley from the menu, s3 queue `atlas-all-1204-local`): reason 5 on 29 of 29 community lots, skipped 0 [verified in atlas.log]. That build logged no value; the summary line now names the vtable. Until it is read, no lot is born-skipped and `born mark` refuses [inferred from the same check] |
 | V-036-11 | Native lot type at `lot+0x408` (`World_GetLotType` `0x787FF0`, `World_SetLotType` `0x78DF80`) | [verified] |
 | V-036-12 | `0x4DB4C0` maps (access, disposition, share, flags) to `CreateFileW`: access bit 1 GENERIC_READ, share bit 1 FILE_SHARE_READ, flags bit 2 FILE_FLAG_RANDOM_ACCESS; the package open passes (1, 3, 1, 2) for a read-only open | [verified] mapping; the virtual stream call reaching it [inferred] |
 | I-036-7 | `SimClock.CurrentTicks` read right after a load equals the value read in the save gate of the save it came from | [inferred] |

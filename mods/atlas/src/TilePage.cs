@@ -166,7 +166,18 @@ namespace Atlas
             int unread = 0;
             Lot world = LotManager.GetWorldLot();
             if (world == null) { sStreetNote = "no world lot"; return; }
-            foreach (GameObject o in Sims3.Gameplay.Queries.GetObjects<GameObject>(world))
+            // the lot's own GetObjects, which the world lot overrides: Queries.GetObjects<T>(lot) asks by lot id and answers
+            // nothing for the world lot (game run 2026-12-04: objects=0 in Sunset Valley on every scan)
+            GameObject[] list = world.GetObjects<GameObject>();
+            if (list.Length == 0)
+            {
+                // self-check: an empty list against a second source, every object by the lot it names
+                int named = 0;
+                foreach (GameObject o in Sims3.Gameplay.Queries.GetObjects<GameObject>())
+                    try { if (o != null && !(o is Sim) && o.LotCurrent == world) named++; } catch (Exception) { }
+                if (named > 0) Say("atlas:tile street self-check FAIL: the world lot lists 0 objects, " + named + " objects name it as their lot");
+            }
+            foreach (GameObject o in list)
             {
                 if (o == null || o is Sim) continue;
                 try

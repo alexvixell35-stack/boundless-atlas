@@ -58,6 +58,12 @@ Clouded load also works in reverse: a loaded lot can be paged back out under fog
   lot that is not a Sim, per tile, every 5 min: `atlas:tile street objects=N tiles=M largest-tile=K scan-ms=.. classes=..
   top=Class:n,...`. That the world lot's object query returns exactly the off-lot objects is inferred; bytes per
   object are not measured.
+  **First game run 2026-12-04 (Sunset Valley, s3 queue `atlas-all-1204-local`): `objects=0` on all 7 scans
+  [verified].** The scan asked `Queries.GetObjects<T>(lot)`, which asks the game by lot id and answers nothing for the
+  world lot; the world lot's own `GetObjects<T>()` is an override with another source [verified in our installed
+  copy]. Fixed: the scan calls the lot's own method, as `MultiWindow.BuildMap` already did, and an empty list is
+  checked against every object's own lot (`atlas:tile street self-check FAIL`). That the count is now right is
+  inferred until the next run.
 
 ## Build (2026-12-04, branch `feature/stream-next-1204`, not run)
 

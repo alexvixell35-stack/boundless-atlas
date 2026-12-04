@@ -213,8 +213,9 @@ static void BornSummary() {
   char w[400]; int k = 0;
   for (int i = 1; i < 10; i++) if (bc.why[i]) k += _snprintf(w + k, sizeof w - k, "%s%s %ld", k ? ", " : "", kBornWhy[i], bc.why[i]);
   w[k > 0 ? k : 0] = 0;
-  Log("atlas:born load-summary lots %ld, skipped %ld, EA's load %.1f ms for the rest; not skipped: %s%s", bc.calls - bc.why[1], bc.skipped, bc.eaMs, k ? w : "none",
-      bc.why[5] && bc.srcVt ? " (a source package had vtable other than 0xFB2600)" : "");
+  // the value names the class to read next (game run 2026-12-04: 29 of 29 community lots of Sunset Valley, value not logged)
+  char v[80] = ""; if (bc.why[5] && bc.srcVt) _snprintf(v, sizeof v - 1, " (a source package had vtable 0x%08lX, not 0xFB2600)", bc.srcVt);
+  Log("atlas:born load-summary lots %ld, skipped %ld, EA's load %.1f ms for the rest; not skipped: %s%s", bc.calls - bc.why[1], bc.skipped, bc.eaMs, k ? w : "none", v);
 }
 static int BornCountImpl() { if (!g_bornLive) return -1; BornSummary(); return g_setN; }
 static int __cdecl IcBornCount() { GUARDED("BornCount", BornCountImpl()) }
