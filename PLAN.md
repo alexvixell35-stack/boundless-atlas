@@ -105,7 +105,10 @@ visit an object from outside the old window and check its position); a 30 min so
 needs the Rd walk time in its `cost:` line. Switches:
   `[Rebase] SplitRender=1, HoldMain=0, HoldFallback=1, Offload=4` plus the slide switches. Every job needs its RESULT PASS,
   `cost:` and `cost classes:` lines. Pinned to the latest asi / mod set; repinned as the items below land. RUN FIRST: the
-  set build (CAW road + routing jobs, docs/067).
+  set build (CAW road + routing jobs, docs/067). 2026-12-04: roads job PASS (827 steps), pack 459 lots, split 2 x 2 done
+  in staging (split now takes CAW's road kind 100 with 0 road types, docs/004 §3.7); next the per-region routing CAW job.
+  Open: the road gate at (3169.22, 2048) has no links (neither gate road joined its junction; the host's snap check
+  counted the start end's snap), so the split found 0 gates; the host now fails a junction end that does not snap.
 - **Open slide items** (owner = branch or lane):
 
 | Item | Refusal / gap | Owner |

@@ -513,9 +513,10 @@ static class AtlasCawHost
             prev = sp;
             pieces++;
         }
-        int snapped = Snap(terrain, v2, first, 0u) + Snap(terrain, v2, prev, 1u);
-        detail = "pieces=" + pieces + " joined=" + joined + " junctionsMade=" + junctions + " snapped=" + snapped + " lengthM=" + len.ToString("0") + " " + RoadCounts(world);
-        if (junctions > snapped) { detail += " reason=a_junction_end_did_not_snap"; return false; }
+        int snapStart = Snap(terrain, v2, first, 0u), snapEnd = Snap(terrain, v2, prev, 1u), snapped = snapStart + snapEnd;
+        detail = "pieces=" + pieces + " joined=" + joined + " junctionsMade=" + junctions + " snapped=" + snapped + " snappedStart=" + snapStart + " snappedEnd=" + snapEnd + " lengthM=" + len.ToString("0") + " " + RoadCounts(world);
+        // per end: the other end snapping to a nearby junction must not hide a junction end left unjoined (AtlasSlide4096 gate, 2026-12-04)
+        if (((junction == "start" || junction == "both") && snapStart == 0) || ((junction == "end" || junction == "both") && snapEnd == 0)) { detail += " reason=a_junction_end_did_not_snap"; return false; }
         return pieces > 0 && joined == pieces - 1;
     }
 
