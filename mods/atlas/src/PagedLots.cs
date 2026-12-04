@@ -1440,7 +1440,23 @@ namespace Atlas
         }
 
         static int sPace;
-        static bool sSaveHook;
+        static bool sSaveHook, sDropGate;
+        internal static int sDropRefused;   // saves and trips the gate refused; Recloud pages the lot in after one
+
+        // Save gate "p1-dropped" (docs/071 order of work 1, the save data-loss fix): the page of a dropped lot is session
+        // data and the only copy of the lot's objects; EA would write the lot empty. Refused until the lot is paged in.
+        // Loader A in flight passes: its drain finishes the lot before EA writes. An unreadable loader state refuses.
+        static uint DropGate(string kind, LoadSaveFileInfo info, bool travelling)
+        {
+            if (sStage != kDropped) return 0;
+            bool inFlight = false;
+            if (AtlasNative.Has(AtlasNative.kP1)) try { inFlight = Native.LoadAStatus() != 0; } catch (Exception) { }
+            if (!PageSetCore.SaveRefused(sStage, inFlight)) return 0;
+            sDropRefused++;
+            Say("p1: save-refused kind=" + kind + " lot=0x" + sLot.ToString("X16") + " is dropped: its page is the only copy of its objects (run 'in' or 'loadA', then save)");
+            if (kind == "save") AtlasNative.Notice("Boundless Atlas stopped this save: a lot is paged out and would be saved empty. Save again in a moment.");
+            return SaveBracket.kRefuseCode;
+        }
 
         // Pre-save gate. EA's Gameflow.DisableSave cannot be used: it keys on a running interaction of a Sim. Two nets
         // instead, both releasing every parked proxy (state 4 -> EA's own 0) before the save can meet one:
@@ -1452,6 +1468,12 @@ namespace Atlas
         // loadA also refuses to start while a save is in progress.
         public static void HookSave()
         {
+            if (!sDropGate)
+            {
+                sDropGate = true;
+                string g = SaveBracket.RegisterGate("p1-dropped", 8, DropGate);
+                Say("p1: save gate p1-dropped " + (g == null ? "registered (order 8): no save or trip while a lot is dropped" : "not active: " + g));
+            }
             if (sSaveHook) return;
             try { LoadSaveManager.ObjectGroupSaving += OnGroupSaving; sSaveHook = true; }
             catch (Exception e) { Say("atlas:loadA save-hook-failed lot=0x0000000000000000 LoadSaveManager.ObjectGroupSaving not hooked: " + e.GetType().Name); }
