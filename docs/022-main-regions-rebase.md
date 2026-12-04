@@ -5180,7 +5180,7 @@ both logs, each with an `Rd row: unclassified` line.
 3. **Family rule** adds `Offset(s)` (8 EA fields, all offsets [verified]) and `Directions`.
 4. **Leaf skip.** Arrays of primitives, enums and strings, and objects with no walkable field, are never queued or kept
    in the visited set. Exact: `Visit` reads nothing from them. New line
-   `Rd leaves <what>: N leaf references not entered (§8.8.51), O objects walked in M ms`. `RB_VERSION` 26 (managed only).
+   `Rd leaves <what>: N leaf references not entered (§8.8.51), O objects walked in M ms`. `RB_VERSION` 27 (managed only).
 5. **Walk time not proven.** SV forcefallback ran `RdRegistry=0` (full walk, 1.575 M objects, ~38 us per object, 682
    slices). The saving of the leaf skip and of `RdRegistry=1` (registry prune, never run live) is unknown; s3 queue
    `atlas-rdregistry-compare-1204` runs SV forcefallback with `RdRegistry=2` (both walks, `Rd registry check`). The 60 s
