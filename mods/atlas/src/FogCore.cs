@@ -89,23 +89,43 @@ namespace Atlas
         }
 
         // ---- the DoRoute swap chain read-back (ts3fixes BlockedUse swaps SimRoutingComponent.DoRoute too) ----
-        static bool Same(byte[] a, byte[] b)
+        // Read from the MonoMethod structs, not reflection (GetMethodBody caches the body per method, so a body read before
+        // the swap, as the swap's own inline-shape check does, stays the pre-swap IL). A header swap (FreezeSwap and
+        // ts3fixes Patch, same mechanism) copies the body's identity, class word +8 and token +4 [verified s3 docs/04,
+        // docs/107 §2.4], onto the target and the target's old identity onto the hook's stub; a hook method itself is never
+        // swapped. So the bodies one call runs are: the target's identity, then for each hook body its stub's identity.
+        public static long MethodId(int klass, int token) { return ((long)(uint)klass << 32) | (uint)token; }
+        public static int IdClass(long id) { return (int)(id >> 32); }
+
+        // Bodies a call to the method runs, top first (at most 4: a loop cannot form, a stub never holds its own hook).
+        // buHook / buStub 0 when ts3fixes is not loaded.
+        public static List<long> ChainWalk(long target, long ourHook, long ourStub, long buHook, long buStub)
         {
-            if (a == null || b == null || a.Length != b.Length) return false;
-            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
-            return true;
+            List<long> r = new List<long>();
+            long at = target;
+            for (int i = 0; i < 4; i++)
+            {
+                r.Add(at);
+                if (at == ourHook) at = ourStub;
+                else if (buHook != 0 && at == buHook) at = buStub;
+                else break;
+            }
+            return r;
         }
-        // IL as reflection shows it after both swaps: the target method, our hook and stub, BlockedUse's hook and stub (null
-        // when ts3fixes is not loaded). Order of the chain, or why it cannot be told.
-        public static string ChainState(byte[] target, byte[] ourHook, byte[] ourStub, byte[] buHook, byte[] buStub)
+
+        // The read-back text: chained in either order, alone, or NOT CHAINED naming what a call runs. eaBottom: the last
+        // body's class is the game's own SimRoutingComponent.
+        public static string ChainState(List<long> walk, long ourHook, long buHook, bool eaBottom)
         {
-            bool ours = Same(target, ourHook), bu = buHook != null && Same(target, buHook);
-            if (buHook == null) return ours ? "alone (ts3fixes BlockedUse not loaded): ours -> EA" : "UNKNOWN (reflection shows neither hook on DoRoute)";
-            if (ours && Same(ourStub, buHook)) return "chained: ours -> BlockedUse -> EA";
-            if (bu && Same(buStub, ourHook)) return "chained: BlockedUse -> ours -> EA";
-            if (ours) return "NOT CHAINED: ours -> EA, BlockedUse not reached (its swap refused or not made)";
-            if (bu) return "NOT CHAINED: BlockedUse -> EA, ours not reached";
-            return "UNKNOWN (reflection shows neither hook on DoRoute)";
+            string[] n = new string[walk.Count];
+            for (int i = 0; i < walk.Count; i++)
+                n[i] = walk[i] == ourHook ? "ours" : buHook != 0 && walk[i] == buHook ? "BlockedUse" : i == walk.Count - 1 && eaBottom ? "EA" : "other";
+            string path = string.Join(" -> ", n);
+            int ours = Array.IndexOf(n, "ours"), bu = Array.IndexOf(n, "BlockedUse");
+            bool ea = n[n.Length - 1] == "EA";
+            if (ea && ours >= 0 && bu >= 0 && n.Length == 3) return "chained: " + path;
+            if (ea && ours == 0 && n.Length == 2) return "alone: " + path + (buHook == 0 ? " (ts3fixes not loaded)" : " (ts3fixes BlockedUse not on DoRoute)");
+            return "NOT CHAINED: " + path;
         }
 
         // ---- prefetch: terrain first, then lots, nearest first ----

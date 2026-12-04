@@ -17,8 +17,8 @@
 // The whole path is checked (samples every 4 m, FogCore.FirstBlocked): the first pending tile or lot on the way holds the
 // route; a Sim (not a vehicle) first walks its own way to 3 m before it, then waits, then its route is replanned from
 // there. Cars, boats (BoatRoutingComponent) and houseboats (Houseboat.DoRoute) are gated like cars: the driver waits
-// where the vehicle stands. Once per session the chain on SimRoutingComponent.DoRoute with ts3fixes BlockedUse is read
-// back ("atlas:fog gate chain: ...").
+// where the vehicle stands. The chain on SimRoutingComponent.DoRoute with ts3fixes BlockedUse (either swap order chains)
+// is read back from the MonoMethod structs at the first update and on change ("atlas:fog gate chain: ...").
 //
 // Prefetch (Prefetch=1): pending terrain tiles first (the nearest is offered to the producer, AtlasFogNextTerrain), then
 // the nearest pending born lots within 3 x FarM of the camera or a household Sim, paged in by Born.Tick as speculative
@@ -77,30 +77,51 @@ namespace Atlas
         public static void BootLate() { if (!sBooted) Boot(); }
         static string In(string refused) { return refused == null ? "in" : "REFUSED " + refused; }
 
-        // once per session, at the first update (every swap of the session is in by then): which hooks reflection shows on
-        // SimRoutingComponent.DoRoute and in what order with ts3fixes BlockedUse (FogCore.ChainState)
-        static bool sChainSaid;
+        // Every update while hooked: which bodies a call to SimRoutingComponent.DoRoute runs, and in what order with ts3fixes
+        // BlockedUse (FogCore.ChainWalk / ChainState), from the MonoMethod structs. Said at the first update and again when it
+        // changes (ts3fixes may swap at app startup, before us, or at first world load finished, after us). Car, boat and
+        // houseboat DoRoute: ts3fixes swaps none of them, ours is alone there.
+        static IntPtr sTgt, sOurH, sOurS, sBuH, sBuS;
+        static string sChain;
         static void ChainReadBack()
         {
-            if (sChainSaid || !sHooked) return;
-            sChainSaid = true;
+            if (!sHooked) return;
+            string state;
             try
             {
-                const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
-                Type bu = null;
-                foreach (System.Reflection.Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
-                    if ((bu = asm.GetType("Ts3Fixes.Fixes+BuRouteHook")) != null) break;
-                byte[] target = Il(typeof(SimRoutingComponent).GetMethod("DoRoute", all, null, new Type[] { typeof(Route) }, null));   // swap-safe: only its IL is read (GetMethodBody), never invoked
-                string state = FogCore.ChainState(target, Il(typeof(FgSimRouteHook).GetMethod("DoRouteHook", all)), Il(typeof(FgSimRouteHook).GetMethod("DoRouteOrig", all)),
-                    bu == null ? null : Il(bu.GetMethod("RouteHook", all)), bu == null ? null : Il(bu.GetMethod("RouteOrig", all)));
-                Say("atlas:fog gate chain: " + state + "; hooks " + sHookState);
+                if (sTgt == IntPtr.Zero)
+                {
+                    const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+                    Type bu = null;
+                    foreach (System.Reflection.Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+                        if ((bu = asm.GetType("Ts3Fixes.Fixes+BuRouteHook")) != null) break;
+                    System.Reflection.MethodInfo buH = bu == null ? null : bu.GetMethod("RouteHook", all), buS = bu == null ? null : bu.GetMethod("RouteOrig", all);
+                    if (buH != null && buS != null) { sBuH = buH.MethodHandle.Value; sBuS = buS.MethodHandle.Value; }
+                    sOurH = typeof(FgSimRouteHook).GetMethod("DoRouteHook", all).MethodHandle.Value;
+                    sOurS = typeof(FgSimRouteHook).GetMethod("DoRouteOrig", all).MethodHandle.Value;
+                    sTgt = typeof(SimRoutingComponent).GetMethod("DoRoute", all, null, new Type[] { typeof(Route) }, null).MethodHandle.Value;   // the name is kept by a swap: found as before
+                }
+                long ourH = Id(sOurH), buHook = sBuH == IntPtr.Zero ? 0 : Id(sBuH);
+                List<long> walk = FogCore.ChainWalk(Id(sTgt), ourH, Id(sOurS), buHook, sBuH == IntPtr.Zero ? 0 : Id(sBuS));
+                state = FogCore.ChainState(walk, ourH, buHook, ClassName(FogCore.IdClass(walk[walk.Count - 1])) == "SimRoutingComponent");
             }
-            catch (Exception e) { Say("atlas:fog gate chain: UNKNOWN (" + e.GetType().Name + ")"); }
+            catch (Exception e) { state = "FAULT read-back " + e.GetType().Name; }
+            if (state == sChain) return;
+            sChain = state;
+            Say("atlas:fog gate chain: " + state + "; hooks " + sHookState);
         }
-        static byte[] Il(System.Reflection.MethodInfo m)
+        static int At(IntPtr p, int off) { return System.Runtime.InteropServices.Marshal.ReadInt32(new IntPtr(p.ToInt32() + off)); }
+        static long Id(IntPtr m) { return FogCore.MethodId(At(m, 8), At(m, 4)); }
+        // MonoClass name pointer at +0x34 [verified s3 docs/04]; read byte by byte (no string marshalling in the game's mscorlib needed)
+        static string ClassName(int klass)
         {
-            System.Reflection.MethodBody b = m == null ? null : m.GetMethodBody();
-            return b == null ? null : b.GetILAsByteArray();
+            if (klass == 0) return "";
+            IntPtr s = new IntPtr(At(new IntPtr(klass), 0x34));
+            if (s == IntPtr.Zero) return "";
+            char[] c = new char[64];
+            int n = 0;
+            for (byte b; n < c.Length && (b = System.Runtime.InteropServices.Marshal.ReadByte(new IntPtr(s.ToInt32() + n))) != 0; n++) c[n] = (char)b;
+            return new string(c, 0, n);
         }
 
         // ---- per pager update ----

@@ -3132,7 +3132,7 @@ Prefetch=.. tile 2048 m`.
   routing N ms, lots N/M, prefetch hits N, edge holds N (N ms, household max N ms)` (terrain / routing ms: the
   producer's own, else terrain measured general -> terrain, routing `-`).
 - **`[Rings] CrossGate`** (step 5): swaps of `SimRoutingComponent.DoRoute` (ts3fixes BlockedUse swaps it too; the swaps
-  chain, as ts3fixes' own multi-hook sites do [inferred, not run]) and `CarRoutingComponent.DoRoute`, put in at world
+  chain in either order, see "Swap chain" below, V-022-157) and `CarRoutingComponent.DoRoute`, put in at world
   load start before the game compiles them. A planned route whose end lies on a pending lot the Sim is not on, or in a
   terrain-pending tile it is not in, waits before it starts; the Sim stands where it is. Route targets, autonomy
   targets and travel all end in such a route; objects on a pending lot do not exist yet (born / paged lots are empty),
@@ -3149,11 +3149,27 @@ Prefetch=.. tile 2048 m`.
   before it (only when that is more than 8 m away), waits there, and its route is replanned from where it stands (as EA
   replans after a push); the new path is checked again (at most 8 rounds). (2) Boats (`BoatRoutingComponent.DoRoute`)
   and houseboats (`Houseboat.DoRoute(Sim, Route)`) are gated like cars: the driver waits where the vehicle stands.
-  (3) Chain read-back once per session: `atlas:fog gate chain: chained: ours -> BlockedUse -> EA | chained: BlockedUse ->
-  ours -> EA | alone (...) | NOT CHAINED: ... | UNKNOWN (...); hooks sim in, car in, boat in, houseboat in`, from the IL
-  reflection shows on `SimRoutingComponent.DoRoute` and the four hook / stub methods (`FogCore.ChainState`, self-checked);
-  whether Mono's reflection shows the swapped IL is not proven (then UNKNOWN). Gate calls on the `atlas:fog quit` line
-  and `Fog.Status()` `hookCalls`.
+  (3) Chain read-back (replaced 2026-12-04, below). Gate calls on the `atlas:fog quit` line and `Fog.Status()`
+  `hookCalls`.
+- **Swap chain with ts3fixes BlockedUse (built 2026-12-04, branch `bugfix/gate-chain-order-1204`).** Both mods use the
+  same header swap (FreezeSwap is the port of ts3fixes `Patch` / `SwapMethod`): the hook's stub receives the target's
+  current 40-byte `MonoMethod` header, then the target receives the hook's. So the second swap, whichever mod makes it,
+  puts the first hook's body into its own stub, and a call runs top hook -> lower hook -> EA, each once. ts3fixes swaps
+  BlockedUse at app startup (tuning parsed) or at first world load finished, Atlas at world load start: both orders
+  happen. ts3fixes swaps no car, boat or houseboat `DoRoute`; ours are alone there. The read-back no longer uses
+  reflection IL (Mono caches `GetMethodBody` per method; the swap's own inline-shape check reads the target's body
+  before the swap, so reflection kept the EA IL and the line said UNKNOWN). It reads each method's identity from the
+  `MonoMethod` struct, class word `+0x08` and token `+0x04` [verified s3 docs/04, docs/107 §2.4], which the swap moves
+  with the body: target, our hook and stub, BlockedUse's `RouteHook` / `RouteOrig`; walks hook -> stub (`FogCore.ChainWalk`)
+  and names the last body EA when its `MonoClass` name (`+0x34` [verified s3 docs/04]) is `SimRoutingComponent`. Said at
+  the first update while hooked and again whenever it changes (a late ts3fixes swap shows): `atlas:fog gate chain:
+  chained: ours -> BlockedUse -> EA | chained: BlockedUse -> ours -> EA | alone: ours -> EA (ts3fixes not loaded |
+  ts3fixes BlockedUse not on DoRoute) | NOT CHAINED: <bodies> | FAULT read-back <ex>; hooks sim in, car in, boat in,
+  houseboat in`. No UNKNOWN. NOT CHAINED only when a third mod sits in the chain or ours is bypassed, which neither
+  swap order can produce. Self-check `tools/selftest/fog`: both install orders on a model of the identities and the
+  swap, each call runs both hooks and EA once and the line names the order; a swap that skips the stub fails; 59
+  checks PASS; mutations of `ChainWalk` and `ChainState` fail it. V-022-157 both swap orders chain and the line names
+  the order [verified offline; the struct offsets verified live in s3; this read-back live unproven].
 - **`[Rings] Prefetch`** (step 6): pending terrain tiles first (the nearest offered to the producer by
   `AtlasFogNextTerrain`), then pending born lots on ready ground within 3 x FarM of the camera or a household Sim,
   nearest first, paged in by `Born.Tick` as speculative work (`predict fog prefetch`; live, unpaused, no rebase, map
@@ -3166,7 +3182,7 @@ Prefetch=.. tile 2048 m`.
   its camera rule. Lane E marks the entered strip's tiles with `AtlasFogMarkTile(.., 1, ..)` and clears them with
   `(.., 0, terrainMs, routingMs)`.
 - Claims: I-022-140 a held route starts only after its lot / tile is ready or a ceiling passes, and no Sim is moved
-  [verified offline: FogCore gate checks; live unproven]. I-022-141 the DoRoute swap chains with BlockedUse's [inferred].
+  [verified offline: FogCore gate checks; live unproven]. I-022-141 the DoRoute swap chains with BlockedUse's: now V-022-157 [verified offline].
   I-022-142 clouds and lines appear in the stage order on a real tile [inferred until the queue].
 
 #### 6. Lot load speedups, step 7 a and b (built 2026-12-04, branch `feature/lot-load-speedups-1204`; offline, no game run)
