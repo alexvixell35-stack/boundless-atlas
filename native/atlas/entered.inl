@@ -26,7 +26,8 @@
 //           the one load and put back after it: 0x82CA10 then reads nothing, and the routing world's handler makes
 //           the lot's planner entry from the lot itself (0x630CF0, the lot's own builders), as EA does for every lot
 //           without usable lot routing. EA then clears RW+0x976 itself. Refused while RW+0x980 (load mode) is set:
-//           the byte has a second reader there. A lot with a point list 0x0DC1E525 that is not empty is refused
+//           the byte's only other reader (0x835C4E, a message case that may run on another thread) reads it only
+//           then (docs/036 §13.2 "The config byte and other threads"); the shell line gives RW+0x980 after the load. A lot with a point list 0x0DC1E525 that is not empty is refused
 //           (lot-points-frame): finish-load reads it (0xB66220) and no switch stops that.
 //   fail    0xC65A20(WM, node, 1), as LoadLots does for a node whose load answered 0.
 //   after   the post-load event 0x792140(id) (script: Lot.PostWorldLoad, EnsureLotObjects), as 0x792CA0 posts it.
@@ -198,9 +199,9 @@ static int EntMake(const wchar_t* path, u64 id, const int d[2]) {
   if (err && lot) AtlasSaveBlock(6, "an entered-column lot shell failed part-way (G-695 probe)");
   if (err) { Log("atlas:entered FAIL lot=0x%016I64X rc=%d at '%s': node 0x%08X layer 0x%08X added %lu loaded %lu, steps seen %d", id, err, g_step, lot, layer, added, loaded, g_entSeen); return err; }
   AtlasSaveBlock(6, "an entered-column lot shell exists (G-695 probe): its page source is not in any save manifest");
-  Log("atlas:entered shell lot=0x%016I64X rc=0 record-shift %d object-layer-skip %d: corner (%.2f, %.2f) cells x %ld..%ld z %ld..%ld, type %lu, loaded %d, objects %d, object layer %s, index flag %d, WM+0x40 %d -> %d, layer+0x76 %d; routing: file switch %d (0 for the load), RW+0x974 %d, RW+0x976 %d -> %d, planner entry %d; saves blocked",
+  Log("atlas:entered shell lot=0x%016I64X rc=0 record-shift %d object-layer-skip %d: corner (%.2f, %.2f) cells x %ld..%ld z %ld..%ld, type %lu, loaded %d, objects %d, object layer %s, index flag %d, WM+0x40 %d -> %d, layer+0x76 %d; routing: file switch %d (0 for the load), RW+0x974 %d, RW+0x976 %d -> %d, RW+0x980 0 -> %d, planner entry %d; saves blocked",
       id, g_entSeen & 1, (g_entSeen >> 1) & 1, RF(lot + 0x190), RF(lot + 0x198), (long)RD(lot + 0x154), (long)RD(lot + 0x158), (long)RD(lot + 0x15C), (long)RD(lot + 0x160),
-      RD(lot + 0x408), RB(lot + 0x74), LotObjects(lot, NULL), RD(lot + 0x2D0) ? "made" : "absent", RB(wm + 0x1CC), wm40, RB(wm + 0x40), RB(layer + 0x76), rf0, r974, r976, RB(rw + 0x976), entry);
+      RD(lot + 0x408), RB(lot + 0x74), LotObjects(lot, NULL), RD(lot + 0x2D0) ? "made" : "absent", RB(wm + 0x1CC), wm40, RB(wm + 0x40), RB(layer + 0x76), rf0, r974, r976, RB(rw + 0x976), RB(rw + 0x980), entry);
   return 0;
 }
 

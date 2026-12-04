@@ -504,3 +504,24 @@ page-in: the shell holds no object and has no born entry.
 **Blockers after this read.** B1, B2, B3, B4, B8: settled and built or read. B1b: lot routing built, point list
 refused when not empty. Open: B5 (never run; jobs J22, J23, J11, J24), B6 (a born-skip list per region file), B7
 (saves; brings `WM+0x40`, `node+0x76`, `0xAB22B0` back), B9 (page-in; brings `0x835110`'s build and `0xC645F0` back).
+
+**The config byte and other threads** (2026-12-04, asked because ts3native plans routes on a background thread).
+The byte `[0x1166054]` is 0 from just before the shell's lot load to just after it.
+
+| Reference | Where | Can it see the cleared byte |
+|---|---|---|
+| write `0x829464` | the setter `0x829460`; one caller, the config read `0xEC99B3` | it is the writer; the probe calls it twice |
+| read `0x82CAE8` | `0x82CA10`, reached only through `0xAB4995` (`0xAB4920`) <- `0xACF22C` (finish-load) <- `0xACF8D8` (`Lot_Load`) <- `0xACF9DF` (lot vtable `+0x18`), each the one direct caller; vtable `+0x18` is called at `0xC67D0F` and `0xC71C03`, both in the world load | only in a lot load. In the window that is the shell's own load, on the sim thread: the intended reader. P1's page-in, loader A and born call vtable `+0x24`, never `+0x18` (pagedlots.cpp `In`), so streaming does not reach it |
+| read `0x835C4E` | the routing world's message handler `0x835300` (vtable slot at `0x1022680`), the case of messages `0x5542B06` and `0x3175AE42` (`0x8357DA`, `0x835BDB`). Senders: `0xAEB8AE`, `0xAF277B`; `0xA82A34`, `0xA836C1`, `0xA984AC`, `0xA9BE5D` (lot build and lot render code; their thread is unread) | the case may run off the sim thread, but it reads the byte only when `RW+0x980` is not 0: `0x835C45` tests `RW+0x980` and `0x835C4C` jumps past the byte's compare. The shell load is refused while `RW+0x980` is set |
+
+These are all the references: a scan of the whole image for the four address bytes finds the three above and none
+to `0x1166050..0x1166057` besides them [verified]. The image has no relocation table, so an access through a base
+pointer and an offset cannot be ruled out by a scan [inferred: none]. No route planner code (world search `0x676260`,
+the planner `0x62xxxx..0x67xxxx`) refers to the byte, so a background plan in flight does not read it.
+
+`RW+0x980` is set at one place, `0x8353EC`, the handler's case of message `0x38E3C0E` (`0x835359`), and cleared at
+`0x835AFF` and `0x82FBE3` [verified]. That message is pushed at `0xC6D14F` in the world load function and at
+`0xC622EC` [verified pushes; that only the start of a world load sends it, and that no world load starts while the sim
+thread is inside the probe's call: inferred]. So with `RW+0x980` at 0 no thread reads the byte in the window except
+the shell's own load, and no lock or planner pause is taken. The shell line gives `RW+0x980 0 -> n` after the load:
+job J11 requires `-> 0`.
