@@ -1043,12 +1043,18 @@ static class RebaseWalkTest
         // presize: a chain of 20000 holders walked once; the next walk's set needs no growth
         Fake.Holder h0 = new Fake.Holder(), hp = h0;
         for (int i = 0; i < 20000; i++) { Fake.Holder n = new Fake.Holder(); hp.mNext = n; hp = n; }
-        Atlas.RebaseWalk w1 = new Atlas.RebaseWalk(); w1.X0 = 0; w1.X1 = 2048; w1.Z0 = 0; w1.Z1 = 2048;
+        Atlas.RebaseWalk w1 = new Atlas.RebaseWalk(true); w1.X0 = 0; w1.X1 = 2048; w1.Z0 = 0; w1.Z1 = 2048;
         w1.Run(new object[] { h0 }, null, null);
-        Atlas.RebaseWalk w2 = new Atlas.RebaseWalk(); w2.X0 = 0; w2.X1 = 2048; w2.Z0 = 0; w2.Z1 = 2048;
+        Atlas.RebaseWalk w2 = new Atlas.RebaseWalk(true); w2.X0 = 0; w2.X1 = 2048; w2.Z0 = 0; w2.Z1 = 2048;
         int cap = w2.SeenCapacity;
         w2.Run(new object[] { h0 }, null, null);
         Chk(w1.Objects == w2.Objects && w2.Objects > 20000 && w2.SeenCapacity == cap, "SeenMap: the walk after a big walk starts presized: objects " + w2.Objects + ", capacity " + cap + " -> " + w2.SeenCapacity);
         Chk(w2.Gcs >= 0 && w2.GcSlices >= 0 && w2.MaxSliceNoGcMs >= 0, "GC counters read");
+        // the hints belong to the walks that ask: a walk of one object after the big walk gets small tables, and a world
+        // quit (Forget) drops the hints (the 1M-array slice-bound check failed 2 runs in 3 on the census's tables)
+        int small = new Atlas.RebaseWalk().SeenCapacity;
+        Atlas.RebaseWalk.Forget();
+        int forgot = new Atlas.RebaseWalk(true).SeenCapacity;
+        Chk(cap > 20000 && small < 4096 && forgot == small, "SeenMap: only a walk that asks is presized, and Forget drops the hints: asked " + cap + ", not asked " + small + ", after Forget " + forgot);
     }
 }
