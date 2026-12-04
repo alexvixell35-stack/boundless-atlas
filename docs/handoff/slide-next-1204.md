@@ -222,3 +222,89 @@ second region's objects under live ids, so no call was wired, not even behind a 
 **Next:** B1 (a shifted record in a temporary package, or a one-lot form of the rebase lot pass), B2 (shell-create
 flag in the thunk, born entry with the region file and its shift as page source), then a probe behind a default-off
 switch on a one-lot region file (J11). Item 2 of §1 stays "unbuilt"; §6.2 is superseded by this.
+
+## 8. Fourth pass (2026-12-04, integration): re-born wired into the leaving strip
+
+Offline only, no game run. Item 4 of §1 (G-696) is now **built for clean born-marked lots**, behind `[Stream] ReBorn`
+(default 0); a dirty lot holds the window as before. §4 risk 2 stays for every lot the household has visited.
+
+### 8.1 Merge
+`feature/stream-next-1204` merged again at `0823b8d` (merge `ed58b91`, clean; the first merge was at `21ecb1c`). It
+brings P1 page state per lot (P1 version 4: `PagedLots.IsDropped`, `OutDropPark`), the save gate that hands clean
+dropped lots to born, and re-born (P1 version 5, `ReBorn.cs`, `ReBornCore.cs`). Start line of this branch:
+`p1=5 ... rebase=30 ... fd=2 lr=1` [verified, read from the built atlas.asi].
+
+### 8.2 The three call sites (`Rebase.LeavingLots`; rules in `SlideParkCore`)
+As docs/handoff/stream-next-1204.md "Slide wiring" gives them, one commit each.
+
+| # | Commit | Site | Before | Now |
+|---|---|---|---|---|
+| 1 | `50abfcd` | the leaving-strip loop | `PagedLots.DroppedLot() == lot.LotId` (P1's current cycle only) | `PagedLots.IsDropped(lot.LotId)` (also a parked cycle) |
+| 2 | `81e5c27` | two or more loaded lots | refused, `leaving-strip-lots-over-pager` | each lot: `PagedLots.OutDropPark(id)`, on `p1: RESULT PASS` `ReBorn.Do(id, "slide")` |
+| 3 | `3f82df9` | the hold | the driver held the window for any loaded lot | hold = `PagedLots.IsDropped(id)` after the offer to born; `SlideParkCore.Holds` |
+
+What each caller gets [verified in code and by the self-check; not run in a game]:
+
+| Caller | Leaving strip | Result |
+|---|---|---|
+| driver, `ReBorn=0` | any loaded ordinary lot | held on the dry look, nothing paged: as before (J15) |
+| driver, `ReBorn=1` or `2` | only clean born-marked lots | each paged out and re-born (`atlas:reborn done .. for=slide`), the slide goes on, a later save passes |
+| driver, `ReBorn=1` or `2` | one dirty lot among them | held on the dry look, **nothing** paged, not even the clean lots |
+| driver, any | a lot P1 dropped earlier (test command, re-cloud) | held. New and stricter: it was a shell that left with the step |
+| test command | loaded lots | every lot paged out (P1 version 4) and offered to born when the switch is on; never held, as before |
+| any, atlas.asi older than P1 version 4 | two loaded lots | `leaving-strip-lots-over-pager`, nothing paged: as before |
+
+Today's rule is kept: a dirty dropped lot holds the window. The driver asks `ReBorn.May` for each loaded lot before it
+pages anything, so it still never drops a lot that would stay P1's.
+
+Where this differs from the text of the streaming handoff, on purpose:
+1. `ReBorn.Do` is called only when `ReBorn.On()`. Asked with the switch off, `Do` writes `atlas:reborn refused ..
+   switch-off` and counts `reBornRefusedOther` [verified in `ReBorn.cs`]; that handoff says "nothing changes". Its two
+   other callers (the save gate, the probe command) ask `On()` first too.
+2. One refusal prefix for a refused step, `leaving-strip-page-out: lot 0x..: <P1's result line>`; `leaving-strip-drop`
+   is gone (`OutDropPark` does not say which step refused; the result line does).
+3. The hold's text after its prefix: `leaving-strip-loaded-lot: N lots hold the window (first 0x.. 'name': <why>)`,
+   why = `dirty`, `switch-off`, `not-born-marked`, `history-unknown` or `dropped`.
+
+Known limits [inferred, not run]:
+- A lot `ReBorn.May` allows and born then refuses at the commit (`born refused the lot (-6)`: objects still on the lot
+  after the drop) stays dropped inside the window. It holds the driver and refuses saves until `p1 in`; nothing pages
+  it in again. Job J19.
+- A clean lot that re-cloud or a test command dropped earlier holds the driver's window until a save hands it to born
+  or it is paged in. The hub offers to born only the lots it paged itself.
+- `PageInEntered` still reads `PagedLots.DroppedLot()` (one lot, a log line only).
+- docs/022 §8.8.16, docs/030 G-696 and PLAN.md still describe the one-page rule; they are not edited here.
+- **Section number used twice:** main took docs/022 §8.8.54 for the Rd walk (#89, in the log line `Rd gc ...;
+  §8.8.54`) after this branch took it for the slide driver. This branch is one commit behind main. Before its pull
+  request the driver's section and its references are renumbered: `PLAN.md` (2), `docs/022`, `docs/030`, this file,
+  `Rebase.cs` (2), `SlideDriveCore.cs`, `atlas.ini`, `rebase.cpp` (4), `tools/selftest/slidedrive/run.ts`.
+
+### 8.3 Checks and gates (head `3f82df9`, 47 gates, 0 failed)
+- slidepark: 54 checks (cases "clean -> re-born" and "dirty -> hold"), 13/13 mutants caught; the plan had no mutation
+  runs before.
+- `native\atlas\build.cmd` (/W4 /WX) and `node tools/build-mod.ts`: built.
+- `tools/selftest/*`: all PASS (reborn 35/35, recloud 53/53, tilepage 46/46, pagesave 36/36, houseboat 36/36, predict
+  20/20, pageset 6/6 mutants). `native/atlas/test-*`: all 7 PASS. terrainopt: driver built, oracle not run (needs the
+  game image).
+- asi exports: rebase self-check PASS 1045; meta scope PASS (15 self-checks, 1120 guarded globals, 0 leaks);
+  `AtlasSelfCheck` 36, born 35, rings 49, loader A 22, multi-window 7: PASS.
+- `icall-guard`: PASS. `selfcheck-standdown-check`: PASS (10 sites). `swap-target-check`: PASS.
+- `log-formats diff`: against the merge base `c282d1a` +55 added, 0 removed, 0 changed; against origin/main `b7cbf13`
+  1 removed, the `Rd gc` line of #89 that this branch does not have yet; against the last head `3e1b279` +18 added,
+  10 changed, all from the streaming lane (`PagedLots.cs`, `Recloud.cs`, `TilePage.cs`, `predict.inl`), none in
+  `Rebase.cs`. 2080 queue rules scanned, 0 break.
+
+### 8.4 Jobs to add (none written, none run)
+All on `AtlasSlide4096` with the release switches, `[PagedLots] Probe=1 BornPaged=1`, a new game from the world file
+(born needs its skip list).
+
+| Job | Setup | Require |
+|---|---|---|
+| J17 strip-reborn-drive | `AutoSlide=1`, `WindowRestore=1`, `[Stream] ReBorn=1`; one clean born-marked loaded lot in the leaving strip | `p1: cycle of lot .. parked`; `atlas:reborn done lot=.. for=slide`; `RESULT PASS rebase slide`; `drive: slid`; a save passes; back at the lot `atlas:born pagein .. census=equal` |
+| J18 strip-dirty-drive | as J17, a household Sim visits the lot first | `drive: not asked, the hub would refuse: leaving-strip-loaded-lot: 1 lots hold the window (first 0x.. '..': dirty)`; no `p1 out`; a save passes |
+| J19 strip-reborn-refused | as J17, a lot whose drop leaves objects (if one exists) | `atlas:reborn refused .. for=slide: born refused the lot`; `RESULT REFUSED .. leaving-strip-loaded-lot: 1 lots hold the window (.. dropped, not re-born)`; `p1 in`, then a save passes |
+| J20 strip-two-lots (stream job 14) | test command, `ReBorn=0`, two loaded lots | no `leaving-strip-lots-over-pager`; two `paged out (P1 out + drop)` lines; the next ask `paged shells 2` |
+| J21 strip-mixed (stream job 22) | test command, `ReBorn=1`, one clean and one visited lot | `atlas:reborn done .. for=slide` for the clean lot, `atlas:reborn refused .. dirty` for the visited one, the slide runs; with the driver instead: J18's line, nothing paged |
+
+J9 (leaving-two-loaded) now expects J20's lines. J15 keeps its prefix `leaving-strip-loaded-lot`; the text after it
+changed (§8.2).
