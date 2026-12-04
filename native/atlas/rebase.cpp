@@ -108,7 +108,7 @@
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
 #include <malloc.h>
 
-#define RB_VERSION 24   // 24: typed task locals (G-690: Vector3 locals, args, struct fields and boxes of yielded script tasks shift with the slide; an unknown frame layout waits, icall TaskLocals ops 4, 5, 200+); 23: RdLazy task gate (§8.8.49: the four ScriptHost_RunTask sites chained, icall TaskGate, Window 28); 22: locals of yielded script tasks (G-690, icall TaskLocals, [Rebase] TaskLocals); 21: G-687 pose roots shift in pass O, G-688 steering teleport notice after a one-way slide (docs/070); 20: Rd dirty pages (§8.8.46: GetWriteWatch union, icalls DirtyArm, DirtyRead, ObjSpan, StaticSpan, SimFrame; Window 25-27 RdDirty / RdLazy / RdIdle); 19: Rd statics behind type initializers (§8.8.45, icall StaticInit: the Mono init bit, read only, and the watch); 18: owner rule (§8.8.45: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
+#define RB_VERSION 25   // 25: pond lookup nodes follow their pond's flood seed (G-692: listed before the pond, Item.a = the pond; a pond over the dropped column's edge moves as one unit); 24: typed task locals (G-690: Vector3 locals, args, struct fields and boxes of yielded script tasks shift with the slide; an unknown frame layout waits, icall TaskLocals ops 4, 5, 200+); 23: RdLazy task gate (§8.8.49: the four ScriptHost_RunTask sites chained, icall TaskGate, Window 28); 22: locals of yielded script tasks (G-690, icall TaskLocals, [Rebase] TaskLocals); 21: G-687 pose roots shift in pass O, G-688 steering teleport notice after a one-way slide (docs/070); 20: Rd dirty pages (§8.8.46: GetWriteWatch union, icalls DirtyArm, DirtyRead, ObjSpan, StaticSpan, SimFrame; Window 25-27 RdDirty / RdLazy / RdIdle); 19: Rd statics behind type initializers (§8.8.45, icall StaticInit: the Mono init bit, read only, and the watch); 18: owner rule (§8.8.45: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
 extern const int g_verRb = RB_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -237,6 +237,12 @@ template <class F> static bool LotCornerAny(DWORD lot, F f) {
 }
 // a key point coordinate: float, or whole metres (terrain cell)
 static float KeyF(const SlotRef& s) { return s.isInt ? (float)(int)RD(s.addr) : RF(s.addr); }
+// the key point that decides keep / drop / shift: the item's own first slots, except a pond lookup node (G-692), which
+// follows its pond's flood seed (pond +0x230 / +0x234), so a pond over the dropped column's edge moves as one unit
+static void KeyOf(const Item& it, const SlotRef* s, float* kx, float* kz) {
+  if (it.holder == H_PNODE && it.a) { *kx = RF(it.a + 0x230); *kz = RF(it.a + 0x234); return; }
+  *kx = KeyF(s[0]); *kz = KeyF(s[1]);
+}
 static volatile LONG g_r7Shifted;
 static void R7Moved(DWORD cell);
 
@@ -313,7 +319,8 @@ static int Apply(const Item& it, const Win& w, float dx, float dz) {
   SlotRef s[kMaxSlots]; int n = Slots(it, s);
   const int rt = g_rtOn ? it.rt : 0, back = rt && g_modelBack;
   if (back && (rt & RT_CAUGHT)) return 0;
-  if (!(back && (rt & RT_INEXACT)) && !HeldIn(it, w, KeyF(s[0]), KeyF(s[1]))) return 0;   // RT_INEXACT: in the window at the gate
+  float kx, kz; KeyOf(it, s, &kx, &kz);
+  if (!(back && (rt & RT_INEXACT)) && !HeldIn(it, w, kx, kz)) return 0;   // RT_INEXACT: in the window at the gate
   for (int i = 0; i < n; i++) {
     float d = s[i].axis ? dz : dx;
     if (s[i].isInt) *(volatile int*)(DWORD_PTR)s[i].addr += (int)d;
@@ -563,18 +570,20 @@ static int EnumRoads(DWORD rn, Item* out, int cap) {
 }
 // T: ponds, WM+0x100 / +0x104 vector of pond pointers (0xC6AFE6) [verified]; per pond its lookup's node vector
 // (lookup G = pond+0x480, nodes G+0x5C / +0x60, 0x28 bytes, rect +0x00..+0x0C) [inferred world space, 0xB611B0].
-// one pond and its lookup nodes from out[n]; the new count, or < 0 (also the window restore's pond load, rebase-wr.inl)
+// one pond's lookup nodes, then the pond, from out[n]; the new count, or < 0 (also the window restore's pond load,
+// rebase-wr.inl: the pond is the last item). G-692: a node follows its pond (key = the pond's flood seed, Item.a = the
+// pond), so the nodes come first: they read the seed before the pond's own Apply moves it.
 static int PondItems(DWORD pd, DWORD idx, Item* out, int cap, int n) {
-  if (out) { if (n >= cap) return -3; out[n].p = pd; out[n].a = 0; out[n].id = idx; out[n].holder = H_POND; }
-  n++;
   DWORD nb = RD(pd + 0x480 + 0x5C), ne = RD(pd + 0x480 + 0x60);
-  if (!nb || !g_inferred) return n;  // lookup nodes [inferred]: only with InferredSlots=1
-  if (ne < nb || (ne - nb) % 0x28 || (ne - nb) / 0x28 > 100000) return -1;
-  for (DWORD k = nb; k < ne; k += 0x28) {
-    if (out) { if (n >= cap) return -3; out[n].p = k; out[n].a = 0; out[n].id = (u64)idx << 32 | (k - nb) / 0x28; out[n].holder = H_PNODE; }
-    n++;
+  if (nb && g_inferred) {  // lookup nodes [inferred]: only with InferredSlots=1
+    if (ne < nb || (ne - nb) % 0x28 || (ne - nb) / 0x28 > 100000) return -1;
+    for (DWORD k = nb; k < ne; k += 0x28) {
+      if (out) { if (n >= cap) return -3; out[n].p = k; out[n].a = pd; out[n].id = (u64)idx << 32 | (k - nb) / 0x28; out[n].holder = H_PNODE; }
+      n++;
+    }
   }
-  return n;
+  if (out) { if (n >= cap) return -3; out[n].p = pd; out[n].a = 0; out[n].id = idx; out[n].holder = H_POND; }
+  return n + 1;
 }
 static int EnumPonds(DWORD wm, Item* out, int cap) {
   if (!wm) return 0;
@@ -1079,7 +1088,8 @@ static int SnapItems(const Item* it, int lo, int hi, int only, Snap* out, int ca
       Snap& x = out[m++];
       x.addr = s[j].addr; x.old = RD(s[j].addr); x.id = it[i].id; x.holder = it[i].holder; x.isInt = s[j].isInt; x.off = s[j].off;
       x.want = x.old;
-      if (g_r.oneWay && !CamFixed(it[i].holder, it[i].a) && HeldIn(it[i], g_r.win[0], KeyF(s[0]), KeyF(s[1]))) x.want = WantOf(x.old, s[j].axis, s[j].isInt);
+      float kx, kz; KeyOf(it[i], s, &kx, &kz);
+      if (g_r.oneWay && !CamFixed(it[i].holder, it[i].a) && HeldIn(it[i], g_r.win[0], kx, kz)) x.want = WantOf(x.old, s[j].axis, s[j].isInt);
     }
   }
   return m;
@@ -1189,7 +1199,7 @@ static void Precheck(const Item* it, int n, const Win& w, float dx, float dz, in
     BYTE& mark = const_cast<Item*>(it)[i].rt; mark &= g_ownOn ? RT_OWN_ALL : 0;   // §8.8.40 marks (our lists, written only here and by RootOut); §8.8.44 owner marks kept
     SlotRef s[kMaxSlots]; int k = Slots(it[i], s);
     if (!k) continue;
-    float kx = KeyF(s[0]), kz = KeyF(s[1]);
+    float kx, kz; KeyOf(it[i], s, &kx, &kz);
     // one-way: an item the slide would push out of the window sits in the dropped column (it must be paged out first);
     // camera slots are not content (the bounds box +0x840 starts at the window corner)
     // R-9: an empty paged lot shell (P1 drop, born paged) leaves with the step; its page is the lot's data [inferred: a
@@ -1617,6 +1627,27 @@ static void SelfCheckLotFoot() {
     g_r.wm = 0; memset(&pr, 0, sizeof pr); Precheck(&it, 1, w, -256.0f, 0.0f, -1, &pr);
     Chk(asWorld == 0 && pr.dropped == 1, "G-661: the world lot keeps the origin test; the same bounds on an ordinary lot drop");
     _aligned_free(wm); }
+  { // G-692: a pond over the dropped column's edge (seed x 300, two lookup nodes from x 200) moves as one unit: its nodes
+    // follow the seed (listed first, Item.a = the pond), so nothing is dropped and every node moves with the pond
+    const int inf = g_inferred; g_inferred = 1;
+    BYTE* pd = Z(0x560); BYTE* pn = Z(2 * 0x28); const DWORD aPd = (DWORD)(DWORD_PTR)pd, aPn = (DWORD)(DWORD_PTR)pn;
+    RF(aPd + 0x230) = 300.5f; RF(aPd + 0x234) = 600.0f;
+    float* lr = (float*)(pd + 0x524); lr[0] = 200; lr[1] = 580; lr[2] = 320; lr[3] = 620;
+    int* ir = (int*)(pd + 0x21C); ir[0] = 200; ir[1] = 580; ir[2] = 320; ir[3] = 620;
+    RD(aPd + 0x480 + 0x5C) = aPn; RD(aPd + 0x480 + 0x60) = aPn + 2 * 0x28;
+    for (int q = 0; q < 2; q++) { float* r = (float*)(pn + q * 0x28); r[0] = 200.0f + 64 * q; r[1] = 580.0f; r[2] = 260.0f + 64 * q; r[3] = 620.0f; }
+    Item pit[3]; memset(pit, 0, sizeof pit);
+    Chk(PondItems(aPd, 1, pit, 3, 0) == 3 && pit[0].holder == H_PNODE && pit[0].a == aPd && pit[1].holder == H_PNODE && pit[2].holder == H_POND && pit[0].id == 0x100000000ull,
+        "G-692: pond items: the lookup nodes first (Item.a = the pond), the pond last");
+    ResetRun(); g_r.oneWay = 1; Pre pr; memset(&pr, 0, sizeof pr); Precheck(pit, 3, w, -256.0f, 0.0f, -1, &pr);
+    Chk(pr.dropped == 0, "G-692: a straddling pond's nodes in the dropped column follow the kept pond: not dropped-column-occupied");
+    int sh = 0; for (int q = 0; q < 3; q++) sh += Apply(pit[q], w, -256.0f, 0.0f);
+    Chk(sh == 3 && RF(aPn) == -56.0f && RF(aPn + 0x28 + 8) == 68.0f && RF(aPd + 0x230) == 44.5f && RF(aPd + 0x524) == -56.0f,
+        "G-692: nodes, seed and lookup rect move together by the step (nodes read the seed before the pond moved)");
+    RF(aPd + 0x230) = 100.5f; for (int q = 0; q < 2; q++) { float* r = (float*)(pn + q * 0x28); r[0] = 300.0f + 64 * q; r[2] = 360.0f + 64 * q; }
+    ResetRun(); g_r.oneWay = 1; memset(&pr, 0, sizeof pr); Precheck(pit, 3, w, -256.0f, 0.0f, -1, &pr);
+    Chk(pr.dropped == 3 && pr.firstDrop == &pit[0], "G-692: a pond whose seed leaves takes its nodes along: the whole pond counts as dropped");
+    g_inferred = inf; ResetRun(); _aligned_free(pd); _aligned_free(pn); }
   { // §8.8.37: a parked object's items (object by id, scene model by id, physics shape by its owner id +0x40 / +0x44) leave
     // without counting; the same items of a non-parked object still count; a round trip ignores the list
     BYTE* m = Z(0x400); Item pi[6]; memset(pi, 0, sizeof pi);

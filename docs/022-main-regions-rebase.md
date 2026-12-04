@@ -5127,6 +5127,34 @@ slack; already-new and rewritten values are left. Mutation proofs (each reverted
 sensitive (one run during the mutation work read 5.7 ms and failed; the rerun passed). Built with no stub since the
 native half merged (rebase 20; real icall guard passes).
 
+### 8.8.50 Pond lookup nodes follow their pond; R-8 heights-live cause (branch `feature/slide-pond-r8-1204`, 2026-12-04; G-692 built, self-checked offline, no game run; G-693 cause only)
+
+**G-692, `dropped-column-occupied: 2 items, first pond lookup node` (s3 `atlas-knowncases-rerun2-1204`, jobs
+`atlas-kc-gridkeys` and `atlas-kc-pond-reentry`, AtlasPondSet, build 1204f).** Cause [verified, log + code]: the slide
+listed 4 ponds with 224 lookup nodes; the pond itself (key = flood seed +0x230 / +0x234) stayed in the window, but 2 of
+its lookup nodes (key = each node's own rect corner +0x00 / +0x04) lay in the dropped column, so the one-way precheck
+counted them as items leaving alone. The pond straddles the column edge; the nodes are not stale [inferred: the pond
+was not parked or shifted before the step, `parked ids 17` are objects]. Fix (exact, no refusal): a lookup node follows
+its pond. `PondItems` lists the nodes first with `Item.a` = the pond and the pond last; `KeyOf` gives a node the pond's
+seed as its key point in `Precheck`, `Apply` and the one-way snapshot, so a straddling pond keeps or drops as one unit
+(the same rule as objects, §8.8.44). Nodes read the seed before the pond's own `Apply` moves it (list order). The window
+restore's pond load (`WrPondLoaded`) takes the pond's key from the last item. `RB_VERSION` 25. Self-check (5 checks,
+rebase total PASS 1024/1024): order and `Item.a`, a straddling pond not dropped, nodes / seed / lookup rect moved by the
+step, a pond whose seed leaves takes its nodes. Mutation (nodes keyed by their own rect again): FAIL 2.
+Household rule: ponds are world data; nothing near a household Sim differs.
+
+**G-693, `r8-heights-live` (job `atlas-kc-park-npc`, the only one of the three with a household).** The R-8 gate
+refuses when TD+0x08 (height map) is set or TD+0x1C (loaded-from-stored-data byte) is not 1. Causes [verified,
+capstone on the Steam 1.67 copy]: the map is loaded in live play by `0xC63840` (posts the reload job `0xC62AC0`), whose
+callers are `World_LoadHeightMapRelatedDataImpl` (`0x787040`, Edit Town only), the bulldoze native `0xB04AF0`
+(`0xB04B70`, reached from `World_BulldozeLotImpl` `0x7868E0`, managed `Lot.Bulldoze` / `BinCommon.PlaceLotContents`)
+and the save / routing-data commit `0xC6BCC0`; the only unload is `0xC638E0` (Buy / blueprint exit, Edit Town exit, the
+save that loaded it, lot operation `0xACE4A0`). Bulldoze passes keep = 0 and posts no unload, so the map stays live
+until the next Buy-mode exit (EA's leak, s3 360 §4). Which step of the job loaded it (`make_household` empty lot
+move-in, `switch_household`, `make_sim`) is [inferred: not traced live]. Open: G-693 (docs/030) with the two exact
+fixes (rotate the height map and the optimizer copy with the tables and re-point height-field shapes +0x90, or run
+EA's own unload before the gate when EA would allow it).
+
 ### 8.8.49 Rd lazy touch gate (branch `feature/rd-lazy-gate-1204`, 2026-12-04; built, self-checked offline, no game run)
 
 Closes the §8.8.48 "not covered" list: a pending (LATER) root is shifted before any of the three read paths can run on it.
