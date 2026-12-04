@@ -969,13 +969,19 @@ namespace Atlas
             // native "lot footprint native:" line by lot id (native int bounds inside this box; the same leaving count)
             string key = dx + "," + dz + "," + RebaseNative.Window(6);
             if (cells && key != sAuditKey) { sAuditKey = key; Say("lot footprint script: leaving " + leaving.Count + ", corner-only " + cornerOnly + ", over a 256 m line " + straddle + "; first 3:" + (ex.Length > 0 ? ex : " none")); }
+            // born-paged lots not paged in yet (docs/036): empty shells whose page is the world file. The native gate counts
+            // them as shells (EaR9Shell); the script half took them for ordinary lots, so one was paged out empty through
+            // P1 and two refused the slide (leaving-strip-lots-over-pager)
+            Dictionary<ulong, bool> born = new Dictionary<ulong, bool>();
+            if (AtlasNative.Has(AtlasNative.kBorn)) { int n = Native.BornCount(); for (int i = 0; i < n; i++) born[Native.BornId(i)] = true; }
             foreach (Lot lot in leaving)
             {
-                if (PagedLots.DroppedLot() == lot.LotId) { shells++; continue; }   // P1's page is out and the lot is empty
-                string hh = cells ? HouseholdLot(lot, hhSims) : null;
-                if (hh != null) return "lot-in-leaving-strip: lot 0x" + lot.LotId.ToString("X16") + " '" + SafeLot(lot) + "': " + hh;
-                string why = PagedLots.Refusal(lot, scope);
-                if (why != null) return "lot-in-leaving-strip: lot 0x" + lot.LotId.ToString("X16") + " '" + SafeLot(lot) + "': " + why;
+                bool p1 = PagedLots.DroppedLot() == lot.LotId, bornEmpty = born.ContainsKey(lot.LotId);   // P1's page is out and the lot is empty
+                string hh = !p1 && cells ? HouseholdLot(lot, hhSims) : null;
+                string why = p1 || hh != null || bornEmpty ? null : PagedLots.Refusal(lot, scope);
+                SlideParkCore.LotAction act = SlideParkCore.LeavingLot(p1, hh != null, bornEmpty, why != null);
+                if (act == SlideParkCore.LotAction.Shell) { shells++; continue; }
+                if (act == SlideParkCore.LotAction.Refuse) return "lot-in-leaving-strip: lot 0x" + lot.LotId.ToString("X16") + " '" + SafeLot(lot) + "': " + (hh ?? why);
                 pageable.Add(lot);
             }
             Say("hub: R-9 leaving strip: ordinary lots " + pageable.Count + ", paged shells " + shells + (cells ? ", over a 256 m line " + straddle + " (LotCells=1)" : "") + (page ? "" : " (classified only)"));

@@ -94,6 +94,14 @@ static class SlideParkTest
         due = SlideParkCore.TakeDue(late, b);
         Chk(due.Count == 1 && due[0].X == 10f && due[0].Z == 500f, "the same with a tile-local record at a slid window: placed where it stood");
 
+        // leaving-strip lots: the script half counts shells as the native gate does (P1's dropped lot, born paged and empty)
+        Chk(SlideParkCore.LeavingLot(true, false, false, false) == SlideParkCore.LotAction.Shell, "leaving lot: P1's dropped lot is a shell");
+        Chk(SlideParkCore.LeavingLot(false, false, true, false) == SlideParkCore.LotAction.Shell, "leaving lot: a born-paged lot still empty is a shell, never paged out by P1");
+        Chk(SlideParkCore.LeavingLot(false, false, true, true) == SlideParkCore.LotAction.Shell, "leaving lot: a born-empty shell does not ask P1 at all");
+        Chk(SlideParkCore.LeavingLot(false, true, true, false) == SlideParkCore.LotAction.Refuse, "leaving lot: a household-held lot refuses even when born empty");
+        Chk(SlideParkCore.LeavingLot(false, true, false, false) == SlideParkCore.LotAction.Refuse && SlideParkCore.LeavingLot(false, false, false, true) == SlideParkCore.LotAction.Refuse, "leaving lot: the household rule and P1's refusal refuse");
+        Chk(SlideParkCore.LeavingLot(false, false, false, false) == SlideParkCore.LotAction.Page, "leaving lot: an ordinary loaded lot is paged out first");
+
         Console.WriteLine("slidepark self-check: " + (fails == 0 ? "PASS" : "FAIL") + " (" + checks + " checks, " + fails + " failed)");
         return fails == 0 ? 0 : 1;
     }

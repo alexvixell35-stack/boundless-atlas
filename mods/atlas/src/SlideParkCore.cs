@@ -112,6 +112,20 @@ namespace Atlas
             return ObjAction.Park;
         }
 
+        // R-9 leaving strip (docs/022 §8.8.16): what the hub does with a lot of the strip a slide drops. Shell: empty by the
+        // pager, it leaves with the step: P1's dropped lot, or a born-paged lot not paged in yet (its page is the world
+        // file; a P1 page-out of it would write an empty page over that). The native gate counts both the same way
+        // (EaR9Shell). Refuse: held by the household rule or by P1's own refusal. Page: an ordinary loaded lot, paged out
+        // first. The household rule stands before the born test: it only ever refuses more.
+        public enum LotAction { Shell, Refuse, Page }
+        public static LotAction LeavingLot(bool p1Dropped, bool householdHeld, bool bornEmpty, bool p1Refuses)
+        {
+            if (p1Dropped) return LotAction.Shell;
+            if (householdHeld) return LotAction.Refuse;
+            if (bornEmpty) return LotAction.Shell;
+            return p1Refuses ? LotAction.Refuse : LotAction.Page;
+        }
+
         // one entry per id: a second park of the same id (a Sim re-instantiated by EA and dropped again) replaces it
         public static void Add(List<Parked> list, Parked p)
         {
