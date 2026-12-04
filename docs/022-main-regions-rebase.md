@@ -2986,6 +2986,332 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
 - Queue checks to add when built: no black-layer line on the normal path; a cloud over a pending tile; a Sim held at the
   edge, then released; household hold < 10 s; prefetch hits.
 
+### 8.8.30 HoldFallback: HoldMain as SplitRender's automatic fallback (2026-12-04, branch `feature/rebase-holdfallback-1204`; built, default off, no game run)
+
+Rodney 2026-12-04: SplitRender stays the normal path (no main hold); HoldMain is kept only as the automatic fallback for
+SplitRender's extreme cases. Rodney wants it ON in this design; test queues set `HoldFallback=1`.
+
+**Switches.** `[Rebase] HoldFallback=1` (default 0, Atlas rule: new switches off; needs `SplitRender=1`, does nothing
+without it). `[Rebase] ForceFallback=n` (test only, default 0): 1..5 forces trigger n once on the next split run; refused
+with `[Kit] Release=1` like the other test-only bypasses; needs `HoldFallback=1`.
+
+**Flow.** With HoldFallback=1 the gate (sim thread) hands the R-set to the main thread after the S verify, as before, but
+waits for its end before the commit (shift, epoch, seam stash), so a run that cannot finish can still roll back. On a
+trigger the main thread stops the R-set, walks the models again and keeps only the ones still listed; the gate's
+existing rollback puts S and every listed model back to its gate value (targets are absolute, so a model's walk value
+is its gate value) and a model that does not read back fails the rollback (damaged, safety net). RunImpl then runs the
+same slide once more with SplitRender off and HoldMain on, so the result equals the serial pass. HoldMain keeps its
+own safety nets: a main thread that does not take the hold refuses (`main-not-running`, nothing written), a dispatch
+that runs inline (EA single-threaded) runs unheld instead of deadlocking, the held main thread leaves on its own after
+60 s. Cost [inferred until a live run]: the sim thread also waits for the R-set (V on SV 2.87 ms, about 2 frames at
+SplitBudgetMs=2) plus one model walk at its end; the main thread is still never held on the normal path.
+
+**Triggers** (checked by the main thread after every R chunk unless noted):
+
+| n | Name | Signal | Tag |
+|---|---|---|---|
+| 1 | `r-readback` | an R chunk's write did not read back after its one retry (mismatch count > 0) | verified (self-check) |
+| 2 | `r-from-sim` | the `R from sim` counter grew since the hand-over (R-set code entered off the main thread) | verified (self-check) |
+| 3 | `list-changed` | the model list walked again at the R-set end differs from its first walk (count, or a pointer + id missing), or the first walk fails | verified (self-check, an erased model) |
+| 4 | `cross-thread` | the route worker left its park or the mono worker is in a job while the R-set is pending: another thread runs that may read a scene model through the unproven virtual readers (§8.8.26 table) | inferred (proxy: no worker read of a model is traced; reads are not hooked) |
+| 5 | `frame-hook-timeout` | the frame-begin hook 0xECA9B4 did not start the R-set within FirstSliceMs of the hand-over (sim thread; the gate takes it back, nothing of R written) | verified (self-check) |
+
+An R-set that started and then stalls (main thread stops for 30 s mid-R) is not a fallback: its writer is main-only, so
+nothing can restore it; the session is marked damaged (safety net, as before).
+
+**Lines.** One per fallback: `hold fallback: trigger <name>, re-run under HoldMain: result <r>, hold <ms> ms (fallbacks
+<n>)`, after `split R: fallback <name> after <c> chunks (<m> models back to their gate values in the rollback)` and
+`rollback for the fallback (<name>): ...`. The `cost classes:` line gains `fallbacks <n>` (session count) at its end;
+`gate:` gains `HoldFallback=h ForceFallback=f`. RESULT PASS with HoldFallback says `(S-set; R-set done on the main thread)`.
+
+Self-check: 777 checks (744 before; +33: no trigger completes and equals serial; ForceFallback 1..5, a real R-from-sim
+call and a real erased model each end the R-set with their trigger, the rollback puts every listed model back (the
+erased one never written again), pass V again under the hold (fake main thread) completes and equals the serial pass V;
+ForceFallback fires once; HoldFallback=0 keeps today's rule: an R write that did not land marks the session damaged).
+Not covered offline: the full Session re-run (needs a world); the live queue checks it with ForceFallback=1..5.
+### 8.8.31 Dropped-column parking (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+Replaces the §8.8.27 design's Sim half of `dropped-column-occupied`. Script only (`Rebase.cs`, rule in
+`SlideParkCore.cs`, self-check `tools/selftest/slidepark`, 19 checks). No new switch: it runs only inside a one-way
+`rebase slide`, which needs `[Rebase] Enable=1`.
+
+- **Household never moved.** Household, selected and unknown-scope Sims (`Scope.HouseholdExempt`; a position or
+  houseboat read that throws counts as unknown) are never parked. A point leaves the window in some step of any split of
+  (dx, dz) exactly when it leaves with (dx, dz) itself (the window is a box, the end position is the same), so another
+  step order cannot spare one; a smaller step can. The hub takes the largest whole-chunk step toward (dx, dz) with the
+  same signs that drops none of them (`hub: smaller step (sx, sz) of (dx, dz)`; the caller asks again later) and, when
+  every step drops one, waits: re-checked every tick, a line every 60 s (`hub: waiting: household Sim in the dropped
+  column`), no timeout; only a halt of the rebase task ends the wait.
+- **Non-household Sims parked.** Each non-household Sim in the dropped column (not riding, not on a houseboat: HB-1's
+  rule) has its queue cancelled and is destroyed, keeping its `SimDescription`: EA's own way a visitor leaves the world
+  (`GoToVirtualHomeInternal` ends in `Actor.FadeOut(yield, destroyObject: true)`) [verified, script read, Steam 1.67].
+  The list keeps (description id, position in the window frame); every one-way slide moves the positions by the step,
+  and an entry whose position is inside the window again is instantiated there (`SimDescription.Instantiate(Vector3)`).
+  An entry EA instantiated meanwhile (`CreatedSim` set) or that throws is skipped and counted. Parking runs before the
+  native dry run and again right before the slide (same tick: late arrivals). The PASS line ends with `parked Sims:
+  restored N, skipped M, still parked K (total parked T)`. The list is cleared at task start and halt (world change);
+  nothing is saved: EA keeps the descriptions, and a save while Sims are parked saves them as off-world townies, as EA
+  does for any visitor who went home [inferred I-022-113].
+- **Objects outside lots: built in §8.8.37** (world-lot objects parked with EA's `RemoveFromWorld`, ids excluded from the
+  native dropped test, ids in the window sidecar). Lot objects go with their lot's page-out (R-9 `LeavingLots`, unchanged).
+- Safety net kept: the native precheck still refuses -9 for anything left in the column (a Destroy that has not landed
+  yet [inferred: `Destroy` is synchronous for Sims], an object of unknown kind).
+
+Claims: I-022-113 a parked non-household Sim saved while parked loads as an off-world townie, like a visitor who went home
+[inferred; live check: park, save, load]. I-022-114 `Sim.Destroy` removes the native object before the next native
+dry run in the same tick [inferred; live check: the rerun job's precheck shows 0 dropped Sims after parking].
+
+### 8.8.32 G entries of the dropped column erased (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+Replaces the refusal `grid-keys-in-dropped-column` (-13) for the known case (§8.8.27 plan). Native only
+(`rebase-p3.inl` `GkCount` / `GkErase` / `GkReinsert`, gate and pass Rt in `rebase.cpp`). No new switch: it runs only in
+a one-way slide with `[Rebase] GridKeys=1` (G is not touched otherwise), which needs `[Rebase] Enable=1`.
+
+- **Precheck** counts the dropped column's entries per map and logs them: `precheck slide P3: ... in the dropped column
+  (erased in pass Rt): shoreline N, reverse shoreline N, blocked N`. It refuses -13 only when a map has an unexpected
+  shape: an in-order walk fails or a walk count differs from the map's size field (safety net).
+- **Pass Rt** (sim thread, route worker parked, routing lock `+0x918` held), before the G re-key: every dropped entry is
+  recorded (key and value bytes) and erased with EA's own primitives; then a read-back (no dropped entry left, every
+  size field down by its count). A failed read-back or no memory aborts the run (`ERROR pass Rt: G erase ...`); the
+  rollback restores. The `seam:` line ends with `G entries of the dropped column erased N`.
+- **Rollback**, after the keys are back in the old frame: every recorded entry is inserted again with its old key
+  (`rollback: G entries of the dropped column inserted again N of M`). After a PASS the records are dropped.
+- **Gap closed**: the reverse shoreline map G+0x48 holds the shoreline key at node +0x14; `GridApply` now moves it with
+  the chunk (as R-8's `TtGrid` already did when TerrainSlide=1; `GridApply` leaves it to R-8 then) and `GridHash` hashes it.
+
+EA primitives (Steam 1.67, capstone on the game copy, 2026-12-04; entry bytes are rows of the G site check, a mismatch
+turns GridKeys off):
+- shorelineMap G+0x2C: EASTL multimap, anchor +0x30 (root +0x38), size +0x40, allocator +0x44, 0x20-byte node, key u32
+  +0x10, value to +0x1F [verified]. No EA erase-one [verified, static RE agent]. Erase = `0x4E0E20(node, anchor)` cdecl
+  (unlink, rebalance), size -1, `0x4E3F70(node)` cdecl free [verified: the same sequence at 0x670673..0x67069B on another
+  EASTL map]. Insert = `0x4E3F90(0x20, allocator, 0, 0, 0xF98980, 0xE7)`, EA's walk (key < node: left +4, else right +0;
+  0x670340), `0x4E0C40(node, parent, anchor, side)` cdecl, size +1 (0x6703C0) [verified]. G+0x18 is the build's copy of
+  the size (0x6704EF) [verified]; the erase and insert move it with the size [inferred].
+- reverse map G+0x48: anchor +0x4C, size +0x5C, allocator +0x60, key u8 +0x10, shoreline key +0x14 (0x6703C8..0x670471)
+  [verified]. Erase and insert as above with the u8 key (0x6703E8) [verified layout; same primitives].
+- blockedNodeMap G+0x35C: erase one `0x66F320` thiscall (out iterator, node, bucket slot; unlinks, frees, size -1; ret
+  0xC); insert `0xB34440` thiscall (out iterator, pair {key, count dword}, dummy; unique insert, may rehash: bucket
+  pointers are read afresh per insert) [verified]. EA's bbox remove 0x66F6D0 skips missing keys [verified, static RE
+  agent], so a later EA footprint remove of an erased cell is harmless.
+
+Self-check (11 checks, fakes of every EA primitive through function pointers): maps built by the rollback's insert in
+EA's order, dropped counts per map, a size field off = shape refusal, 7 entries erased and recorded, nothing left and the
+size fields follow, the kept shoreline keys in order, re-key of the kept entries including the reverse map's +0x14, the
+rollback inserts every entry with its old key (G hash as at the gate), a failed read-back is an error with the records
+kept. Rebase self-check 755/755.
+
+Claims: I-022-115 erasing G entries on the sim thread inside the gate (route worker parked, routing lock held) races no
+EA reader [inferred; EA's own callers are the footprint paths 0x636BF0 / 0x62D9F0 on the sim thread, static RE agent].
+I-022-116 nothing else holds a pointer to an erased shoreline / reverse / blocked node across the slide (lot shorelines
+G+0x64 hold cells, not nodes) [inferred; live check: a one-way slide with shoreline in the dropped column, then routes
+along the new edge and a save]. I-022-117 a re-inserted entry of the shoreline multimap sits after its equal keys (EA's
+insert-equal order), so the order among equal keys may differ from before the slide; nothing depends on that order
+[inferred; only a rollback re-inserts].
+
+### 8.8.33 EA's whole-graph rebuild before the slide (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+Replaces the refusal `routing-rebuild-pending` (-12) for the known case (§8.8.27 plan; corrects R-6 of §8.8.12). Native
+only (`rebase-p3.inl` `RebuildBeforeSlide`, called at the start of `Session` in `rebase.cpp`). No new switch: it runs
+only in a one-way slide, which needs `[Rebase] Enable=1`.
+
+- **WM+0x46 is not the whole-graph flag.** It is a dirty-lots flag (setter 0xC645F0); EA rebuilds dirty lots one by one
+  at the save [verified, static RE agent]. The whole rebuild is gated by the routing world (RW = [0x11D9128], the result
+  of 0x8292D0) byte RW+0x97C, set with its source RW+0x964 by 0x829500 (0x82950A) [verified]. WM+0x46 alone no longer
+  refuses: `routing: WM+0x46 set (dirty lots ...), whole-graph flag RW+0x97C clear: the slide goes on`.
+- **Pending rebuild runs first.** In a one-way slide, on the sim thread with the workers drained and before any list or
+  snapshot of R or G (the rebuild reallocates R+8 / R+0xC and rebuilds G and the shorelines), with RW+0x97C and RW+0x964
+  set: the routing lock `+0x918` is taken (EA's lock is a recursive critical section, 0x4E16F0; the rebuild takes none
+  itself), `0x8349C0(RW, 0)` runs (thiscall, ret 4; it clears RW+0x97C and RW+0x981 itself) [verified], the lock is left,
+  the seam stash is dropped (`seam stash: N records dropped (EA rebuild before the slide)`) and the R-6 fingerprint
+  is reset (a new one is taken at the commit). Line: `routing: EA whole-graph rebuild before the slide: N ms`. The save
+  path's 0xC6BCC0 is not called (it writes into the save package). The dry run (`slide-check`) only reports a pending
+  rebuild.
+- **Safety net -12** only when the rebuild is still pending after this step: the call left RW+0x97C set, RW+0x964 is 0,
+  the routing lock was not taken in 2 s, or the rebuild's entry bytes differ (own site table, 5 rows: entry and flag
+  tests, flag clear, `ret 4`, the setter's store).
+
+Self-check (4 checks, the rebuild faked through `g_eaRebuild`): flag set -> called once and the stash freed; flag clear
+with WM+0x46 set -> not called, the slide goes on; a call that leaves the flag set -> -12; flag without its source ->
+not called, -12. Rebase self-check 759/759.
+
+Claims: I-022-118 the rebuild costs about 0.6-1 s of sim-thread time when it runs [inferred; the live line gives the
+number]. I-022-119 the rebuild is safe to call on the sim thread at the gate: EA reaches it from the save path on the sim
+thread and nothing else holds R or G pointers while the route worker is parked [inferred; live check: a slide with
+RW+0x97C set, then routes across the new edge and a save]. I-022-120 nothing the rebuild leaves dirty needs the save
+path's 0xC6BCC0 to finish it [inferred].
+
+### 8.8.34 One-way-unmapped holders mapped: bodies, ponds, road stickers (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+Replaces the `one-way-unmapped` entries for locomotion bodies, ponds and road stickers with real fixes (§8.8.27 plan,
+Rodney: no refusal for a known case). Native only (`rebase.cpp`). No new switch. Static RE on the Steam 1.67 copy
+(capstone).
+
+- **Locomotion bodies.** The body factory 0x956850 makes six kinds: animated Sim (vtable 0x1027294), car 0x10274DC,
+  bicycle 0x10273D0, paddle boat 0x10275D4, rail 0x1027690, simple 0x102770C [verified]. Their +0xD0..+0xF4 writes
+  (0x855942, 0x8566D8) are rig-bone lookups (0x575E30); the paddle boat stores only a velocity (+0x20) and speeds, the
+  simple body +0x80 is displacement / dt [verified]. `EnumBodies` lists rail (target point, as before) and stairs
+  (0x1027390, as before) and accepts the other five unshifted; only an unknown vtable counts as "other" and keeps the
+  one-way refusal (safety net). Before this, every animated Sim, car and bicycle body counted as "other", so every live
+  one-way slide with a Sim in the world was refused.
+- **Ponds.** After the existing shift of +0x230 / +0x234, +0x524..+0x530 and +0x21C..+0x228 (the lookup rect G+0xA4..
+  G+0xB0 is pond+0x524.., written by 0xB62900 [verified]), `PondMoved` runs what Pond_Activate runs after its rect
+  (0xB632E0..0xB6332A) [verified]: EA's terrain clamp 0xC29C10 (ecx = [[pond+0x214]+0x54], arg &pond+0x21C, ret 4),
+  +0x22C = x1 - x0 + 1, scene remove 0x6E84C0 on [0x11D1860] (getter 0x6E8330), dirty 0x6FAC70 (ecx = pond), add
+  0x6E84B0 (pond, 0; ret 8). Pond_Activate itself is not called (it frees +0x214). The surface vertex buffer (holder
+  G+0x3C, G = pond+0x480; record count [G+0], 12-byte records, built flag G+0xB5; filled once by 0xB5E810 from a
+  temporary vector, so there is no CPU copy to redo it from [verified]) is shifted in place through EA's lock 0x619E80
+  (thiscall, three 0 args, ret 0xC) and unlock 0x616C10 [verified]. Each record: SHORT4 x +0, z +4 in quarter metres,
+  +4 * dx / +4 * dz [inferred, static RE brief; not re-proved here]. An int16 overflow writes nothing; before any write
+  the gate refuses `pond-buffer-range` when a pond in the window would leave int16 quarter metres by its int rect
+  (safety net). The rollback runs the follow-up with the reverse of each pond's net step (`RunState.pondNet`). The
+  seven EA entries are byte-checked at start (`ponds: follow-up sites 7/7`); a mismatch leaves ponds on the unmapped
+  list. The load-time window restore does not run it (the buffer is built after the restore).
+  The pond lookup nodes (G+0x5C, rect +0x00..+0x0C) are compared against world query points by 0xB5E350 [verified],
+  so they are world space; they stay behind InferredSlots as before.
+- **Road stickers.** The sticker ctor 0xB73E70 stores +0x30 as the position and +0x40 as the rotation angle (0xB73A70
+  takes fsin / fcos of -[+0x40], rotates the corners +0x50..+0x80 and adds +0x30; 0xB73BF0 rebuilds the box)
+  [verified]. InferredSlots=1 shifted +0x40 / +0x44 (live bug: it shifted the angle). Those slots are gone; +0x30 /
+  +0x34 and the vtable +0x44 rebuild 0xB71860 stay. Stickers left the unmapped list.
+
+Not changed: unmapped entries 3 (effects) and 5 (window restore) wait for the live comparisons G-605 / G-606.
+
+Self-check (7 new checks): six body kinds with one unknown -> two listed, one counted; pond buffer moved by 4 * step
+with other bytes untouched; int16 overflow refused with nothing written; reverse step restores every byte; pond range
+precheck; pond follow-up per move with a net 0 after a round trip; sticker angle +0x40 untouched with InferredSlots=1.
+Rebase self-check 799/799.
+
+Claims: I-022-121 the five non-rail body kinds hold no world position (they read their owner's) [inferred]. I-022-122
+the pond surface buffer records are SHORT4 quarter metres with x at +0 and z at +4 [inferred]. I-022-123 EA's buffer
+lock 0x619E80 is safe from the main-thread T pass (and from the sim thread in the fallback, while the main thread runs
+no frame) [inferred]. I-022-124 scene remove / dirty / add re-keys the pond's scene entry at its new place [inferred;
+live check: a pond renders at its new place after a slide].
+
+### 8.8.35 R-7 cell owner read in the gate (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+Before: the gate took the terrain cell owner from `g_r7Owner`, which only key sites A / B set when EA builds a cell key.
+A run before the first key build skipped R-7 (`R-7: terrain cells not shifted this run (r7-no-owner ...)`): a known case
+answered with a skip. Now the gate reads the owner itself: owner = `[[0x11ECBC4] + 0x58]` [verified, capstone on the Steam
+1.67 copy: world init `0xC622D0` (ecx = WM, esi) stores the owner made by ctor `0xC82330` (call at `0xC62392`) at
+`[esi + 0x58]` (`0xC623B2`); WM is stored to `[0x11ECBC4]` at `0xC6D0CC`; the ctor sets vtable `0x107A664`]. The cell
+vector is the one `EnumCells` already walks (+0xB0 begin, +0xB4 end, pointers to cells; walker `0xC84AC4..0xC84AFC`)
+[verified]. `R7OwnerLive(wm)` returns the owner only with vtable `0x107A664`; anything else is 0 and the run logs
+`r7-owner-vtable` (safety net for a damaged or unknown world, cells skipped, run continues). The R-9 striphash reference
+reads the owner the same way. `g_r7Owner` stays as a site counter only (`ownerSeen`).
+
+Self-check (3 new): owner read from a fake WM+0x58; wrong vtable gives 0; no owner / no world gives 0. Rebase self-check 802/802.
+
+### 8.8.36 SplitRender: UH-5 / UH-6 in the R-set, real view test (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+**Class change (§8.8.26 table): UH-5 fog / scene maps and UH-6 effects are R (render-only), not S** [verified, capstone on
+the Steam 1.67 copy]:
+- UH-5: only `0x6FE890` (sampler; `0x6FE8C0` inside it), `0x701EA0` (writer), `0x702B40` (dtor) and `0x703510` (ctor)
+  touch SOM+0x1188 / +0x118C / +0x190. The sampler's callers are `0xC13310` <- `0xC13720` (thumbnails `0xD62950`, UI main)
+  and `0xC14860` <- Sky `0xC15D80` <- `WorldManager_Update 0xC6D570` (+0x64) and world init `0xC622D0`; none is in the sim
+  closure (1,759 icalls) or the route-worker closure (`RoutingJob_Execute 0x81B2A0`). The writer is called only from
+  listener `0x703CB0` (vtable `0xFFA1F4`).
+- UH-6: `[0x11D2E50]` users are `0x71DA00` (SwarmService message handler), `0x720C70` (ctor) and getter `0x71AC20`, whose sim
+  callers `0x6E18C0` / `0x985120` touch only manager config (+0x1B4 / +0x240 / +0x384 / +0x3160). The Swarm icalls (lookup
+  `0x939560`, component `0x935770`) read flag +0x18 or post a message via `0x692F70`; their 190-function closure never
+  reaches cVisualEffect code (`0x91A000..0x930000`). `Swarm_SetPosAndOrient` writes the effect game object's transform
+  (`0x959D30` -> `0x959720`), which pass O covers [inferred]; virtual calls `0x944C53` / `0x9455F0` not followed [inferred:
+  message-release paths].
+
+So with SplitRender=1 effects and fog no longer run in the main S job (the sim thread no longer waits for them): they run in
+the R-set's first chunk on the main thread, every direction, before the first model (`SplitUhR`). An unexpected shape
+there ends the R-set damaged, as before. HoldFallback: the fallback end (main thread) undoes effects and fog before the
+gate's rollback (whose sim-thread effect undo would leave them shifted; its second fog undo writes the same gate values).
+The camera stays S (sim readers). No game measurement yet: the `split R done` line now prints `effects + fog X ms`, so the
+first live run shows what the move costs the first R frame; if that cost is above what it saves the S job, move it back.
+
+**View test.** The R-set's first-frame order was camera distance only (slot +0x650 [inferred]). Now: F = `0x96B850()` (cdecl,
+the camera frustum camera+0x280 via `[0x11E9400]` -> +0x14 -> +0x8C -> +0xC, null without a camera) and sphere test
+`0x68D130` (thiscall ecx = F, one arg: 16-byte-aligned {x, y, z, r}, ret 4, al = 1 inside every plane, no lock) [verified:
+both prologues byte-checked once before the first call, `A1 00 94 1E 01` and `55 8B EC 83 E4 F0 83 EC 10`; a mismatch
+gives distance order only]. The frustum is rebuilt by `FrameDb_ConsumeAndInterpolate 0x693780`, which runs after the
+frame-begin hook in the same loop pass, so at the hook it is the last consume's (pre-slide) [verified]. Each model is
+tested at its gate position and at gate + step with a radius of 16 m [inferred: conservative, no per-model bound read];
+in view if either passes. Order: models in view first, then the rest, each part nearest the camera first. Photo mode
+`0x962940` rebuilds a frustum from the sim thread (`0x962D00`): a torn read only misorders [inferred]. The `split R done`
+line prints `in view N, frustum yes|no`.
+
+Self-check (4 new): view order with a fake frustum (gate or gate + step in view, then distance); no frustum = distance
+only; UH-5 fog record shifted by the R-set (slide) and back (round trip). Rebase self-check 806/806.
+
+Claims: I-022-125 the 16 m sphere covers the models that matter for the first frame [inferred; live check: `in view` count
+against what is on screen]. I-022-126 effects + fog in the first R chunk cost less than they saved the S job [inferred;
+live check: the cost line].
+
+### 8.8.37 Objects outside lots in the dropped column parked (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+Live case: pond rerun4 (12-04 01:09), one-way slide (0, -256) on a world with only the world lot: `RESULT REFUSED
+dropped-column-occupied: 37 items, first object id 0xF87500F5F88B72F0`, 0 Sims (lists: objects 37 roots, scene models 37
+roots, shapes 102). Replaces the -9 refusal for objects outside lots (§8.8.31 left it planned). Native rebase 14
+(`RB_VERSION`), script half `rebase-5`. No new switch: it runs only inside a one-way `rebase slide` (`[Rebase] Enable=1`).
+
+**What EA's out-of-world state is (premise 1)** [verified, script read of Sims3GameplaySystems + capstone on the Steam 1.67 copy]:
+- `GameObject.RemoveFromWorld()` (base) removes the room look-at, recurses into contained slot objects, and when `InWorld`
+  is set clears it, drops the commodity map and calls `World.ObjectSetHiddenFlags(id, 0xFFFFFFFF)`. `AddToWorld()` sets
+  `InWorld` and the hidden flags back from the object's own flag bits. Nothing is destroyed.
+- `World_ObjectSetHiddenFlags` = `0x78D360`: object service `[0x11DC350]` (getter `0x938B50`), lookup `0x939560` ->
+  `0x939100` (bucket `id_lo % 0x409` at svc+0x10, chain +0x10, key compared with object +8 / +0xC); then the component of
+  type `[0x11E92A8]` gets `0x95FCB0` -> `0x95FC50` (visibility bits at +8, message 0x18 posted to the object through
+  `0x936C90`) and the component of type `[0x11E8FA8]` gets `0x947590` (footprint on / off through `0x836200` /
+  `0x829A60` / `0x833560`). No path removes the object from the object service, the scene model from the SOM or the shape
+  from the physics realm list. So a parked object's three kinds of item stay in the native lists and the slide shifts
+  them as usual (its position stays in the current frame); only the dropped test must let them leave.
+- **Ids.** The script `ObjectGuid.mValue` (a `ulong`, passed as is by `World.ObjectSetHiddenFlags`) is the object
+  service key at object +8 / +0xC, which `EnumObjects` already reports as the item id [verified, `0x78D36A..0x78D377`,
+  `0x939123..0x93912B`]. A physics shape carries its object's id at +0x40 / +0x44: the raycast copies them into the hit
+  record (`0x6870FA..0x687108`, hit +0x30 / +0x34, shape at hit +0x38) and `0xCCF4D2..0xCCF4E1` compares them with a
+  game object's +8 / +0xC [verified]. A scene model's SOM key is model +0x10 / +0x14 (`0x6FDFB0`) [verified]; that this
+  key is the object id is [inferred, I-022-127] (no writer of +0x10 read). Which of the 37 dropped items are objects,
+  models or shapes was not logged by the old build; the new precheck line counts what the list let leave.
+
+**Rule** (`SlideParkCore.ObjectRule`, self-check `tools/selftest/slidepark`, 31 checks): a non-Sim object in the dropped
+column is
+- left alone when it is in an inventory, parented (on a Sim, in a slot), on an ordinary lot (the lot's page-out) or
+  already out of the world (not ours);
+- **held** when any Sim uses it (`InUse` or `ActorsUsingMe`) or it is a vehicle (`IOwnableVehicle`: its owner is not
+  read, unknown counts as household): it is never moved; its position joins the household points of §8.8.31, so the hub
+  takes the largest smaller step that keeps it inside or waits;
+- **parked** otherwise (world lot, in the world, nobody's): `RemoveFromWorld()`; an override that leaves `InWorld` set or a
+  throw leaves the object in place (counted), and the native precheck still refuses -9 for it (safety net for unknown
+  state).
+
+**Native gate.** `RebaseNative.Parked(op, id)` (op 0 clear, 1 add, 2 / 3 the loaded list) holds the parked ids, sorted, at
+most 4096; the script sets the whole list before the native dry run and again right before the slide (both `ParkObjects`
+calls). `Precheck` lets an item leave the window without counting it as dropped when its owner id is parked: object by
+its id, scene model by its id, shape by +0x40 / +0x44. The line is now `precheck slide: dropped column items N (parked
+objects' items leaving with the step P, parked ids K), ...`. The list is cleared at world quit (`Drain(2)`).
+
+**Re-entry.** After each one-way slide the parked positions move by the step; an object whose position is inside the
+window again gets `AddToWorld()` (skipped and counted when destroyed or already back in the world). A slide that did not
+run (refused, failed) puts every parked object still inside the window back right away (`RunQueued`). The PASS line ends
+with `parked objects: restored N, skipped M, still parked K (total parked T)`.
+
+**Save and load (premise 2).** The window sidecar's pending line (`WindowSaveImpl` op 0, `<key>.rebase.jsonl`) gets a
+second line `{"parked":["<16 hex>",...]}` when objects are parked; it is committed and dropped with the first line (op 1 /
+op 2), never in the `.sims3`. `WindowCheckImpl` reads it only when the sidecar names this save and its frame applies. The
+script half then, per id: object gone or already in the world: dropped from the list; position inside the window:
+`AddToWorld()`; else hidden flags set again (`World.ObjectSetHiddenFlags(id, 0xFFFFFFFF)`, `RemoveFromWorld`'s native
+half; `InWorld` is already off) and back in the parked list. Line: `window check: parked objects of the save: N, still
+parked K, back in the world B, gone or already in the world G`. That EA saves an object that is out of the world and in
+no inventory is [inferred, I-022-128]: `GameObject` is `[Persistable]` and `mFlags` (with `InWorld`) carries no
+`Persistable(false)` [verified, script read], but whether the native object save keeps it and its hidden flags was not
+read; the load clean-up covers both outcomes (a lost object is counted in `gone`).
+
+Self-check: rebase 812/812 (6 new: no parked ids, all six items dropped; parked list sorted, one entry per id; the parked
+object's object, model and shape leave uncounted while the other object's three count; round trip ignores the list;
+sidecar parked line read back; no line or an empty one gives 0). slidepark 31/31 (12 new).
+
+Claims: I-022-127 the SOM key (model +0x10 / +0x14) of an object's scene model is the object id [inferred; live check: the
+pond re-run's precheck line shows dropped 0 with `parked objects' items` > 0; a model left counted names `scene model` as
+the first drop]. I-022-128 EA saves a parked (out-of-world, no inventory) object and loads it out of the world [inferred;
+live check: park, save, load, the `window check: parked objects` line]. I-022-129 a hidden, out-of-world object outside
+the window (model, shape, footprint off) is read by nothing that needs it inside the world bounds [inferred; live check:
+slide, play a few minutes, slide back; no fault, the object back in place]. Not covered: script-held positions of a
+parked object (RebaseWalk still refuses a shift position in the dropped column).
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,

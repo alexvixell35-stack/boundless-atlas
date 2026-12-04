@@ -73,6 +73,9 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int StripHash(int x0, int z0, int x1, int z1, int ox, int oz);
         // window restore test plant: 0 set, < 0 refused
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int WindowPlant(int dx, int dz);
+        // §8.8.37: op 0 clear the parked object ids, 1 add one (count, -1 full), 2 count the loaded save's sidecar named,
+        // 3 that list's id at index id (native rebase 14+)
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern long Parked(int op, ulong id);
     }
 
     public class RebaseTask : Task
@@ -97,7 +100,7 @@ namespace Atlas
             Rebase.RegisterGate();
             Rebase.RegisterWindow();
             try { Rebase.CheckWindow(); } catch (Exception e) { Rebase.Say("window check threw " + e.GetType().Name); }
-            Rebase.Say("script half ready (rebase-4), native version " + RebaseNative.Version());
+            Rebase.Say("script half ready (rebase-5), native version " + RebaseNative.Version());
         }
 
         static void StopTask()
@@ -175,6 +178,8 @@ namespace Atlas
             try { sResult = Execute(text); }
             catch (Exception e) { sResult = "RESULT FAIL " + e.GetType().Name + ": " + e.Message; Say(sResult); }
             finally { sBusy = false; }
+            // §8.8.37: objects parked for a slide that did not happen are still inside the window: back into the world
+            if (sParkedObj.Count > 0) { string back = RestoreParkedObjects(0, 0); if (back != null) Say("hub: after '" + text + "': " + back); }
         }
 
         // SaveBracket gate "rebase" (order 20, after rings): a damaged session refuses every normal save until restart
@@ -227,6 +232,19 @@ namespace Atlas
             if (Sims3.Gameplay.GameStates.IsEditTownState) return Refuse("edit-town (Edit Town holds its own copies of lot positions)");
             if (slide)
             {
+                // docs/022 §8.8.31: a household, selected or unknown-scope Sim is never dropped: the largest smaller step
+                // that keeps them all inside, or wait (no timeout while the player can still move the Sim)
+                int[] step = null; long waitedFrom = 0;
+                while ((step = HouseholdStep(dx, dz)) == null)
+                {
+                    if (!RebaseTask.Running) return Refuse("halted while waiting for the household to leave the dropped column");
+                    long now = ClockUs();
+                    if (waitedFrom == 0 || now - waitedFrom > 60000000L) { Say("hub: waiting: household Sim in the dropped column of (" + dx + ", " + dz + "), checked again every tick"); waitedFrom = now; }
+                    Simulator.Sleep(1);
+                }
+                if (step[0] != dx || step[1] != dz) { Say("hub: smaller step (" + step[0] + ", " + step[1] + ") of (" + dx + ", " + dz + "): the full step would drop a household Sim; the hub asks again after it"); dx = step[0]; dz = step[1]; }
+                ParkSims(dx, dz);
+                ParkObjects(dx, dz);
                 string why = SlideRefusal(dx, dz, true);
                 if (why != null) return Refuse(why);
             }
@@ -269,6 +287,8 @@ namespace Atlas
                     }
                     if (block != null) return Refuse("one-way-unmapped-script: " + block);
                     // the drain and the walk took ticks: a household Sim may have walked into the dropped column meanwhile
+                    ParkSims(dx, dz);   // a non-household Sim that walked in meanwhile (no yield: Destroy is EA's own, in this tick)
+                    ParkObjects(dx, dz);
                     string again = SlideRefusal(dx, dz, false);
                     if (again != null) return Refuse(again + " (second check, right before the slide)");
                     r = RebaseNative.Slide(dx, dz, 0);
@@ -278,7 +298,7 @@ namespace Atlas
                         int moved = pre.Apply();
                         int bad; string derived = Derived(null, out bad);   // same tick: the sim never sees the old cache
                         tIn = ClockUs();
-                        tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + derived + ", " + PageInEntered(dx, dz);
+                        tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + derived + ", " + PageInEntered(dx, dz) + ", " + RestoreParked(dx, dz) + ", " + (RestoreParkedObjects(dx, dz) ?? "parked objects: none");
                         if (moved != pre.Recorded || pre.Errors > 0 || bad > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", errors " + pre.Errors + ", " + derived + " (native side already moved: session damaged)"); }
                     }
                 }
@@ -343,6 +363,173 @@ namespace Atlas
 
         // household, selected and unknown-scope Sims count as household (sims3-modernization PlayerSims.cs rule, no lift)
         internal static bool HouseholdScope(Sim s) { return Scope.HouseholdExempt(s); }   // the shared predicate (AtlasNative.cs); LongRoute.cs too (G-654)
+
+        // §8.8.31 parking: non-household Sims that a slide drops leave the world the way EA's GoToVirtualHome does it
+        // (the actor destroyed, its SimDescription kept) and are instantiated again once their position is back inside
+        // the window. Cleared at world teardown (ForgetTypes); nothing goes into the save (EA keeps the descriptions).
+        static readonly List<SlideParkCore.Parked> sParked = new List<SlideParkCore.Parked>();
+        static int sParkedTotal, sRestoredTotal, sRestoreSkipped;
+
+        // the largest step toward (dx, dz) that drops no household-scope Sim (houseboat points included); null: wait
+        static int[] HouseholdStep(int dx, int dz)
+        {
+            float[] b = Box();
+            List<float[]> pts = new List<float[]>();
+            foreach (Sim s in Sims3.Gameplay.Queries.GetObjects<Sim>())
+            {
+                if (s == null || !HouseholdScope(s)) continue;
+                try
+                {
+                    Vector3 p = s.Position; pts.Add(new float[] { p.x, p.z });
+                    // HB-0: the boat's points count as the Sim's; a throw inside Any answers true: unknown, wait
+                    if (HouseboatGuard.Any(s, delegate(float x, float z) { pts.Add(new float[] { x, z }); return false; })) return null;
+                }
+                catch (Exception) { return null; }   // position unreadable: unknown scope counts as household
+            }
+            foreach (GameObject o in Sims3.Gameplay.Queries.GetObjects<GameObject>())
+            {
+                if (o == null || o is Sim) continue;
+                try { if (ObjectAction(o) == SlideParkCore.ObjAction.Hold) { Vector3 p = o.Position; pts.Add(new float[] { p.x, p.z }); } }
+                catch (Exception) { }   // unreadable: left in place, the native precheck refuses if it is in the column
+            }
+            return SlideParkCore.Choose(b, pts, dx, dz);
+        }
+
+        // park every non-household Sim in the dropped column of (dx, dz); returns how many
+        static int ParkSims(int dx, int dz)
+        {
+            float[] b = Box(); int n = 0;
+            foreach (Sim s in new List<Sim>(Sims3.Gameplay.Queries.GetObjects<Sim>()))
+            {
+                if (s == null || HouseholdScope(s)) continue;   // household, selected and unknown scope: never moved
+                try
+                {
+                    Vector3 p = s.Position;
+                    if (!SlideParkCore.Dropped(b, p.x, p.z, dx, dz)) continue;
+                    SimDescription d = s.SimDescription;
+                    if (s.Parent != null || HouseboatGuard.Any(s, delegate(float x, float z) { return true; })) continue;   // riding or on a boat: the boat's own rule (HB-1)
+                    s.InteractionQueue.CancelAllInteractions();
+                    s.Destroy();
+                    SlideParkCore.Add(sParked, new SlideParkCore.Parked(d.SimDescriptionId, p.x, p.y, p.z, d));
+                    n++; sParkedTotal++;
+                }
+                catch (Exception e) { Say("hub: park: " + SafeName(s) + " threw " + e.GetType().Name + " (left in place; the native precheck refuses if it stays in the column)"); }
+            }
+            if (n > 0) Say("hub: parked " + n + " non-household Sims of the dropped column (" + dx + ", " + dz + "); parked now " + sParked.Count);
+            return n;
+        }
+
+        // §8.8.37 objects outside lots: a non-Sim object of the world lot in the dropped column that is in no inventory,
+        // not parented, not in use and not owned (SlideParkCore.ObjectRule) leaves the world through EA's RemoveFromWorld
+        // (InWorld off, hidden flags all set; the object, its model and its shape stay in EA's lists, so the native slide
+        // still moves them and its precheck lets their items leave: RebaseNative.Parked). Back with AddToWorld once its
+        // position is inside the window again. The ids go into the window sidecar at a save; the load puts them back.
+        static readonly List<SlideParkCore.Parked> sParkedObj = new List<SlideParkCore.Parked>();
+        static int sObjParkedTotal, sObjRestoredTotal;
+        static bool ParkedCall() { return AtlasNative.Has(AtlasNative.kRebase) && RebaseNative.Version() >= 14; }
+        // owned: a vehicle (IOwnableVehicle) may belong to a household and its owner is not read: unknown counts as household
+        static SlideParkCore.ObjAction ObjectAction(GameObject o)
+        {
+            Lot lot = o.LotCurrent;
+            bool used = o.InUse || (o.ActorsUsingMe != null && o.ActorsUsingMe.Count > 0);
+            return SlideParkCore.ObjectRule(o is Sim, o.InWorld, o.InInventory, o.Parent != null, lot != null && lot.IsWorldLot, used, o is Sims3.Gameplay.Objects.Vehicles.IOwnableVehicle);
+        }
+        // the native list = the script list (a slide asks the native gate right after)
+        static bool SyncParkedNative()
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase) || !ParkedCall()) return false;
+            RebaseNative.Parked(0, 0);
+            foreach (SlideParkCore.Parked p in sParkedObj) if (RebaseNative.Parked(1, p.Id) < 0) { Say("hub: parked objects: the native list is full (" + sParkedObj.Count + ")"); return false; }
+            return true;
+        }
+        static int ParkObjects(int dx, int dz)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase) || !ParkedCall()) return 0;   // an older atlas.asi has no Parked call: nothing parked, the precheck refuses as before
+            float[] b = Box(); int n = 0, odd = 0;
+            foreach (GameObject o in new List<GameObject>(Sims3.Gameplay.Queries.GetObjects<GameObject>()))
+            {
+                if (o == null || o is Sim) continue;
+                try
+                {
+                    Vector3 p = o.Position;
+                    if (!SlideParkCore.Dropped(b, p.x, p.z, dx, dz) || ObjectAction(o) != SlideParkCore.ObjAction.Park) continue;
+                    o.RemoveFromWorld();
+                    if (o.InWorld) { odd++; continue; }   // an override that kept it in the world: left, the precheck refuses
+                    SlideParkCore.Add(sParkedObj, new SlideParkCore.Parked(o.ObjectId.Value, p.x, p.y, p.z, o));
+                    n++; sObjParkedTotal++;
+                }
+                catch (Exception) { odd++; }   // unknown state: left in place (native refusal, safety net)
+            }
+            if (!SyncParkedNative()) return n;
+            if (n > 0 || odd > 0) Say("hub: parked " + n + " objects outside lots in the dropped column (" + dx + ", " + dz + "), left " + odd + " (unreadable or kept in the world); parked objects now " + sParkedObj.Count);
+            return n;
+        }
+        // after a one-way slide (or (0, 0) after a slide that did not run): the ones inside the window come back
+        static string RestoreParkedObjects(int dx, int dz)
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase) || !ParkedCall()) return null;
+            SlideParkCore.Shift(sParkedObj, dx, dz);
+            int back = 0, skip = 0;
+            List<SlideParkCore.Parked> due = SlideParkCore.TakeDue(sParkedObj, Box());
+            foreach (SlideParkCore.Parked p in due)
+            {
+                GameObject o = p.Handle as GameObject;
+                try
+                {
+                    if (o == null || o.HasBeenDestroyed || o.InWorld) { skip++; continue; }   // gone, or EA put it back meanwhile
+                    o.AddToWorld(); back++;
+                }
+                catch (Exception) { skip++; }
+            }
+            SyncParkedNative();
+            sObjRestoredTotal += back;
+            return due.Count == 0 && dx == 0 && dz == 0 ? null : "parked objects: restored " + back + ", skipped " + skip + ", still parked " + sParkedObj.Count + " (total parked " + sObjParkedTotal + ")";
+        }
+        // at the load: the objects the save's sidecar names (out of the world when saved) come back into the list, or into
+        // the world when inside the window; gone or already in the world: dropped from the list (clean up on load)
+        static void LoadParkedObjects()
+        {
+            if (!AtlasNative.Has(AtlasNative.kRebase) || !ParkedCall()) return;
+            int n = (int)RebaseNative.Parked(2, 0), kept = 0, back = 0, gone = 0;
+            if (n <= 0) return;
+            float[] b = Box();
+            for (int i = 0; i < n; i++)
+            {
+                ulong id = (ulong)RebaseNative.Parked(3, (ulong)i);
+                try
+                {
+                    GameObject o = GameObject.GetObject(new ObjectGuid(id));
+                    if (o == null || o.HasBeenDestroyed || o.InWorld) { gone++; continue; }
+                    Vector3 p = o.Position;
+                    if (SlideParkCore.InBox(b, p.x, p.z)) { o.AddToWorld(); back++; continue; }
+                    World.ObjectSetHiddenFlags(o.ObjectId, uint.MaxValue);   // RemoveFromWorld's native half again (InWorld is already off)
+                    SlideParkCore.Add(sParkedObj, new SlideParkCore.Parked(id, p.x, p.y, p.z, o)); kept++;
+                }
+                catch (Exception) { gone++; }
+            }
+            SyncParkedNative();
+            Say("window check: parked objects of the save: " + n + ", still parked " + kept + ", back in the world " + back + ", gone or already in the world " + gone);
+        }
+
+        // after a one-way slide: parked positions follow it, the ones inside the window again come back
+        static string RestoreParked(int dx, int dz)
+        {
+            SlideParkCore.Shift(sParked, dx, dz);
+            int back = 0, skip = 0;
+            foreach (SlideParkCore.Parked p in SlideParkCore.TakeDue(sParked, Box()))
+            {
+                SimDescription d = p.Handle as SimDescription;
+                try
+                {
+                    // EA instantiated it meanwhile, or it is gone: nothing to bring back
+                    if (d == null || d.CreatedSim != null) { skip++; continue; }
+                    if (d.Instantiate(new Vector3(p.X, p.Y, p.Z)) != null) back++; else skip++;
+                }
+                catch (Exception) { skip++; }
+            }
+            sRestoredTotal += back; sRestoreSkipped += skip;
+            return "parked Sims: restored " + back + ", skipped " + skip + ", still parked " + sParked.Count + " (total parked " + sParkedTotal + ")";
+        }
 
         // page: page out the one ordinary lot of the leaving strip (R-9, real slides only; slidecheck and the second check
         // only classify)
@@ -506,7 +693,7 @@ namespace Atlas
         // ---- Rd: the script-held positions (P3: RebaseWalk, a bounded heap walk from the live objects and the statics) ----
 
         static List<Type> sStaticTypes;
-        internal static void ForgetTypes() { ForgetRegistry(); sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
+        internal static void ForgetTypes() { ForgetRegistry(); sParked.Clear(); sParkedObj.Clear(); sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
 
         // EA's microsecond StopWatch for the walk's slices (the game's System.dll has no Stopwatch); freed at Halt
         static StopWatch sClock;
@@ -760,6 +947,7 @@ namespace Atlas
             int r = RebaseNative.WindowCheck(k, Sims3.Gameplay.Utilities.SimClock.CurrentTicks, Witness());
             if (r == 2) Say("window check: the save was written after a slide; restore not built, session marked damaged (saves refused)");
             if (r == 3) Say("window check: the sidecar names another file of this slot (older backup, lost commit); plain load, session marked damaged (saves refused)");
+            if (r == 0) LoadParkedObjects();
         }
 
         // ---- T3: household watch, counts only ----

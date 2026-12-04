@@ -5,8 +5,9 @@
 //        back (orig bytes written over the slack) when every reference it held decodes to a live waypoint again. A full
 //        bounds scan of R mirrors the decode of the flood 0x66CE10 and A* 0x67659B (c + dz * w + dx, no bounds and no
 //        count check, V-022-61): after the clear it may find no more bad references than before the slide.
-//   R-6  EA's whole-world rebuild (WM+0x46 -> 0xC6BE75 -> 0x8349C0) replaces R: a one-way slide is refused while WM+0x46
-//        is set; a graph whose offset table, record area or table hash changed since the last slide counts as rebuilt,
+//   R-6  EA's whole-graph rebuild 0x8349C0 replaces R and G: when it is pending (routing world +0x97C), a one-way slide
+//        runs it first (§8.8.33) and drops the stash; WM+0x46 alone is dirty lots (per-lot rebuilds at the save), not a
+//        refusal. A graph whose offset table, record area or table hash changed since the last slide counts as rebuilt,
 //        and the stash is dropped as stale (counted).
 //   R-1  save in window coordinates (docs/038 §7.1 T1): the shift (window = world + shift) and the slide epoch go to the
 //        sidecar <Documents>\Electronic Arts\The Sims 3\ts3native\atlas\<save key>.rebase.jsonl after an EA save (the
@@ -17,9 +18,10 @@
 //        session damaged (saves blocked, slides refused) instead of letting a wrong world be saved again.
 //   §7.4 integer-keyed G maps ([Rebase] GridKeys, default 0): the shorelineMap keys (chunk << 16 | waypoint) move with
 //        the chunk table, the blockedNodeMap nodes move to the bucket of their new cell index; run in pass Rt of a round
-//        trip under the routing lock and undone by the rollback. A one-way slide with an entry in the dropped column is
-//        refused (EA's erase is not called). Payload cells of the trees (reverse shoreline, lot shorelines, high-cost
-//        footprints) are not mapped.
+//        trip under the routing lock and undone by the rollback. A one-way slide erases the entries of the dropped
+//        column first with EA's own primitives and the rollback inserts them again (§8.8.32); the reverse shoreline
+//        map's key copy (+0x14) moves with the others. Payload cells of the trees (lot shorelines, high-cost footprints)
+//        are R-8's.
 // Layouts [verified, capstone on the Steam 1.67 copy, 2026-11-26]: R records s3 docs/99 §1.2; G = routing world + 0x8C,
 // width +0x04 (cells of 4 m, +1), height +0x08; shorelineMap EASTL rbtree, anchor G+0x30 (right +0x30, left +0x34, root
 // +0x38), node right +0, left +4, parent +8, key u32 +0x10 (find 0x66F8D0); blockedNodeMap G+0x35C, buckets +0x360,
@@ -186,6 +188,31 @@ static Fp FpOf(DWORD R, int n) {
 }
 static bool FpSame(const Fp& a, const Fp& b) { return a.tab == b.tab && a.area == b.area && a.size == b.size && a.hash == b.hash; }
 
+// §8.8.33: EA's whole-graph rebuild 0x8349C0 (thiscall routing world, push 0, ret 4) runs only while RW+0x97C and
+// RW+0x964 are set and clears +0x97C itself; it frees and refills R+8 / R+0xC, floods, and rebuilds G [verified,
+// capstone, Steam 1.67, 2026-12-04]. NULL = its entry bytes did not match (a pending rebuild then refuses, -12).
+static void (*g_eaRebuild)(DWORD rw);
+static void EaRebuild(DWORD rw) { ((void(__fastcall*)(P, P, DWORD))(DWORD_PTR)0x008349C0)((P)(DWORD_PTR)rw, 0, 0); }
+static LONG g_rebuilds;
+// one-way slide, sim thread, workers drained, before any list or snapshot of R or G: a pending whole-graph rebuild runs
+// now, under the routing lock (EA's lock is recursive; the rebuild takes none itself), and the seam stash goes (its
+// records are gone). 0 go on, -12 still pending after it (no shape, flag without its source, lock, or the call left the
+// flag set: safety net)
+static int RebuildBeforeSlide(DWORD rw, DWORD wm) {
+  if (!*(volatile BYTE*)(DWORD_PTR)(rw + 0x97C)) {
+    if (wm && *(volatile BYTE*)(DWORD_PTR)(wm + 0x46)) Log("routing: WM+0x46 set (dirty lots: EA rebuilds them per lot at the save), whole-graph flag RW+0x97C clear: the slide goes on");
+    return 0;
+  }
+  if (!g_eaRebuild || !RD(rw + 0x964)) { Log("routing: whole-graph rebuild pending but %s", g_eaRebuild ? "its source RW+0x964 is 0" : "the rebuild's entry bytes differ"); return -12; }
+  if (g_lockEnter && g_lockEnter(rw + 0x918) <= 0) { Log("routing: whole-graph rebuild pending, routing lock world+0x918 not taken in 2 s"); return -12; }
+  const double t0 = g_now();
+  __try { g_eaRebuild(rw); } __finally { if (g_lockLeave) g_lockLeave(rw + 0x918); }
+  g_rebuilds++;
+  SeamFreeAll("EA rebuild before the slide"); g_fpSet = 0;   // a new fingerprint is taken at the commit
+  Log("routing: EA whole-graph rebuild before the slide: %.0f ms", g_now() - t0);
+  return *(volatile BYTE*)(DWORD_PTR)(rw + 0x97C) ? -12 : 0;
+}
+
 // ---- G: shorelineMap keys and blockedNodeMap buckets ----
 
 // in-order walk; adds addKey to every key; *dropped: keys whose chunk is in the dropped set (pre-rotation). -1 = shape
@@ -237,19 +264,122 @@ static int CellDelta(DWORD G, int dx, int dz) {
   if (dx % 4 || dz % 4 || cw <= 0) return 0;
   return dx / 4 + (dz / 4) * cw;
 }
-// one direction of the G re-key: shoreline keys by whole chunks, blocked nodes by whole cells. 1 done, 0 refused
+// in-order walk of an EASTL rbtree (root = anchor + 8, right +0, left +4); fn(node) per node. -1 shape
+template <class F> static int RbWalk(DWORD anchor, F fn) {
+  DWORD stack[128]; int sp = 0, n = 0; DWORD q = RD(anchor + 8);
+  while (q || sp) {
+    while (q) { if (sp >= 128) return -1; stack[sp++] = q; q = RD(q + 4); }
+    q = stack[--sp]; fn(q);
+    if (++n > 10000000) return -1;
+    q = RD(q);
+  }
+  return n;
+}
+// one direction of the G re-key: shoreline keys by whole chunks, blocked nodes by whole cells. 1 done, 0 refused.
+// The reverse shoreline map G+0x48 holds the same key at node +0x14 (§8.8.32); R-8's TtGrid moves it when it runs.
 static int GridApply(DWORD G, int w, int h, float dx, float dz, int* nShore, int* nBlocked) {
   int dcx = (int)(dx / 32.0f), dcz = (int)(dz / 32.0f);
   DWORD add = (DWORD)(dcz * w + dcx) << 16;
   *nShore = ShoreWalk(G, add, w, h, 0, 0, NULL, NULL);
   *nBlocked = BlockedRekey(G, CellDelta(G, (int)dx, (int)dz), 0, 0, 0, 0, NULL, NULL);
-  return *nShore >= 0 && *nBlocked >= 0;
+  int nRev = g_ttActive ? 0 : RbWalk(G + 0x4C, [&](DWORD q) { RD(q + 0x14) += add; });
+  return *nShore >= 0 && *nBlocked >= 0 && nRev >= 0;
 }
 static DWORD GridHash(DWORD G, int* nShore, int* nBlocked) {
   DWORD hs = 2166136261u, hb = 0;
   *nShore = ShoreWalk(G, 0, 1, 1, 0, 0, NULL, &hs);
   *nBlocked = BlockedRekey(G, 0, 0, 0, 0, 0, NULL, &hb);
+  RbWalk(G + 0x4C, [&](DWORD q) { const BYTE* b = (const BYTE*)(DWORD_PTR)(q + 0x10); for (int i = 0; i < 16; i++) hs = (hs ^ b[i]) * 16777619u; });
   return hs ^ (hb * 31u) ^ (DWORD)*nShore ^ ((DWORD)*nBlocked << 16);
+}
+
+// ---- §8.8.32: G entries of the dropped column (one-way slide), erased with EA's primitives, re-inserted by the rollback ----
+// shorelineMap G+0x2C (anchor +0x30, size +0x40, allocator +0x44; the build copies the size to G+0x18 at 0x6704EF),
+// reverse map G+0x48 (anchor +0x4C, size +0x5C, allocator +0x60; u8 key +0x10, shoreline key +0x14), both 0x20-byte
+// nodes with the value at +0x10..+0x1F; blockedNodeMap G+0x35C (allocator +0x1C) [verified, capstone, Steam 1.67,
+// 2026-12-04]. EA's calls go through these pointers so the self-check fakes them.
+static void (__cdecl* g_gkRbErase)(DWORD node, DWORD anchor);                          // 0x4E0E20: unlink, rebalance
+static void (__cdecl* g_gkRbInsert)(DWORD node, DWORD parent, DWORD anchor, int side); // 0x4E0C40: link, rebalance
+static DWORD (*g_gkAlloc)(DWORD allocator, DWORD size);                                // 0x4E3F90
+static void (__cdecl* g_gkFree)(DWORD p);                                              // 0x4E3F70
+static void (*g_gkBlkErase)(DWORD map, DWORD node, DWORD slot);                        // 0x66F320: unlink, free, --size
+static void (*g_gkBlkInsert)(DWORD map, DWORD key, DWORD v4);                          // 0xB34440: alloc, may rehash, ++size
+static DWORD EaGkAlloc(DWORD allocator, DWORD size) { return ((DWORD(__cdecl*)(DWORD, DWORD, DWORD, DWORD, DWORD, DWORD))(DWORD_PTR)0x004E3F90)(size, allocator, 0, 0, 0xF98980, 0xE7); }
+static void EaBlkErase(DWORD map, DWORD node, DWORD slot) { DWORD it[2]; ((DWORD(__fastcall*)(P, P, DWORD, DWORD, DWORD))(DWORD_PTR)0x0066F320)((P)(DWORD_PTR)map, 0, (DWORD)(DWORD_PTR)it, node, slot); }
+static void EaBlkInsert(DWORD map, DWORD key, DWORD v4) { DWORD it[3], pr[2] = { key, v4 }; ((DWORD(__fastcall*)(P, P, DWORD, DWORD, DWORD))(DWORD_PTR)0x00B34440)((P)(DWORD_PTR)map, 0, (DWORD)(DWORD_PTR)it, (DWORD)(DWORD_PTR)pr, 0); }
+
+// kind 0 shoreline, 1 reverse: v = node +0x10..+0x1F; kind 2 blocked: v[0] key, v[1] node +4 (count byte and padding)
+struct GkDrop { int kind; DWORD v[4]; };
+static GkDrop* g_gk; static int g_nGk; static LONG g_gkErased, g_gkBack;
+static void GkFree() { free(g_gk); g_gk = NULL; g_nGk = 0; }
+static bool GkShoreDrop(DWORD key, int w, int h, int dcx, int dcz) { int c = (int)(key >> 16); return DroppedChunk(c % w, c / w, w, h, dcx, dcz); }
+// dropped entries per map (pre-rotation); -1 shape (a walk failed or a count differs from the map's size field)
+static int GkCount(DWORD G, int w, int h, int dcx, int dcz, int dxc, int dzc, int* ns, int* nr, int* nb) {
+  *nr = 0;
+  int s = ShoreWalk(G, 0, w, h, dcx, dcz, ns, NULL);
+  int r = RbWalk(G + 0x4C, [&](DWORD q) { *nr += GkShoreDrop(RD(q + 0x14), w, h, dcx, dcz); });
+  int b = BlockedRekey(G, 0, (int)RD(G + 4), (int)RD(G + 8), dxc, dzc, nb, NULL);
+  return s < 0 || r < 0 || b < 0 || (DWORD)s != RD(G + 0x40) || (DWORD)r != RD(G + 0x5C) || (DWORD)b != RD(G + 0x368) ? -1 : 0;
+}
+// pass Rt, one-way, before the re-key: every dropped entry recorded and erased. Entries erased, or -1 memory / shape,
+// -2 read-back (an entry still counted or a size field off); what was erased stays recorded for the rollback
+static int GkErase(DWORD G, int w, int h, int dcx, int dcz, int dxc, int dzc) {
+  int ns, nr, nb;
+  if (GkCount(G, w, h, dcx, dcz, dxc, dzc, &ns, &nr, &nb) < 0) return -1;
+  const int n = ns + nr + nb; GkFree();
+  if (!n) return 0;
+  const DWORD s0 = RD(G + 0x40), r0 = RD(G + 0x5C), b0 = RD(G + 0x368);
+  DWORD* q = (DWORD*)malloc((size_t)n * 4); g_gk = (GkDrop*)malloc((size_t)n * sizeof(GkDrop));
+  if (!q || !g_gk) { free(q); GkFree(); return -1; }
+  int k = 0;
+  RbWalk(G + 0x30, [&](DWORD x) { if (k < n && GkShoreDrop(RD(x + 0x10), w, h, dcx, dcz)) { g_gk[k].kind = 0; q[k++] = x; } });
+  RbWalk(G + 0x4C, [&](DWORD x) { if (k < n && GkShoreDrop(RD(x + 0x14), w, h, dcx, dcz)) { g_gk[k].kind = 1; q[k++] = x; } });
+  const DWORD bk = RD(G + 0x360), nbk = RD(G + 0x364); const int cw = (int)RD(G + 4), chh = (int)RD(G + 8);
+  for (DWORD b = 0; b < nbk; b++) for (DWORD x = RD(bk + 4 * b); x; x = RD(x + 8)) {
+    DWORD key = RD(x);
+    if (k < n && DroppedChunk((int)(key % (DWORD)cw), (int)(key / (DWORD)cw), cw, chh, dxc, dzc)) { g_gk[k].kind = 2; q[k++] = x; }
+  }
+  if (k != n) { free(q); GkFree(); return -1; }
+  for (int i = 0; i < n; i++) {
+    GkDrop& d = g_gk[i]; const DWORD x = q[i];
+    if (d.kind == 2) { d.v[0] = RD(x); d.v[1] = RD(x + 4); g_gkBlkErase(G + 0x35C, x, RD(G + 0x360) + 4 * (d.v[0] % RD(G + 0x364))); }
+    else {
+      memcpy(d.v, (const void*)(DWORD_PTR)(x + 0x10), 16);
+      g_gkRbErase(x, d.kind ? G + 0x4C : G + 0x30);
+      RD(d.kind ? G + 0x5C : G + 0x40) -= 1;
+      if (!d.kind) RD(G + 0x18) -= 1;   // the build's copy of the size follows it [inferred]
+      g_gkFree(x);
+    }
+    g_nGk = i + 1; g_gkErased++;
+  }
+  free(q);
+  int ns1, nr1, nb1;
+  if (GkCount(G, w, h, dcx, dcz, dxc, dzc, &ns1, &nr1, &nb1) < 0 || ns1 || nr1 || nb1 || RD(G + 0x40) != s0 - ns || RD(G + 0x5C) != r0 - nr || RD(G + 0x368) != b0 - nb) return -2;
+  return n;
+}
+// rollback, after the keys are back in the old frame: every erased entry inserted again with its old key and bytes.
+// Entries back, or -1 (EA's allocator returned nothing: the rest stays recorded)
+static int GkReinsert(DWORD G) {
+  int back = 0;
+  while (g_nGk > 0) {
+    const GkDrop& d = g_gk[g_nGk - 1];
+    if (d.kind == 2) g_gkBlkInsert(G + 0x35C, d.v[0], d.v[1]);   // reads the buckets afresh: an insert may rehash
+    else {
+      const DWORD anchor = d.kind ? G + 0x4C : G + 0x30, x = g_gkAlloc(RD(d.kind ? G + 0x60 : G + 0x44), 0x20);
+      if (!x) return -1;
+      memcpy((void*)(DWORD_PTR)(x + 0x10), d.v, 16);
+      // EA's insert-equal walk (0x670340 / 0x6703E8): key < node goes left (+4), else right (+0); side 1 = right
+      DWORD p = anchor, y = RD(anchor + 8);
+      auto less = [&](DWORD n) { return d.kind ? (BYTE)d.v[0] < *(const BYTE*)(DWORD_PTR)(n + 0x10) : d.v[0] < RD(n + 0x10); };
+      while (y) { p = y; y = less(y) ? RD(y + 4) : RD(y); }
+      g_gkRbInsert(x, p, anchor, p != anchor && !less(p) ? 1 : 0);
+      RD(d.kind ? G + 0x5C : G + 0x40) += 1;
+      if (!d.kind) RD(G + 0x18) += 1;
+    }
+    g_nGk--; back++; g_gkBack++;
+  }
+  GkFree();
+  return back;
 }
 static DWORD AreaHash(DWORD R) {
   DWORD h = 2166136261u; const BYTE* a = (const BYTE*)(DWORD_PTR)RD(R + 0xC); DWORD n = RD(R + 0x10);
@@ -366,9 +496,17 @@ static int WindowSaveImpl(int op, const char* key, u64 ticks, const char* witnes
   }
   int n = FormatWindow(b, sizeof b, key, ticks, witness);
   if (n < 0) return 2;
+  // §8.8.37: a second line names the objects parked out of the world (ids, hex), so the load puts them back
+  static char pk[16 + kParkMax * 19 + 8]; int m = 0;
+  if (g_nPark) {
+    m = _snprintf(pk, sizeof pk, "{\"parked\":[");
+    for (int i = 0; i < g_nPark; i++) m += _snprintf(pk + m, sizeof pk - m, "%s\"%016I64x\"", i ? "," : "", g_parkIds[i]);
+    m += _snprintf(pk + m, sizeof pk - m, "]}\n");
+  }
   HANDLE f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
   if (f == INVALID_HANDLE_VALUE) return 3;
-  DWORD put = 0; BOOL ok = WriteFile(f, b, (DWORD)n, &put, NULL) && put == (DWORD)n && FlushFileBuffers(f);
+  DWORD put = 0, put2 = 0; BOOL ok = WriteFile(f, b, (DWORD)n, &put, NULL) && put == (DWORD)n
+    && (!m || (WriteFile(f, pk, (DWORD)m, &put2, NULL) && put2 == (DWORD)m)) && FlushFileBuffers(f);
   CloseHandle(f);
   if (!ok) { DeleteFileW(tmp); return 4; }
   return 0;
@@ -379,10 +517,24 @@ static bool ReadLine(const wchar_t* path, char* b, DWORD cap) {   // true: read 
   DWORD got = 0; ReadFile(f, b, cap - 1, &got, NULL); b[got] = 0; CloseHandle(f);
   return true;
 }
+// §8.8.37: the parked ids of the sidecar's second line into g_parkLoad; returns their count (0: no line or no file)
+static int ParkedParse(const char* s) {
+  const char* p = strstr(s, "{\"parked\":["); int n = 0; u64 v;
+  if (!p) return 0;
+  for (p += 11; n < kParkMax && *p == '"' && sscanf(p + 1, "%16I64x", &v) == 1; n++) {
+    g_parkLoad[n] = v; p = strchr(p + 1, '"'); if (!p) break; p++; if (*p == ',') p++;
+  }
+  return n;
+}
+static int ParkedRead(const wchar_t* path) {
+  static char t[512 + kParkMax * 19 + 32];
+  return ReadLine(path, t, sizeof t) ? ParkedParse(t) : 0;
+}
 // after a world load: 0 the save's shift matches this world's (no file = (0, 0)); 2 it does not: damaged; 3 the sidecar
 // names another file of this slot (older backup, lost commit, version-1 line): damaged, frame not applied; < 0 refused
 static int WindowCheckImpl(const char* key, u64 ticks, const char* witness) {
   wchar_t path[MAX_PATH], tmp[MAX_PATH]; char b[512] = ""; int sx = 0, sz = 0;
+  g_nParkLoad = 0;
   if (!SidecarPath(key, path) || !WitnessOk(witness) || !PendingPath(path, tmp)) { Log("window: check refused (key, witness or folder)"); return -1; }
   if (ReadLine(tmp, b, sizeof b)) {
     bool same = WindowSameSave(b, ticks, witness) == 1;
@@ -399,7 +551,11 @@ static int WindowCheckImpl(const char* key, u64 ticks, const char* witness) {
     if (!ParseShift(b, &sx, &sz)) { Log("window: sidecar of %s has no shift: ignored", key); sx = sz = 0; }
   }
   Log("window: load check key %s: sidecar shift (%d, %d), this world (%d, %d), load resets %ld", key, sx, sz, g_shift[0], g_shift[1], g_loadResets);
-  if (sx == g_shift[0] && sz == g_shift[1]) { WrIdentity(key, ticks, witness); return WrKeyCheck(key); }   // window restore: the map read at H1 names this save
+  if (sx == g_shift[0] && sz == g_shift[1]) {
+    g_nParkLoad = ParkedRead(path);   // §8.8.37: only from a sidecar that names this save and whose frame applies
+    if (g_nParkLoad) Log("window: the sidecar names %d objects parked out of the world at the save (the script half puts them back)", g_nParkLoad);
+    WrIdentity(key, ticks, witness); return WrKeyCheck(key);
+  }   // window restore: the map read at H1 names this save
   SetDamaged("window-restore-unbuilt: the save holds window coordinates of a slid window; this build loads base slots");
   return 2;
 }
@@ -408,8 +564,45 @@ static int WindowCheckImpl(const char* key, u64 ticks, const char* witness) {
 
 static BYTE* Z3(size_t n) { BYTE* p = (BYTE*)_aligned_malloc(n, 16); if (p) memset(p, 0, n); return p; }
 #define A3(p) ((DWORD)(DWORD_PTR)(p))
-static LONG g_fakeLoadCalls;
+static LONG g_fakeLoadCalls, g_fakeRebuilds, g_fakeRebuildClears;
+static void FakeRebuild(DWORD rw) { g_fakeRebuilds++; if (g_fakeRebuildClears) *(BYTE*)(DWORD_PTR)(rw + 0x97C) = 0; }
 static void __cdecl FakeLoadPre() { g_fakeLoadCalls++; }
+
+// §8.8.32 fakes of EA's primitives: a plain (unbalanced) binary tree with EASTL's links (right +0, left +4, parent +8,
+// the root's parent = the anchor) and a chained hash map (buckets +4, count +8, size +0xC)
+static LONG g_fkErase, g_fkFree, g_fkBadSlot;
+static void FkRelink(DWORD anchor, DWORD x, DWORD y) {   // x's parent points to y instead
+  DWORD p = RD(x + 8);
+  if (p == anchor) RD(anchor + 8) = y; else if (RD(p) == x) RD(p) = y; else RD(p + 4) = y;
+  if (y) RD(y + 8) = p;
+}
+static void __cdecl FkRbInsert(DWORD x, DWORD p, DWORD anchor, int side) {
+  RD(x) = RD(x + 4) = 0; RD(x + 8) = p;
+  if (p == anchor) RD(anchor + 8) = x; else if (side) RD(p) = x; else RD(p + 4) = x;
+}
+static void __cdecl FkRbErase(DWORD x, DWORD anchor) {
+  DWORD l = RD(x + 4), r = RD(x);
+  if (!l) FkRelink(anchor, x, r);
+  else if (!r) FkRelink(anchor, x, l);
+  else {
+    DWORD y = r; while (RD(y + 4)) y = RD(y + 4);
+    if (RD(y + 8) != x) { FkRelink(anchor, y, RD(y)); RD(y) = r; RD(r + 8) = y; }
+    FkRelink(anchor, x, y); RD(y + 4) = l; RD(l + 8) = y;
+  }
+  g_fkErase++;
+}
+static void FkBlkEraseNop(DWORD, DWORD, DWORD) {}
+static DWORD FkAlloc(DWORD, DWORD n) { return (DWORD)(DWORD_PTR)Z3(n); }
+static void __cdecl FkFree(DWORD p) { _aligned_free((void*)(DWORD_PTR)p); g_fkFree++; }
+static void FkBlkErase(DWORD map, DWORD x, DWORD slot) {
+  DWORD* at = (DWORD*)(DWORD_PTR)slot; while (*at && *at != x) at = (DWORD*)(DWORD_PTR)(*at + 8);
+  if (!*at) { g_fkBadSlot++; return; }
+  *at = RD(x + 8); FkFree(x); RD(map + 0xC) -= 1;
+}
+static void FkBlkInsert(DWORD map, DWORD key, DWORD v4) {
+  DWORD x = (DWORD)(DWORD_PTR)Z3(12), s = RD(map + 4) + 4 * (key % RD(map + 8));
+  RD(x) = key; RD(x + 4) = v4; RD(x + 8) = RD(s); RD(s) = x; RD(map + 0xC) += 1;
+}
 
 // fake R: w x h chunks, each chunk one waypoint record with refs to the given neighbours
 static BYTE* FakeR(int w, int h, BYTE** rec, DWORD** tab) {
@@ -431,6 +624,12 @@ static BYTE* FakeR(int w, int h, BYTE** rec, DWORD** tab) {
 
 static void SelfCheckP3() {
   int s0 = g_shift[0], s1 = g_shift[1];
+  { // §8.8.37: the sidecar's parked line read back (first line untouched, ids in order, no line = 0)
+    const int savedL = g_nParkLoad;
+    const char* two = "{\"atlasRebase\":2,\"key\":\"k\"}\n{\"parked\":[\"f87500f5f88b72f0\",\"0000000000000010\"]}\n";
+    Chk(ParkedParse(two) == 2 && g_parkLoad[0] == 0xF87500F5F88B72F0ull && g_parkLoad[1] == 0x10, "§8.8.37: sidecar parked line: two ids read back");
+    Chk(ParkedParse("{\"atlasRebase\":2,\"shift\":[0,0]}\n") == 0 && ParkedParse("{\"parked\":[]}") == 0, "§8.8.37: no parked line or an empty one: 0 ids");
+    g_nParkLoad = savedL; }
   g_shift[0] = g_shift[1] = 0;
   // R-3: 8 x 2 chunks, slide +2 chunks east: dropped columns x 6, 7; band x 3..5
   { BYTE* area; DWORD* t; BYTE* R = FakeR(8, 2, &area, &t);
@@ -469,6 +668,20 @@ static void SelfCheckP3() {
     SeamUndoRun(A3(R)); SeamCommit();
     Chk(g_nSeam == 4 && g_seam[0].state == 0 && g_seam[3].state == 0, "seam: undo of a restore compacts again");
     SeamFreeAll("self-check"); *(WORD*)(area + 6 * 40) = 1;
+    // §8.8.33: a pending whole-graph rebuild runs once before the slide and drops the stash
+    { auto rb0 = g_eaRebuild; BYTE* rw = Z3(0xA00); BYTE* wm = Z3(0x50);
+      g_eaRebuild = FakeRebuild; g_fakeRebuilds = 0; g_fakeRebuildClears = 1;
+      SeamGrow(); memset(&g_seam[0], 0, sizeof g_seam[0]); g_seam[0].orig = (BYTE*)malloc(8); g_nSeam = 1;   // one stashed record
+      rw[0x97C] = 1; RD(A3(rw) + 0x964) = 1;
+      Chk(RebuildBeforeSlide(A3(rw), A3(wm)) == 0 && g_fakeRebuilds == 1 && g_nSeam == 0 && !rw[0x97C], "rebuild: pending flag -> EA's rebuild called once, stash dropped");
+      wm[0x46] = 1;
+      Chk(RebuildBeforeSlide(A3(rw), A3(wm)) == 0 && g_fakeRebuilds == 1, "rebuild: flag clear (WM+0x46 alone) -> not called, slide goes on");
+      g_fakeRebuildClears = 0; rw[0x97C] = 1;
+      Chk(RebuildBeforeSlide(A3(rw), A3(wm)) == -12 && g_fakeRebuilds == 2, "rebuild: the call leaves the flag set -> -12 (safety net)");
+      RD(A3(rw) + 0x964) = 0;
+      Chk(RebuildBeforeSlide(A3(rw), A3(wm)) == -12 && g_fakeRebuilds == 2, "rebuild: flag without its source -> not called, -12");
+      SeamFreeAll(NULL);
+      g_eaRebuild = rb0; _aligned_free(rw); _aligned_free(wm); }
     // R-6 fingerprint
     Fp a = FpOf(A3(R), 16); t[3] ^= 1; Fp b = FpOf(A3(R), 16); t[3] ^= 1;
     Chk(!FpSame(a, b) && FpSame(a, FpOf(A3(R), 16)), "R-6: a changed offset table changes the fingerprint");
@@ -501,6 +714,43 @@ static void SelfCheckP3() {
     int bd = 0; BlockedRekey(A3(G), 0, 33, 32, 1, 0, &bd, NULL);
     Chk(bd == 0, "G: no blocked cell in the dropped column of a 4 m step");
     _aligned_free(G); _aligned_free(nodes); _aligned_free(bk); _aligned_free(bn); }
+  // §8.8.32: the dropped column's G entries erased through EA's primitives (faked) and inserted again by the rollback
+  { auto e0 = g_gkRbErase; auto i0 = g_gkRbInsert; auto a0 = g_gkAlloc; auto f0 = g_gkFree; auto be0 = g_gkBlkErase; auto bi0 = g_gkBlkInsert;
+    g_gkRbErase = FkRbErase; g_gkRbInsert = FkRbInsert; g_gkAlloc = FkAlloc; g_gkFree = FkFree; g_gkBlkErase = FkBlkErase; g_gkBlkInsert = FkBlkInsert;
+    BYTE* G = Z3(0x800); BYTE* bk = Z3(6 * 4); const DWORD g = A3(G);
+    *(DWORD*)(G + 4) = 33; *(DWORD*)(G + 8) = 32; *(DWORD*)(G + 0x360) = A3(bk); *(DWORD*)(G + 0x364) = 5;
+    RD(g + 0x30) = RD(g + 0x34) = g + 0x30; RD(g + 0x4C) = RD(g + 0x50) = g + 0x4C;
+    // 4 x 4 chunks, slide one chunk (32 m) east: chunks 3, 7, 11, 15 and cells x >= 25 leave. Shoreline: 3 of 6 (a kept
+    // duplicate key), reverse: 2 of 4, blocked: 2 of 5. Built through GkReinsert (the rollback's insert).
+    static const GkDrop kIn[] = {
+      { 0, { 0x00010000, 11, 12, 13 } }, { 0, { 0x00030000, 21, 22, 23 } }, { 0, { 0x00050001, 31, 32, 33 } }, { 0, { 0x00050001, 41, 42, 43 } },
+      { 0, { 0x00070002, 51, 52, 53 } }, { 0, { 0x000F0000, 61, 62, 63 } },
+      { 1, { 3, 0x00030000, 1, 2 } }, { 1, { 1, 0x00010000, 3, 4 } }, { 1, { 2, 0x00050001, 5, 6 } }, { 1, { 0, 0x000F0002, 7, 8 } },
+      { 2, { 5, 1 } }, { 2, { 40, 2 } }, { 2, { 30, 3 } }, { 2, { 33 * 3 + 26, 4 } }, { 2, { 100, 5 } } };
+    const int nIn = (int)(sizeof kIn / sizeof kIn[0]);
+    g_gk = (GkDrop*)malloc(sizeof kIn); memcpy(g_gk, kIn, sizeof kIn); g_nGk = nIn;
+    Chk(GkReinsert(g) == nIn && g_nGk == 0 && RD(g + 0x40) == 6 && RD(g + 0x18) == 6 && RD(g + 0x5C) == 4 && RD(g + 0x368) == 5, "G erase: fake maps built by the rollback's insert (sizes 6, 4, 5)");
+    DWORD prev = 0; bool sorted = true; RbWalk(g + 0x30, [&](DWORD q) { sorted &= RD(q + 0x10) >= prev; prev = RD(q + 0x10); });
+    Chk(sorted, "G erase: the insert keeps EA's order (in-order walk ascending)");
+    int ns, nr, nb, s7, b7; DWORD h0 = GridHash(g, &s7, &b7);
+    Chk(GkCount(g, 4, 4, 1, 0, 8, 0, &ns, &nr, &nb) == 0 && ns == 3 && nr == 2 && nb == 2, "G erase: dropped entries counted (shoreline 3, reverse 2, blocked 2)");
+    RD(g + 0x40) += 1; Chk(GkCount(g, 4, 4, 1, 0, 8, 0, &ns, &nr, &nb) < 0, "G erase: a size field off is a shape refusal (-13 safety net)"); RD(g + 0x40) -= 1;
+    g_fkErase = g_fkFree = g_fkBadSlot = 0;
+    Chk(GkErase(g, 4, 4, 1, 0, 8, 0) == 7 && g_nGk == 7 && g_fkErase == 5 && g_fkFree == 7 && !g_fkBadSlot, "G erase: 7 entries erased through EA's calls, recorded");
+    Chk(GkCount(g, 4, 4, 1, 0, 8, 0, &ns, &nr, &nb) == 0 && !ns && !nr && !nb && RD(g + 0x40) == 3 && RD(g + 0x18) == 3 && RD(g + 0x5C) == 2 && RD(g + 0x368) == 3,
+        "G erase: nothing left in the dropped column, size fields follow");
+    prev = 0; sorted = true; int left = RbWalk(g + 0x30, [&](DWORD q) { sorted &= RD(q + 0x10) >= prev && (RD(q + 0x10) >> 16) % 4 != 3; prev = RD(q + 0x10); });
+    Chk(sorted && left == 3, "G erase: the shoreline tree keeps its kept keys in order");
+    Chk(GridApply(g, 4, 4, 32.0f, 0.0f, &s7, &b7) && s7 == 3 && b7 == 3, "G erase: the kept entries re-key after the erase");
+    bool rev = false; RbWalk(g + 0x4C, [&](DWORD q) { rev |= *(const BYTE*)(DWORD_PTR)(q + 0x10) == 1 && RD(q + 0x14) == 0x00020000; });
+    Chk(rev, "G erase: the reverse map's key copy +0x14 moves with the chunk");
+    GridApply(g, 4, 4, -32.0f, 0.0f, &s7, &b7);   // the rollback: keys back, then the erased entries
+    Chk(GkReinsert(g) == 7 && g_nGk == 0 && GridHash(g, &s7, &b7) == h0 && RD(g + 0x18) == 6, "G erase: rollback inserts every entry with its old key (hash as at the gate)");
+    g_gkBlkErase = FkBlkEraseNop;   // an erase that leaves the node: the read-back fails, the records stay for the rollback
+    Chk(GkErase(g, 4, 4, 1, 0, 8, 0) == -2 && g_nGk == 7, "G erase: a failed read-back is an error (records kept)");
+    GkFree();
+    g_gkRbErase = e0; g_gkRbInsert = i0; g_gkAlloc = a0; g_gkFree = f0; g_gkBlkErase = be0; g_gkBlkInsert = bi0;
+    _aligned_free(G); _aligned_free(bk); }   // shortcut: the fake nodes are not freed (a few hundred bytes, self-check only)
   // entry hook on a fake function: sub esp,0x510; push ebx; pop ebx; add esp,0x510; mov eax,ecx; ret 8
   { BYTE* f = (BYTE*)VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     static const BYTE fn[] = { 0x81, 0xEC, 0x10, 0x05, 0x00, 0x00, 0x53, 0x5B, 0x81, 0xC4, 0x10, 0x05, 0x00, 0x00, 0x8B, 0xC1, 0xC2, 0x08, 0x00 };

@@ -1,0 +1,79 @@
+using System.Collections.Generic;
+
+namespace Atlas
+{
+    // Dropped-column parking for one-way slides (docs/022 §8.8.31). Pure, offline-tested (tools/selftest/slidepark).
+    // Household, selected and unknown-scope Sims are never moved: the hub takes a smaller step
+    // that leaves none of them in the dropped column, or waits. Non-household Sims in the dropped column are parked
+    // (EA's own leave-the-world pattern) and come back when their position is inside the window again.
+    public static class SlideParkCore
+    {
+        public const int kChunk = 32;   // a slide step is whole routing chunks
+
+        // the window box b = { x0, x1, z0, z1 }; a slide (dx, dz) adds (dx, dz) to every position
+        public static bool InBox(float[] b, float x, float z) { return x >= b[0] && x < b[1] && z >= b[2] && z < b[3]; }
+        public static bool Dropped(float[] b, float x, float z, int dx, int dz) { return InBox(b, x, z) && !InBox(b, x + dx, z + dz); }
+
+        // A point leaves the window in some step of any split of (dx, dz) exactly when it leaves with (dx, dz) itself
+        // (the box is convex, the end position is the same), so other step orders cannot spare a household Sim; a smaller
+        // target can. Candidates: (dx, dz) first, then every whole-chunk (sx, sz) with the same signs and |sx| <= |dx|,
+        // |sz| <= |dz|, largest progress first; (0, 0) is not a candidate.
+        public static List<int[]> Targets(int dx, int dz)
+        {
+            List<int[]> t = new List<int[]>();
+            int cx = dx / kChunk, cz = dz / kChunk, ax = cx < 0 ? -cx : cx, az = cz < 0 ? -cz : cz;
+            int sx = cx < 0 ? -1 : 1, sz = cz < 0 ? -1 : 1;
+            for (int sum = ax + az; sum > 0; sum--)
+                for (int i = ax < sum ? ax : sum; i >= 0 && sum - i <= az; i--)
+                    t.Add(new int[] { sx * i * kChunk, sz * (sum - i) * kChunk });
+            return t;
+        }
+
+        // the largest target that drops no household point; null when every one drops one: the hub waits and asks again
+        public static int[] Choose(float[] b, List<float[]> household, int dx, int dz)
+        {
+            foreach (int[] t in Targets(dx, dz)) if (Clear(b, household, t[0], t[1])) return t;
+            return null;
+        }
+        public static bool Clear(float[] b, List<float[]> household, int dx, int dz)
+        {
+            foreach (float[] h in household) if (Dropped(b, h[0], h[1], dx, dz)) return false;
+            return true;
+        }
+
+        // A parked item: its position in the current window frame (moved by every slide), restored once inside again
+        public sealed class Parked
+        {
+            public ulong Id; public float X, Y, Z; public object Handle;
+            public Parked(ulong id, float x, float y, float z, object handle) { Id = id; X = x; Y = y; Z = z; Handle = handle; }
+        }
+        public static void Shift(List<Parked> list, int dx, int dz) { foreach (Parked p in list) { p.X += dx; p.Z += dz; } }
+        // the parked items whose position is inside the window now; they leave the list (the caller restores them)
+        public static List<Parked> TakeDue(List<Parked> list, float[] b)
+        {
+            List<Parked> due = new List<Parked>();
+            for (int i = list.Count - 1; i >= 0; i--) if (InBox(b, list[i].X, list[i].Z)) { due.Insert(0, list[i]); list.RemoveAt(i); }
+            return due;
+        }
+        // §8.8.37: what a one-way slide does with a non-Sim object in its dropped column. Leave: not this rule's (a Sim:
+        // its own rule; in an inventory or parented: never moved, its holder's rule; on an ordinary lot: the lot's page-out;
+        // already out of the world: not ours). Hold: used by any Sim or owned by a household-scope Sim: never moved, the
+        // hub takes a smaller step or waits, as for a household Sim. Park: a world-lot object nobody uses or owns leaves the
+        // world (EA's RemoveFromWorld) and comes back when its position is inside the window again. An object whose state
+        // cannot be read is the caller's: left in place (the native precheck refuses: safety net for unknown state).
+        public enum ObjAction { Leave, Hold, Park }
+        public static ObjAction ObjectRule(bool isSim, bool inWorld, bool inInventory, bool parented, bool worldLot, bool usedByAnySim, bool householdOwned)
+        {
+            if (isSim || inInventory || parented || !worldLot || !inWorld) return ObjAction.Leave;
+            if (usedByAnySim || householdOwned) return ObjAction.Hold;
+            return ObjAction.Park;
+        }
+
+        // one entry per id: a second park of the same id (a Sim re-instantiated by EA and dropped again) replaces it
+        public static void Add(List<Parked> list, Parked p)
+        {
+            for (int i = 0; i < list.Count; i++) if (list[i].Id == p.Id) { list[i] = p; return; }
+            list.Add(p);
+        }
+    }
+}
