@@ -45,6 +45,11 @@ const mutants: [string, string, string][] = [
   ['{ tab[2 * (j * cols + i)] += dx; tab[2 * (j * cols + i) + 1] += dz; }', '{ tab[2 * (j * cols + i)] += dx; tab[2 * (j * cols + i) + 1] += dx + 0 * dz; }', 'slot extra: the x step added to z'],
   ['if (tab[2 * (j * cols + i)] != *ex || tab[2 * (j * cols + i) + 1] != *ez) return false;', 'if (tab[2 * (j * cols + i)] != *ex) return false;', 'slot extra: a rectangle mixed on z passes as one slot'],
   ['*ez = tab[2 * (r.j0 * cols + r.i0) + 1];', '*ez = tab[2 * (r.j0 * cols + r.i0)];', 'slot extra: the x extra taken for z'],
+  ['if (!IsFull(r, cols, rows)) return kPartial;', '', 'arm: part of the grid armed while the table passes are whole-world'],
+  ['if (slot < 1) return kBadSlot;', 'if (slot < 0) return kBadSlot;', 'arm: slot 0 (no slot) armed'],
+  ['if (cols <= 0 || rows <= 0) return kNoGrid;', 'if (cols <= 0) return kNoGrid;', 'arm: a grid without rows'],
+  ['if (!Valid(r, cols, rows)) return kBadRect;', 'if (!Valid(r, cols + 1, rows)) return kBadRect;', 'arm: a rectangle one column past the grid'],
+  ['if (!ShiftOf(tab, cols, r, &ex, &ez)) return kMixed;', 'if (!ShiftOf(tab, cols, r, &ex, &ez) && slot < 0) return kMixed;', 'arm: a rectangle over two slots armed as one'],
 ];
 
 const out = join(dir, 'out');

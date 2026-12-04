@@ -248,6 +248,7 @@ namespace Atlas
             int ex, ez, en;
             if (w.Length == 4 && w[0] == "rebase" && w[1] == "walk" && int.TryParse(w[2], out ex) && int.TryParse(w[3], out ez)) return Said(WalkCommand(ex, ez));
             if (w.Length == 4 && w[0] == "rebase" && w[1] == "slidecheck" && int.TryParse(w[2], out ex) && int.TryParse(w[3], out ez)) return Said(SlideCheck(ex, ez));
+            if (w.Length >= 3 && w[0] == "rebase" && w[1] == "mask") return Said(MaskCommand(w));
             int[] h6 = new int[6];
             if (w.Length == 8 && w[0] == "rebase" && w[1] == "striphash")
             {
@@ -469,6 +470,23 @@ namespace Atlas
         static int sDriveDir = -1;     // the direction of the driver's command in flight, -1 none
         static string sDriveOff;
         static bool sDriveSaid;
+
+        // MW-2 (docs/049 §6.1): the slot the slides that follow are limited to. rebase mask <slot> <i0> <j0> <i1> <j1> (256 m
+        // terrain cells, half open) arms, rebase mask off disarms. The native gate decides; only the whole grid is accepted
+        // until the table passes take the rectangle, so an armed slide is the single window's.
+        static string MaskCommand(string[] w)
+        {
+            if (!AtlasNative.Has(AtlasNative.kMultiWindow) || MultiWindowNative.Switch("Version") < 7) return "RESULT REFUSED rebase mask: no multi-window internal calls of native 7";
+            if (w.Length == 3 && w[2] == "off") { MultiWindowNative.Mask(0, 0, 0, 0, 0); return "RESULT CHECKED rebase mask: off, the slide is the whole window's"; }
+            int[] a = new int[5];
+            bool ok = w.Length == 7;
+            for (int i = 0; ok && i < 5; i++) ok = int.TryParse(w[2 + i], out a[i]);
+            if (!ok || a[0] < 1) return "RESULT REFUSED command (use: rebase mask slot i0 j0 i1 j1, slot from 1 | rebase mask off)";
+            int v = MultiWindowNative.Mask(a[0], a[1], a[2], a[3], a[4]);
+            return v == 1 ? "RESULT CHECKED rebase mask: slot " + a[0] + " armed for cells x [" + a[1] + ", " + a[3] + ") z [" + a[2] + ", " + a[4] + ")"
+                : "RESULT REFUSED rebase mask " + v + " (" + (v == -90 ? "[MultiWindow] Mask=0" : v == -92 ? "no terrain grid" : v == -93 ? "rectangle outside the grid" : v == -94 ? "over two slots"
+                    : v == -95 ? "part of the grid: the table passes are not masked yet" : "slot id") + "); nothing armed";
+        }
 
         static bool SaveOrTravel()
         {

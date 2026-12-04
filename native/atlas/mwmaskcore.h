@@ -96,4 +96,19 @@ inline bool ShiftOf(const int* tab, int cols, const Rect& r, int* ex, int* ez) {
   return true;
 }
 
+// ---- the mask: the rectangle argument of the slide (blocker 2) ----
+// May the slides that follow be limited to slot `slot` with cell rectangle r? tab: the site H table (NULL = none).
+// kPartial is the state of the build, not of the design: the passes that work on whole tables do not take a rectangle
+// yet, so only the whole grid is armed, and that is the single window's own slide.
+enum { kArmed = 1, kBadSlot = -91, kNoGrid = -92, kBadRect = -93, kMixed = -94, kPartial = -95 };
+inline int ArmVerdict(int slot, const Rect& r, int cols, int rows, const int* tab) {
+  if (slot < 1) return kBadSlot;
+  if (cols <= 0 || rows <= 0) return kNoGrid;
+  if (!Valid(r, cols, rows)) return kBadRect;
+  int ex, ez;
+  if (!ShiftOf(tab, cols, r, &ex, &ez)) return kMixed;
+  if (!IsFull(r, cols, rows)) return kPartial;
+  return kArmed;
+}
+
 }   // namespace mwm

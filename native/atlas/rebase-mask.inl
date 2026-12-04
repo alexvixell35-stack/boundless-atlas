@@ -1,0 +1,34 @@
+// Multi-window MW-2 (docs/049 §6.1; docs/handoff/mw2-mask-1204.md), the mask: the rectangle argument of the slide.
+// Included by rebase.cpp after rebase-strip.inl. [MultiWindow] Mask=0 (default off; read by multiwindow.cpp, which owns
+// the internal call and refuses before it reaches this file).
+//
+// One armed state instead of a parameter on forty functions: the slide is asked as today (RebaseNative.Slide) and every
+// pass that works on the whole grid reads g_mk for its rectangle. Arming is the gate: slot id, the rectangle inside the
+// live terrain grid, one extra shift over it (one slot), and, until the table passes take the rectangle (pass Rt with
+// its seam and G steps, R-8's tables and trees, the world-lot tree, the R-9 gate, roads and ponds re-entry, the sea),
+// only the whole grid. So a mask that can be armed today is the single window's own slide with a slot id on it: no
+// pass reads the rectangle yet, and nothing of the slide changes.
+static const char* MkWhy(int v) {
+  return v == mwm::kBadSlot ? "mask-slot" : v == mwm::kNoGrid ? "mask-no-grid" : v == mwm::kBadRect ? "mask-rect" : v == mwm::kMixed ? "mask-two-slots" : v == mwm::kPartial ? "mask-pass-unbuilt" : "mask";
+}
+// slot > 0: arm it for the slides that follow (mwm::kArmed, or the refusal; a refusal leaves nothing armed).
+// slot 0: disarm. -1: the one slot the slides are limited to (0: none armed, or the whole grid: every slot moves).
+// -2: the armed slot id. Sim thread (an internal call), as the slide itself.
+int AtlasRebaseMask(int slot, int i0, int j0, int i1, int j1) {
+  if (slot == -1) return g_mk.slot && !mwm::IsFull(g_mk.r, g_mk.cols, g_mk.rows) ? g_mk.slot : 0;
+  if (slot == -2) return g_mk.slot;
+  if (slot == 0) { if (g_mk.slot) Log("mask: slot %d disarmed (the slide is the whole window's)", g_mk.slot); g_mk.slot = 0; return 0; }
+  int cols = 0, rows = 0;
+  if (!g_spGrid || !g_spGrid(&cols, &rows)) cols = rows = 0;
+  const mwm::Rect r = { i0, j0, i1, j1 };
+  const int v = mwm::ArmVerdict(slot, r, cols, rows, g_mkH);
+  g_mk.slot = 0;
+  if (v != mwm::kArmed) {
+    g_mkRefused++;
+    Log("mask: REFUSED %s: slot %d cells x [%d, %d) z [%d, %d) of a %d x %d grid; nothing armed", MkWhy(v), slot, i0, i1, j0, j1, cols, rows);
+    return v;
+  }
+  g_mk.slot = slot; g_mk.r = r; g_mk.cols = cols; g_mk.rows = rows; g_mkArms++;
+  Log("mask: slot %d armed, cells x [%d, %d) z [%d, %d) = the whole %d x %d grid (the single window's slide)", slot, i0, i1, j0, j1, cols, rows);
+  return v;
+}

@@ -195,10 +195,26 @@ static void ShiftTests() {
   Chk(!mwm::ShiftOf(tab, cols, pair, &ex, &ez) && mwm::ShiftOf(tab, cols, one, &ex, &ez) && ex == 256 && ez == 512, "slot extra: two cells that differ on z only are not one slot");
 }
 
+static void ArmTests() {
+  const mwm::Rect full = mwm::Full(16, 16), part = { 2, 2, 11, 11 }, past = { 8, 8, 17, 16 };
+  Chk(mwm::ArmVerdict(1, full, 16, 16, NULL) == mwm::kArmed && mwm::ArmVerdict(108, full, 16, 16, NULL) == mwm::kArmed, "arm: the whole grid under any slot id is the single window's slide");
+  Chk(mwm::ArmVerdict(1, part, 16, 16, NULL) == mwm::kPartial, "arm: part of the grid is refused until the table passes take the rectangle");
+  Chk(mwm::ArmVerdict(0, full, 16, 16, NULL) == mwm::kBadSlot && mwm::ArmVerdict(-3, full, 16, 16, NULL) == mwm::kBadSlot, "arm: slot ids start at 1");
+  Chk(mwm::ArmVerdict(1, full, 0, 0, NULL) == mwm::kNoGrid && mwm::ArmVerdict(1, full, 16, 0, NULL) == mwm::kNoGrid, "arm: no terrain grid, nothing armed");
+  Chk(mwm::ArmVerdict(1, past, 16, 16, NULL) == mwm::kBadRect && mwm::ArmVerdict(1, full, 8, 8, NULL) == mwm::kBadRect, "arm: a rectangle outside the grid is refused");
+  int tab[2 * 16 * 16]; memset(tab, 0, sizeof tab);
+  const mwm::Rect half = { 0, 0, 8, 16 };
+  mwm::ShiftAdd(tab, 16, half, 256, 0);
+  Chk(mwm::ArmVerdict(1, full, 16, 16, tab) == mwm::kMixed && mwm::ArmVerdict(1, half, 16, 16, tab) == mwm::kPartial, "arm: a rectangle over two extras is two slots (told before the partial refusal)");
+  mwm::ShiftAdd(tab, 16, half, -256, 0);
+  Chk(mwm::ArmVerdict(1, full, 16, 16, tab) == mwm::kArmed, "arm: an empty table arms the whole grid");
+}
+
 int main() {
   RotTests();
   StripTests();
   ShiftTests();
+  ArmTests();
   printf("mwmask self-check: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
   return g_fails ? 1 : 0;
 }

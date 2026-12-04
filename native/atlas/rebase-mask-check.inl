@@ -1,6 +1,7 @@
 // Multi-window MW-2 (docs/049 §6.1), self-check of the masked slide's core (mwmaskcore.h) against the whole-world slide's
 // own functions: on the whole grid the core must give what the slide gives today, and on a slot's rectangle what the
 // slide gives on that rectangle taken out as a world of its own. Included by rebase.cpp after rebase-gaps-check.inl.
+static int MkFkGrid(int* c, int* r) { *c = 4; *r = 4; return 1; }
 static void SelfCheckMask() {
   unsigned seed = 4242; auto rnd = [&seed](int n) { seed = seed * 1664525u + 1013904223u; return (int)((seed >> 8) % (unsigned)n); };
   // ---- blocker 3: the sub-grid rotation against Rotate (pass Rt: chunk table, colour index) and TtRot (R-8 tables, G) ----
@@ -86,5 +87,20 @@ static void SelfCheckMask() {
     MkHReset(); H(256 + 128, 256 + 128, &x, &z);
     Chk(!g_mkH && x == 256 + 128 - 512 && z == 256 + 128 + 256, "mask: the reset (with the terrain shift) hides the table");
     Chk(MkShiftStep(8, 8, r, 0, 256) == 1 && g_mkHCols == 8 && mwm::ShiftAt(g_mkH, 8, 8, 300, 300, 1) == 256 && mwm::ShiftAt(g_mkH, 8, 8, 300, 300, 0) == 0, "mask: after a reset the next grid gets a new, empty table");
+    // ---- blocker 2: the armed mask (AtlasRebaseMask) ----
+    { const MkState m0 = g_mk; int (* const gr0)(int*, int*) = g_spGrid; const int q0 = g_quiet;
+      MkHReset(); g_spGrid = MkFkGrid; g_quiet = 1;
+      Chk(AtlasRebaseMask(-1, 0, 0, 0, 0) == 0 && AtlasRebaseMask(-2, 0, 0, 0, 0) == 0, "mask: nothing armed: the slide is the whole window's");
+      Chk(AtlasRebaseMask(3, 0, 0, 4, 4) == mwm::kArmed && AtlasRebaseMask(-2, 0, 0, 0, 0) == 3 && AtlasRebaseMask(-1, 0, 0, 0, 0) == 0, "mask: the whole grid arms under a slot id and limits the slide to no single slot");
+      Chk(AtlasRebaseMask(3, 1, 1, 3, 3) == mwm::kPartial && AtlasRebaseMask(-2, 0, 0, 0, 0) == 0, "mask: part of the grid is refused (table passes not masked) and the refusal leaves nothing armed");
+      Chk(AtlasRebaseMask(3, 0, 0, 5, 4) == mwm::kBadRect && AtlasRebaseMask(-7, 0, 0, 4, 4) == mwm::kBadSlot, "mask: a rectangle outside the grid, a bad slot id");
+      Chk(MkShiftStep(4, 4, r, 256, 0) == 1 && AtlasRebaseMask(3, 0, 0, 4, 4) == mwm::kMixed, "mask: the whole grid over a slot that slid alone is two slots");
+      MkHReset();
+      Chk(AtlasRebaseMask(4, 0, 0, 4, 4) == mwm::kArmed && AtlasRebaseMask(0, 0, 0, 0, 0) == 0 && AtlasRebaseMask(-2, 0, 0, 0, 0) == 0, "mask: disarm");
+      AtlasRebaseMask(4, 0, 0, 4, 4); MkHReset();
+      Chk(AtlasRebaseMask(-2, 0, 0, 0, 0) == 0, "mask: the world-quit reset disarms");
+      g_spGrid = NULL;
+      Chk(AtlasRebaseMask(4, 0, 0, 4, 4) == mwm::kNoGrid, "mask: no terrain grid, nothing armed");
+      g_spGrid = gr0; g_quiet = q0; g_mk = m0; }
     free(g_mkHBuf); g_mkH = h0; g_mkHBuf = b0; g_mkHCols = c0; g_mkHRows = r0; g_ttShift[0] = s0; g_ttShift[1] = s1; g_r7Src = src0; g_r7Calls[7] = calls0; }
 }

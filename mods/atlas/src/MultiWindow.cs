@@ -57,6 +57,10 @@ namespace Atlas
         // site 0..4 (quadtree cull, linear cull, camera visibility, on-screen call, fog marker) skipped; 5 -> installed
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int Isolate(float x0, float z0, float x1, float z1, int on);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int IsoCount(int site);
+        // MW-2 (native 7+): the slide's mask. slot > 0 arms it for cells [i0, i1) x [j0, j1): 1 armed, -90 Mask=0, -91 slot id,
+        // -92 no terrain grid, -93 rectangle outside the grid, -94 over two slots, -95 part of the grid (table passes not
+        // masked yet). 0 disarms. -1: the one slot the slides are limited to (0: the whole window). -2: the armed slot id
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int Mask(int slot, int i0, int j0, int i1, int j1);
     }
 
     // MW-10: the predicate of the leakage hooks. Any thread: the table is an immutable snapshot; the tallies are plain adds
