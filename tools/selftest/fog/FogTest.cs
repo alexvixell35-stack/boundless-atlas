@@ -30,6 +30,38 @@ static class FogTest
         return n;
     }
 
+    // ---- swap chain model (docs/022 §8.8.29 V-022-157) ----
+    static readonly long kEa = FogCore.MethodId(0x1000, 0x06000010), kOurH = FogCore.MethodId(0x2000, 0x06000020), kOurS = FogCore.MethodId(0x2000, 0x06000021),
+        kBuH = FogCore.MethodId(0x3000, 0x06000030), kBuS = FogCore.MethodId(0x3000, 0x06000031), kOther = FogCore.MethodId(0x4000, 0x06000040);
+    static void Swap(Dictionary<string, long> m, string target, string hook, string stub, bool mutate)
+    {
+        if (!mutate) m[stub] = m[target];
+        m[target] = m[hook];
+    }
+    static int sEa, sOurs, sBu, sDepth;
+    static void Call(Dictionary<string, long> m, long id)
+    {
+        if (++sDepth > 8) return;   // a stub that runs its own hook would loop
+        if (id == kEa) sEa++;
+        else if (id == kOurH) { sOurs++; Call(m, m["ourS"]); }
+        else if (id == kBuH) { sBu++; Call(m, m["buS"]); }
+    }
+    // Install in the given order, run one call, check each body ran once; null when the call does not run each once.
+    static string SimChain(bool atlasFirst, bool ts3fixes, bool mutate)
+    {
+        Dictionary<string, long> m = new Dictionary<string, long>();
+        m["t"] = kEa; m["ourH"] = kOurH; m["ourS"] = kOurS; m["buH"] = kBuH; m["buS"] = kBuS;
+        if (atlasFirst || !ts3fixes) Swap(m, "t", "ourH", "ourS", mutate);
+        if (ts3fixes) Swap(m, "t", "buH", "buS", mutate);
+        if (!atlasFirst && ts3fixes) Swap(m, "t", "ourH", "ourS", mutate);
+        sEa = sOurs = sBu = sDepth = 0;
+        Call(m, m["t"]);
+        if (sEa != 1 || sOurs != 1 || sBu != (ts3fixes ? 1 : 0)) return null;
+        long buH = ts3fixes ? m["buH"] : 0;
+        List<long> walk = FogCore.ChainWalk(m["t"], m["ourH"], m["ourS"], buH, ts3fixes ? m["buS"] : 0);
+        return FogCore.ChainState(walk, m["ourH"], buH, FogCore.IdClass(walk[walk.Count - 1]) == FogCore.IdClass(kEa));
+    }
+
     static int Main()
     {
         // ---- tiles ----
@@ -148,13 +180,21 @@ static class FogTest
         Check(FogCore.kEdgeBackM < FogCore.kApproachMinM && FogCore.kPathStepM <= FogCore.kEdgeBackM + 1f, "the edge stop lies before the first pending sample");
 
         // ---- DoRoute swap chain read-back (ts3fixes BlockedUse) ----
-        byte[] ea = { 1, 2, 3 }, ours = { 9, 9 }, buH = { 7, 7, 7 };
-        Check(FogCore.ChainState(ours, ours, ea, null, null).StartsWith("alone"), "ts3fixes absent: ours alone");
-        Check(FogCore.ChainState(ours, ours, buH, buH, ea) == "chained: ours -> BlockedUse -> EA", "BlockedUse first, ours second: ours -> BlockedUse -> EA");
-        Check(FogCore.ChainState(buH, ours, ea, buH, ours) == "chained: BlockedUse -> ours -> EA", "ours first, BlockedUse second: BlockedUse -> ours -> EA");
-        Check(FogCore.ChainState(ours, ours, ea, buH, buH).StartsWith("NOT CHAINED: ours"), "BlockedUse not on the method: reported");
-        Check(FogCore.ChainState(buH, ours, ea, buH, ea).StartsWith("NOT CHAINED: BlockedUse"), "ours not reached: reported");
-        Check(FogCore.ChainState(ea, ours, ea, buH, ea).StartsWith("UNKNOWN"), "reflection shows the image IL: unknown, not claimed");
+        // A model of the MonoMethod identities (class word, token) and of the header swap both mods use: the stub gets the
+        // target's identity, then the target gets the hook's. Calls dispatch by identity, as the interpreter compiles them.
+        foreach (bool atlasFirst in new bool[] { true, false })
+        {
+            string want = atlasFirst ? "chained: BlockedUse -> ours -> EA" : "chained: ours -> BlockedUse -> EA";
+            string got = SimChain(atlasFirst, true, false);
+            Check(got == want, "order " + (atlasFirst ? "Atlas first" : "ts3fixes first") + ": " + got);
+        }
+        Check(SimChain(true, false, false) == "alone: ours -> EA (ts3fixes not loaded)", "ts3fixes absent: alone");
+        Check(FogCore.ChainState(FogCore.ChainWalk(kOurH, kOurH, kEa, kBuH, kEa), kOurH, kBuH, true) == "alone: ours -> EA (ts3fixes BlockedUse not on DoRoute)", "BlockedUse loaded, its swap not in: alone");
+        Check(SimChain(true, true, true) == null && SimChain(false, true, true) == null, "mutation (swap leaves the stub as it was): the model catches the broken chain");
+        Check(FogCore.ChainState(FogCore.ChainWalk(kBuH, kOurH, kEa, kBuH, kEa), kOurH, kBuH, true) == "NOT CHAINED: BlockedUse -> EA", "ours bypassed: NOT CHAINED, named");
+        Check(FogCore.ChainState(FogCore.ChainWalk(kOurH, kOurH, kOther, kBuH, kEa), kOurH, kBuH, false) == "NOT CHAINED: ours -> other", "a third mod under ours: named, not claimed as EA");
+        Check(FogCore.ChainState(FogCore.ChainWalk(kBuH, kOurH, kOther, kBuH, kOurH), kOurH, kBuH, false) == "NOT CHAINED: BlockedUse -> ours -> other", "both hooks but a foreign bottom: not claimed as chained to EA");
+        Check(FogCore.IdClass(FogCore.MethodId(unchecked((int)0x8ABC0010), 0x06001234)) == unchecked((int)0x8ABC0010), "identity keeps the class word (high bit set)");
 
         Console.WriteLine((sFails == 0 ? "PASS" : "FAIL") + " fog self-check: " + sChecks + " checks, " + sFails + " failed");
         return sFails == 0 ? 0 : 1;

@@ -56,6 +56,10 @@ or replace it with the all-ON queue below once the steps land.
 5. **done** (same branch: `[Rings] CrossGate`, DoRoute swaps, `Edge hold` lines). **Crossing gate per stage:** terrain/roads walkable once terrain routing is ready; entering a lot waits for that lot;
    household > 10 s = that lot top priority + log; household Sims never moved. Self-check: clouded content unreachable.
    Read how P1 keeps paged lots from autonomy / routing / travel (PagedLots.cs `Refusal`, `BuildScope`) and reuse it.
+   **Chain with ts3fixes BlockedUse: done** (branch `bugfix/gate-chain-order-1204`, docs/022 §8.8.29 "Swap chain", V-022-157):
+   both swap orders chain; the read-back reads MonoMethod identities, never says UNKNOWN, and repeats on change. Queue
+   check (CrossGate=1, ts3fixes loaded): `atlas:fog gate chain: chained: (ours -> BlockedUse|BlockedUse -> ours) -> EA;`
+   FAIL on `NOT CHAINED|FAULT`. Build `game-copy\gatechain-1204`.
 6. **done** (same branch: `[Rings] Prefetch`, `AtlasFogNextTerrain`, P1DecodeAhead wired). **Prefetch:** camera / household distance to the edge; terrain first, then nearest lots; prefetch hits on `cost:`.
 7. **Lot load:** a and b **done** (branch `feature/lot-load-speedups-1204`, docs/022 §8.8.29 item 6: `[PagedLots] CloudedBudgetMs`, `[PagedLots] DecodeAhead`, entry point `Native.P1DecodeAhead(lotId)`, seam `PagedLots.LotClouded` for lane C's fog query; offline only). a) `[P1] CloudedBudgetMs` (default 0 = off; 6-8 ms per tick for loadA only while the lot is clouded and
    no Sim on it; 3 ms stays for visible lots; loader A in native/atlas/loadera.inl); b) decode ahead on a worker (page
