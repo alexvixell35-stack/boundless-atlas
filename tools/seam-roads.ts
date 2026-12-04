@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { inflateSync } from 'node:zlib';
 import { lotPoints, parseRoads, png16, type Lot, type Roads } from './world-stitch.ts';
+import { HALF, curvePts, fair, roadProblems } from './caw/road-geom.ts';
 
 // One decision per seam, in this order. Printed in the report so every connector can be traced to its rule.
 export const RULES = [
@@ -36,6 +37,7 @@ export const RULES = [
   'C5 roads: never across another road, except within 40 m of the corridor ends',
   'C6 width: road corridor 10 m each side of the centre line (road and sidewalks), walk corridor 4 m',
   'R1 re-lay: every source junction, then every chain; left out: bridge chains with a knot over water (the road op lays no bridge) and chains past their own world\'s edge (past the stitched edge when the carry has no grid.json)',
+  'R2 CAW shape: a road is laid along its curve (the handles of a source piece are never path points) every 12 m, and a bend CAW would refuse (its surface overlapping itself: tighter than the 6 m half width, or a hairpin where a corridor leaves a dead end backwards) is smoothed until every piece passes tools/caw/road-geom.ts; the plan refuses a job with a piece that does not',
 ];
 
 type V2 = [number, number];
@@ -68,7 +70,7 @@ export function hAt(g: Grid, x: number, z: number): number {
 
 // --- road network: chains of pieces between junctions or dead ends ---------------------------------------------------
 export type Term = { kind: 'junction'; node: number } | { kind: 'dead' };
-export type Chain = { list: 0 | 1; pts: V2[]; a: Term; b: Term; bridge: boolean; piece: number }; // piece: one of its pieces (index in its list)
+export type Chain = { list: 0 | 1; pts: V2[]; knots: V2[][]; a: Term; b: Term; bridge: boolean; piece: number }; // piece: one of its pieces (index in its list); knots: each piece's 4 knots, in laying order
 export function chains(r: Roads, list: 0 | 1): Chain[] {
   const n0 = r.nodes[0].length, n1 = r.nodes[1].length, p0 = r.pieces[0].length;
   const nodeBase = list ? n0 : 0, pieceBase = n0 + n1 + (list ? p0 : 0), J = r.nodes[list], P = r.pieces[list];
@@ -83,15 +85,16 @@ export function chains(r: Roads, list: 0 | 1): Chain[] {
     if (seen[s]) continue;
     let i = s, port = 0; const guard = new Set([s]);
     for (;;) { const l = link(i, port), q = l ? pieceOf(l.id) : -1; if (q < 0 || guard.has(q) || seen[q]) break; guard.add(q); i = q; port = 1 - l!.flag; }
-    const a = term(i, port), pts: V2[] = []; let cur = i, enter = port, bridge = false, b: Term;
+    const a = term(i, port), pts: V2[] = [], knots: V2[][] = []; let cur = i, enter = port, bridge = false, b: Term;
     for (;;) {
       seen[cur] = 1; bridge ||= bridges.has(cur + 1 + pieceBase);
+      knots.push(ptsOf(cur, enter));
       for (const p of ptsOf(cur, enter)) { const l = pts[pts.length - 1]; if (!l || Math.hypot(p[0] - l[0], p[1] - l[1]) > 0.5) pts.push(p); }
       const exit = 1 - enter, l = link(cur, exit), q = l ? pieceOf(l.id) : -1;
       if (q < 0 || seen[q]) { b = term(cur, exit); break; }
       cur = q; enter = l!.flag;
     }
-    out.push({ list, pts, a, b, bridge, piece: s });
+    out.push({ list, pts, knots, a, b, bridge, piece: s });
   }
   return out;
 }
@@ -329,7 +332,9 @@ export function plan(g: Grid, roads: Roads, lots: Lot[], sea: number, grid: Grid
   // CAW ops: every junction first, then every chain (a connector joins its chains into one road)
   for (const list of [0, 1] as const) roads.nodes[list].forEach(nd => { if (nd.links.length) ops.push({ op: 'junction', x: +nd.x.toFixed(2), z: +nd.z.toFixed(2), rot: +nd.a.toFixed(5), sidewalk: list ? '1' : '0', timeoutS: 60 }); });
   const path = (p: V2[]) => p.map(q => `${q[0].toFixed(2)},${q[1].toFixed(2)}`).join(';');
-  const oriented = (ci: number, endLast: 'a' | 'b') => endLast === 'b' ? rc[ci].pts : [...rc[ci].pts].reverse();
+  // a chain along its curve, ending at its end `endLast` (R2)
+  const oriented = (ci: number, endLast: 'a' | 'b') => { const c = curvePts(rc[ci].knots, HALF.road); return endLast === 'b' ? c : c.reverse(); };
+  const faired = (p: V2[], half: number) => fair(p, half).pts;
   const joined = new Set<number>(); let skipped = 0, off = 0, crossing = 0;
   // a source piece past its world's edge (Obsidian Falls has two bridge pieces up to 525 m out) is not laid
   const slotOf = (c: Chain) => grid.slots.find(x => x.pieces && c.piece >= x.pieces[c.list][0] && c.piece < x.pieces[c.list][1]);
@@ -342,10 +347,10 @@ export function plan(g: Grid, roads: Roads, lots: Lot[], sea: number, grid: Grid
     if ('chain' in k.a.ref) { p.push(...oriented(k.a.ref.chain, k.a.ref.end)); joined.add(k.a.ref.chain); }
     p.push(...k.corr.pts.slice('chain' in k.a.ref ? 1 : 0));
     if ('chain' in k.b.ref) { const q = oriented(k.b.ref.chain, k.b.ref.end).reverse(); p.push(...q.slice(1)); joined.add(k.b.ref.chain); }
-    if (!gates) { ops.push({ op: 'road', path: path(p), seg: 32, timeoutS: 300, note: `connector ${k.seam}` }); continue; }
+    if (!gates) { ops.push({ op: 'road', path: path(faired(p, HALF.road)), seg: 32, timeoutS: 300, note: `connector ${k.seam}` }); continue; }
     const cuts = seamCuts(p, lines);
     if (cuts.length !== 1) throw new Error(`connector ${k.seam}: the joined road crosses seam lines ${cuts.length} times`);
-    const [ra, rb] = gateRoads(p, cuts[0]);
+    const [ra, rb] = gateRoads(p, cuts[0]).map(h => faired(h, HALF.road)); // each half ends on the seam and stays on its side
     ops.push({ op: 'road', path: path(ra), seg: 32, timeoutS: 300, junction: 'end', note: `connector ${k.seam}, gate side A` },
       { op: 'road', path: path(rb), seg: 32, timeoutS: 300, note: `connector ${k.seam}, gate side B` });
     report.push(`gate ${cuts[0].seam}: junction at ${cuts[0].p[0].toFixed(2)}, ${cuts[0].p[1].toFixed(2)} (connector ${k.seam})`);
@@ -355,8 +360,12 @@ export function plan(g: Grid, roads: Roads, lots: Lot[], sea: number, grid: Grid
     if (outside(c)) { off++; return; }
     if (gates && seamCuts(c.pts, lines).length) { crossing++; return; } // a piece across a seam refuses the split
     if (c.bridge && c.pts.some(q => hAt(g, q[0], q[1]) < sea + 0.5)) { skipped++; return; }
-    if (c.pts.length >= 2) ops.push({ op: 'road', path: path(c.pts), seg: 32, timeoutS: 300, ...(c.list ? { sidewalk: '1' } : {}) });
+    const half = c.list ? HALF.footpath : HALF.road;
+    if (c.pts.length >= 2) ops.push({ op: 'road', path: path(faired(curvePts(c.knots, half), half)), seg: 32, timeoutS: 300, ...(c.list ? { sidewalk: '1' } : {}) });
   });
+  // R2: every road step as the host lays it (path rounded to 0.01 m) must pass CAW's test, so the job never stops halfway
+  const refused = roadProblems([{ steps: ops }]);
+  if (refused.length) throw new Error(`R2: ${refused.length} road step(s) CAW would refuse: ${refused.slice(0, 5).join('; ')}`);
   report.unshift(`network: ${rc.length} road chains, ${sc.length} sidewalk chains, ${roads.nodes[0].length} + ${roads.nodes[1].length} junctions; road ends near no junction or with a free port: ${ends.length}; bridge chains over water left out: ${skipped}; chains past the world's edge left out: ${off}${gates ? `; chains across a seam line left out: ${crossing}` : ''}`,
     `connectors: ${connectors.length}; CAW ops: ${ops.filter(o => o.op === 'junction').length} junction, ${ops.filter(o => o.op === 'road').length} road`, 'rules:');
   return { report, ops, connectors, gates: gates ? connectors.length : 0 };

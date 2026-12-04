@@ -23,6 +23,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import { roadProblems } from './caw/road-geom.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const NODE = process.execPath;
@@ -191,7 +192,8 @@ async function slideSet(o: { root: string; staging: boolean; carry: string; work
     // split never overwrites (docs/027 rule 8): a set split from an older world is moved aside by hand, never deleted here
     if (m && existsSync(world) && statSync(mf).mtimeMs < statSync(world).mtimeMs) throw new Error(`${mf} is older than ${world}: move the old set aside (its folder ${dirname(mf)} and ${wr.NAMES.worldsDir(resolve(o.root))}\${SLIDE.set}*.world), then run slide-set again`);
     const stale = m ? m.regions.filter((r: { routing: string; closed?: boolean }) => r.routing === 'stale' && !r.closed) : [];
-    const step = slideStep({ job: existsSync(jobFile), cawPass: jobPassed(lastJobDir(SLIDE.job)), world: existsSync(world), manifest: !!m, stale: stale.length,
+    // a job from an older planner whose roads CAW would refuse (tools/caw/road-geom.ts) is planned again
+    const step = slideStep({ job: existsSync(jobFile) && roadProblems(JSON.parse(readFileSync(jobFile, 'utf8')).runs).length === 0, cawPass: jobPassed(lastJobDir(SLIDE.job)), world: existsSync(world), manifest: !!m, stale: stale.length,
       // only a routing run after this split counts: an older run's routed-<file> copies are of an older set
       routedPass: !!m && jobPassed(lastJobDir(routingId)) && statSync(join(lastJobDir(routingId)!, 'result.json')).mtimeMs > statSync(mf).mtimeMs, strip: !!m && existsSync(join(dirname(mf), `${SLIDE.set}.strip.package`)) });
     console.log(`[${new Date().toLocaleTimeString()}] slide-set step: ${step}`);

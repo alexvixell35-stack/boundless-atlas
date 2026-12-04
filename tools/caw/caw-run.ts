@@ -41,6 +41,7 @@ import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { crc32, deflateSync, inflateSync } from 'node:zlib';
 import { COPY, HOST_EXE, ROOT, buildHost, copyProblem, sha256 } from './caw-setup.ts';
+import { roadProblems } from './road-geom.ts';
 import { B7_DLL, b7Ini, b7Judge, b7Problems } from './caw-b7.ts';
 
 type Step = { op: string; timeoutS?: number; expect?: Record<string, string | number>; [k: string]: unknown };
@@ -171,6 +172,8 @@ export function validateJob(j: Job): string[] {
     if (s.op === 'undo') { whole('undoLimit', -1, 100); whole('strokes', 0, 200); }
     if (s.op === 'road' && s.junction !== undefined && !['start', 'end', 'both'].includes(String(s.junction))) e.push(`run ${ri + 1} step ${si + 1} (road): junction start|end|both`);
   }));
+  // a road piece CAW refuses stops the job halfway (slide-4096-roads 2026-12-04: step 337 of 822): check every one before CAW starts
+  e.push(...roadProblems(j.runs));
   return e;
 }
 

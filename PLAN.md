@@ -93,7 +93,9 @@ slide work goes in now; 8192 later is mainly a world upgrade plus minor fixes an
 - **Dates:** slide code complete Mon 12-07; gate Tue 12-08 to Wed 12-09; release Thu 12-10 (Rodney's go; no release before).
 - **Set:** `AtlasSlide4096` (docs/067), split 2 x 2 from the locally built WN2 4096 world (`tools/world-build.ts`), with
   seam roads, per-region routing and the R-9 strip package. Two land crossings: the road gate at (3169, 2048) and walk
-  corridors on the x = 2048 south seam at (2048, 614) and (2048, 1434) (30 m fill, this set only). Built locally by each
+  corridors on the x = 2048 south seam at (2048, 614) and (2048, 1434) (30 m fill, this set only). First roads run
+  2026-12-04 stopped at step 337 of 822 (CAW refused a piece laid through source handles); planner fixed (docs/032 §1.1,
+  `tools/caw/road-geom.ts`), every road step now checked before CAW starts; the CAW job reruns from the start. Built locally by each
   contributor; no world file is committed or shipped.
 - **Gate:** s3 queue `atlas-4096-sliding-release-1204` (s3 branch `feature/atlas-4096-sliding-release-1204`), correctness
   only: load + config probe; identity rebase; one-way slides in all four directions with a walk across region edges;

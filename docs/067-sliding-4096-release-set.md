@@ -126,8 +126,11 @@ Lots that really touch a seam need a CAW lot placed on purpose (a later package,
 3. Two land crossings (§3): the gate road on (1,0) / (1,1) and the walk corridors on (0,0) / (1,0); walking across the two
    water seams is not testable on this set. The corridors' 29.6 m fills (45-degree banks) are [inferred] walkable until
    the walk job crosses one.
-4. The road re-lay (822 CAW steps) has never run; a refused piece fails the job [inferred risk]. The junction-on-seam
-   placement is [inferred] until step 4 shows the gate.
+4. The road re-lay (822 CAW steps) has not run to the end. The first run (2026-12-04) stopped at step 337: CAW refused
+   piece 5 of the gate road (docs/032 §1.1, laid through the source piece's handles). Since then `seam-roads.ts` lays
+   every road along its curve and smooths bends CAW would refuse (rule R2), `caw-run.ts` refuses a job with such a piece
+   before CAW starts, and `slide-set` plans again when the job on disk fails that check. The check is an emulation of
+   CAW's test (Bezier reading [inferred]). The junction-on-seam placement is [inferred] until step 4 shows the gate.
 5. The interim set staged 2026-12-04 under `<atlas>/game-copy/slide-stage` is split from roadless WN2 (0 gates,
    routing stale) with a strip package (sha256 `742de57e0811e7c6e7b24328ff827b726a32bf64e0c19b4d93b372bdcd44b4c5`,
    48.9 MB, 576 cells); `world-stitch check`: all four regions ok. It must be moved aside before slide-set's split.

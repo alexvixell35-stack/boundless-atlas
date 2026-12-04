@@ -12,14 +12,14 @@
       { "op": "layer" },
       { "op": "lot", "x": 500, "z": 500, "w": 30, "h": 40 },
       { "op": "lot", "x": 6000, "z": 6000, "w": 64, "h": 64, "type": "Commercial" },
-      { "op": "road", "path": "540,500;540,5960;5960,5960", "seg": 32, "expect": { "pieces": 341, "joined": 340, "roads": 341 } },
+      { "op": "road", "path": "540,500;540,5940;560,5960;5960,5960", "seg": 32, "expect": { "pieces": 340, "joined": 339, "roads": 340 } },
       { "op": "save", "path": "${out}/Atlas8192B7.world", "timeoutS": 3600 },
-      { "op": "info", "expect": { "sizeX": 8192, "lots": 2, "roads": 341 } },
+      { "op": "info", "expect": { "sizeX": 8192, "lots": 2, "roads": 340 } },
       { "op": "close" }
     ] },
     { "steps": [
       { "op": "open", "path": "${out}/Atlas8192B7.world", "timeoutS": 3600 },
-      { "op": "info", "expect": { "sizeX": 8192, "sizeZ": 8192, "lots": 2, "roads": 341 } },
+      { "op": "info", "expect": { "sizeX": 8192, "sizeZ": 8192, "lots": 2, "roads": 340 } },
       { "op": "camera", "x": 5900, "y": 400, "z": 5600, "tx": 6000, "ty": 30, "tz": 6000 },
       { "op": "wait", "s": 5 },
       { "op": "screenshot", "path": "${out}/far-corner.png" },
