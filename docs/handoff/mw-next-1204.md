@@ -12,6 +12,7 @@ the check that settles it.
 | Package | Status | Files | Switch | Offline checks |
 |---|---|---|---|---|
 | MW-4 content pager per 64 m square | built, logging only | `mods/atlas/src/MwPageCore.cs` (pure), `MultiWindow.cs` (`Page`, `BuildMap`, `AddRoute`), `multiwindow.cpp` | `[MultiWindow] Pager=0` | `tools/selftest/multiwindow` (`MwPageTest.cs`), 10 mutants |
+| MW-5 budget controller | built, logging only | `mods/atlas/src/MwBudgetCore.cs` (pure), `MultiWindow.cs` (`Budget`), `multiwindow.cpp` (icall `CommitMB`) | `[MultiWindow] Budget=0` | `MwBudgetTest.cs` (28 checks), 13 mutants; native self-check 9 checks |
 
 ## 2. MW-4: content pager per 64 m square (G-569 narrowed)
 
@@ -36,7 +37,36 @@ the check that settles it.
   (d) a refresh of the map when objects are made or moved on the world lot (one scan at start today).
 - **Owner question**: the class 0 radius (128 m) and the corridor half width (64 m) are derived, not measured.
 
-## 3. Game jobs (none run)
+## 3. MW-5: budget controller (G-572 modelled)
+
+- **B** [verified, self-test]: min(largest free block - 800, 700 - commit growth since the first sample) - 100 MB,
+  minus the content still queued for page-in (3.03 MB per queued lot at the high rate: D3 rate over lot density). An
+  unknown input drops its term; all unknown = unknown B: normal tiers, no optional step.
+- **Cost model**: content rate x area per window with the docs/049 fact 20 rates. `CostMB` reproduces every row of
+  the §9 table within 1.5 MB (camera 2048 = 172-440, camera 4096 = 230-480, secondary 2048 / 1024 / 512 = 132-332 /
+  36-89 / 12-29, pocket 1-5) [verified, self-test]. The rates themselves stay inferred (G-560, G-572).
+- **High-water model (G-572)**: `HighWaterMB` only rises. A grow is charged against B only for its part above the
+  mark. A shrink changes neither B nor the mark; it adds headroom (mark - live) that later growth reuses for free,
+  and it stops once B + headroom >= 0. So the controller never expects a shrink to raise the largest free block.
+- **Order**: required tiers always (the tier the members' extent needs, at once, whatever B; `Pressure` tells the
+  caller to ask the §6.5 policy); a new window starts at its normal tier (camera 2048, others 1024) when that fits;
+  then per update the render radius back, the camera window (up to the whole Q when alone), the secondaries smallest
+  first, one step each on the ladder 512 / 1024 / 1536 / 2048. Shrink in reverse: the largest optional secondary tier,
+  the camera window down to 2048, then the render radius in 256 m steps down to 768 m.
+- **Limits**: a grow must leave B above +100 MB; a shrink waits for 10 s below zero; one tier step per window per
+  20 s; `TryCut` allows one strip or tile cut per slot per 5 s; nothing optional while `Busy`. The packer has a veto
+  (`Fits`: the tiers must fit Q without a merge), so 2048 + 2048 is never picked (V-069-1).
+- **Fog and ring follow**: fog start R - 128 m, end R + 256 m, stand-in ring at R, R the camera window's render
+  radius; `D1` only for a camera window above 2048 m.
+- **Not built**: nothing is resized. The picked tiers are not fed back into the tracker, the fog distances are not
+  sent to rings. Inputs not wired: Boehm heap size and free share, EA main-heap high-water, lot pool use (s3
+  counters: no Atlas reader yet), Apex bridge memory (G-567, Apex owns it). `Busy` is always false in the live half
+  because the sampler already skips CAS, build mode, pause and a running slide.
+- **Owner questions**: (1) default content rate: the controller uses the high end (`Rate` = 1) until the G-572 job
+  measures; at the high end a 2048 camera window leaves no room for a 1024 secondary (B is at most 600 MB), as §9
+  says. Middle instead? (2) the render floor of 768 m (the 1536 m camera window of §9) is a choice.
+
+## 4. Game jobs (none run)
 
 All on Apex + bridge (Bin state `apex`), s3 current builds, world `AtlasCawStitchedWN_4096.world`, the docs/069 §3
 steps (two household Sims, `place_sim` b far away, then back), ini `[MultiWindow] Track=1 TestTier=512` plus the
@@ -45,3 +75,4 @@ package's switch.
 | Package | Job | Expected lines | Pass |
 |---|---|---|---|
 | MW-4 | `Pager=1`, docs/069 steps A-D, then a walk of a across 3 squares | `atlas:mw pager on core 1: map of N lots and M world-lot objects in S squares of 64 m (T ms); logging only`; `atlas:mw pager wanted W squares, loaded L, queue Q, drop queue D \| step +a -b \| lots in X out Y, world-lot objects Z`; `atlas:mw pager quit ...` | N = the world's lot count (461 named lots, docs/063); W near 52 per 512 m location (52 on a grid corner, self-test; the camera target adds its clipped disc), about double at step B; queue reaches 0; at step D drops follow; T under one frame budget is not expected (one scan, report it); `scriptErrorsMax: 0`; no page-in or slide line caused by the pager |
+| MW-5 | `Budget=1` (with `Pager=1` for the queue input), same steps; second arm on an EA world without TestTier (one location) for 20 min of play | `atlas:mw budget B <n> MB pending <n> live <n> high-water <n> headroom <n>; L1* <tier> (required <tier>); ...; fog a..b ring r d1 0 \| free F MB growth G MB queue Q lots; logged, not applied`; `atlas:mw budget quit ...` | growth G rises with play and never below 0; B = min(F - 800, 700 - G) - 100 - pending by hand from the line; no tier below its required tier; with TestTier every tier = 512; the G-572 stress job proper (grow / shrink cycles against the free block) needs the pager to act, so it waits for MW-2 |

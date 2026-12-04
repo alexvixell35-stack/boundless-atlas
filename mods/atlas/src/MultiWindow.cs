@@ -11,6 +11,9 @@
 // One scan at start builds the square map (lots by centre, world-lot objects, G-569); every sample plans the wanted
 // squares of each location and pocket (MwPageCore) and steps the pager's own book at the loader A budget. No lot or
 // object is paged by it.
+// MW-5 ([MultiWindow] Budget=1, default 0): the budget controller (MwBudgetCore: B from the largest free block and the
+// commit growth since the first sample, the high-water model of G-572, sizing order and rate limits), logging only: the
+// tiers it would pick are logged as "atlas:mw budget" lines; the tracker's tiers stay as they are.
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -32,6 +35,7 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int Switch(string name);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void Log(string line);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int FreeMB();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int CommitMB();   // private commit of the process, -1 unknown
     }
 
     public class MultiWindowTask : Task
@@ -54,6 +58,12 @@ namespace Atlas
         readonly Dictionary<ulong, Vector3> mHoleLot = new Dictionary<ulong, Vector3>();
         string mPageKey = "";
         int mPageLast = -kMinGapMs, mPageLines;
+        // MW-5
+        bool mBudgetOn;
+        readonly MwBudgetCore.Controller mBudget = new MwBudgetCore.Controller();
+        string mBudgetKey = "";
+        int mCommit0 = -1, mBudgetTick, mBudgetLast = -kMinGapMs, mBudgetLines;
+        long mBudgetNow;
 
         static void Say(string line)
         {
@@ -70,13 +80,13 @@ namespace Atlas
             bool release;
             try { if (MultiWindowNative.Switch("Track") != 1) return; asked = MultiWindowNative.Switch("TestTier"); release = MultiWindowNative.Switch("Release") == 1; }
             catch (Exception) { return; }
-            bool pager = false;
-            try { pager = MultiWindowNative.Switch("Pager") == 1; } catch (Exception) { }
+            bool pager = false, budget = false;
+            try { pager = MultiWindowNative.Switch("Pager") == 1; budget = MultiWindowNative.Switch("Budget") == 1; } catch (Exception) { }
             string world = "", why;
             try { world = World.GetWorldFileName() ?? ""; } catch (Exception) { }
             MultiWindowTask t = new MultiWindowTask();
             t.mForced = MwTrackCore.TestTier(asked, world, release, out why);
-            t.mPager = pager;
+            t.mPager = pager; t.mBudgetOn = budget; t.mBudgetTick = System.Environment.TickCount;
             sInstance = t;
             Simulator.AddObject(t);
             Say("atlas:mw on track " + MwTrackCore.kVersion + " slots " + MwSlotsCore.kVersion + " world '" + world + "' TestTier=" + asked
@@ -94,9 +104,13 @@ namespace Atlas
             if (t.mPager)
                 Say("atlas:mw pager quit loads=" + t.mPage.Loads + " drops=" + t.mPage.Drops + " lots=" + t.mPage.LotsLoaded + " lotsDropped=" + t.mPage.LotsDropped
                     + " worldObjs=" + t.mPage.WorldObjsLoaded + " loaded=" + t.mPage.Loaded.Count + " queue=" + t.mPage.Queue.Count);
+            if (t.mBudgetOn)
+                Say("atlas:mw budget quit grows=" + t.mBudget.Grows + " shrinks=" + t.mBudget.Shrinks + " limited=" + t.mBudget.Limited + " chargedMB=" + t.mBudget.ChargedMB.ToString("F0")
+                    + " highWaterMB=" + t.mBudget.HighWaterMB.ToString("F0") + " liveMB=" + t.mBudget.LiveMB.ToString("F0"));
             t.mTrack.Clear();
             t.mSlots.Clear();
             t.mPage.Clear(); t.mMap = null; t.mHoleLot.Clear();
+            t.mBudget.Clear();
         }
 
         static bool Allowed()
@@ -139,6 +153,7 @@ namespace Atlas
             foreach (MwSlotsCore.Slot sl in plan.Slots) slots[sl.Id] = sl;
             mSlots = slots;
             if (mPager) Page(n);
+            if (mBudgetOn) Budget(free, MultiWindowNative.CommitMB(), plan, e.Width, e.Height);
             // positions move every sample; the key leaves them out so walking alone logs nothing
             System.Text.StringBuilder k = new System.Text.StringBuilder();
             foreach (MwTrackCore.Location l in mTrack.Locations) k.Append("L" + l.Id + (l.Camera ? "*" : "") + ":" + l.Tier + ":" + l.Sims.Count + ",");
@@ -191,6 +206,47 @@ namespace Atlas
             mPageKey = key; mPageLines++; mPageLast = tick;
             Say("atlas:mw pager wanted " + mPage.Wanted + " squares, loaded " + mPage.Loaded.Count + ", queue " + mPage.Queue.Count + ", drop queue " + mPage.DropQueue.Count
                 + " | step +" + (mPage.Loads - l0) + " -" + (mPage.Drops - d0) + " | lots in " + mPage.LotsLoaded + " out " + mPage.LotsDropped + ", world-lot objects " + mPage.WorldObjsLoaded);
+        }
+
+        // MW-5: what the budget controller would pick. Logged, not applied: the tracker's tiers and the plan stay.
+        void Budget(int free, int commit, MwSlotsCore.Plan plan, float worldX, float worldZ)
+        {
+            int tick = System.Environment.TickCount;
+            mBudgetNow += (uint)(tick - mBudgetTick); mBudgetTick = tick;   // a clock that survives the tick counter's wrap
+            if (mCommit0 < 0) mCommit0 = commit;   // the first sample after the load is "at load"
+            int queue = 0;
+            if (mPager && mMap != null)
+                foreach (MwPageCore.Pick p in mPage.Queue) { MwPageCore.Square s = mMap.At(p.Key); if (s != null) queue += s.Lots.Count; }
+            MwBudgetCore.Inputs inp = new MwBudgetCore.Inputs { FreeBlockMB = free, GrowthMB = commit >= 0 && mCommit0 >= 0 ? Math.Max(0, commit - mCommit0) : -1, QueueLots = queue, NowMs = mBudgetNow };
+            int q = Math.Max(512, Math.Min(plan.QX, plan.QZ) * (int)MwSlotsCore.kCellM);   // the whole Q
+            List<MwBudgetCore.Loc> locs = new List<MwBudgetCore.Loc>();
+            foreach (MwTrackCore.Location l in mTrack.Locations)
+            {
+                int req = mForced > 0 ? mForced : MwSlotsCore.TierFor(Math.Max(l.MaxX - l.MinX, l.MaxZ - l.MinZ));
+                locs.Add(new MwBudgetCore.Loc { Id = l.Id, Camera = l.Camera, Required = req,
+                    Normal = mForced > 0 ? mForced : Math.Min(l.Camera ? MwBudgetCore.kCameraTier : MwBudgetCore.kSecondaryTier, q) });
+            }
+            MwBudgetCore.Fits fits = delegate (Dictionary<int, int> tiers)
+            {
+                List<MwSlotsCore.Loc> ls = mTrack.ToSlots(null);
+                foreach (MwSlotsCore.Loc l in ls)
+                {
+                    int t;
+                    if (l.Pocket || !tiers.TryGetValue(l.Id, out t)) continue;
+                    if (mForced > 0 && t != mForced) return false;   // TestTier: every location exactly that tier
+                    l.Tier = t;
+                }
+                MwSlotsCore.Plan p = MwSlotsCore.Place(worldX, worldZ, ls);
+                return p.Ok && p.Merges.Count == 0;
+            };
+            mBudget.Update(inp, locs, mTrack.Pockets.Count, q, fits);
+            System.Text.StringBuilder k = new System.Text.StringBuilder();
+            foreach (MwBudgetCore.Win w in mBudget.Wins) k.Append(w.Id + ":" + w.Tier + ",");
+            k.Append(mBudget.Pressure ? "P" : "-").Append(mBudget.RenderR).Append(mBudget.Known ? "k" : "u");
+            string key = k.ToString();
+            if (key == mBudgetKey || mBudgetLines >= kMaxLines || tick - mBudgetLast < kMinGapMs) return;
+            mBudgetKey = key; mBudgetLines++; mBudgetLast = tick;
+            Say("atlas:mw budget " + mBudget.Describe() + " | free " + free + " MB growth " + inp.GrowthMB + " MB queue " + queue + " lots; logged, not applied");
         }
 
         // shortcut: one scan at start; objects made or moved on the world lot later are not tracked. Upgrade with the street

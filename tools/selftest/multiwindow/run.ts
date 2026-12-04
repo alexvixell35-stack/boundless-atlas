@@ -1,7 +1,8 @@
 // Offline self-check of multi-window MW-1 (slot packer, mods/atlas/src/MwSlotsCore.cs) and MW-3 (location tracker,
 // mods/atlas/src/MwTrackCore.cs), docs/049 §2-§6, docs/069: Q from world extents, packings for 1-8 locations, guard bands,
 // the merge-else-world-switch policy, a fuzz, the small-scale test-mode fit numbers, clustering with hysteresis, pockets,
-// tiers and dwell, the TestTier gate. MW-4 (content pager per 64 m square, MwPageCore.cs; MwPageTest.cs).
+// tiers and dwell, the TestTier gate. MW-4 (content pager per 64 m square, MwPageCore.cs; MwPageTest.cs), MW-5 (budget
+// controller, MwBudgetCore.cs; MwBudgetTest.cs).
 // Then mutation runs: each mutant of a core must compile and fail the check.
 //   node tools/selftest/multiwindow/run.ts
 // Windows-only by nature: the .NET Framework C# compiler (TS3_CSC names another).
@@ -14,8 +15,8 @@ const CSC = process.env.TS3_CSC ?? 'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.
 const out = join(ROOT, 'mods', 'atlas', 'out', 'selftest');
 mkdirSync(out, { recursive: true });
 const src = join(ROOT, 'mods', 'atlas', 'src');
-const tests = ['MwTest.cs', 'MwPageTest.cs'].map(f => join(import.meta.dirname, f));
-const cores = ['MwSlotsCore.cs', 'MwTrackCore.cs', 'MwPageCore.cs'];
+const tests = ['MwTest.cs', 'MwPageTest.cs', 'MwBudgetTest.cs'].map(f => join(import.meta.dirname, f));
+const cores = ['MwSlotsCore.cs', 'MwTrackCore.cs', 'MwPageCore.cs', 'MwBudgetCore.cs'];
 
 function build(exe: string, swap?: [string, string]) {
   execFileSync(CSC, ['/nologo', '/optimize+', '/platform:x86', '/langversion:5', '/warnaserror+', `/out:${exe}`, ...tests,
@@ -37,6 +38,19 @@ const mutants: [string, string, string, string][] = [
   ['MwPageCore.cs', 'if (lots > 0 && lots + n > maxLots) break;\n                    lots += n; LotsDropped += n; Drops++;', 'lots += n; LotsDropped += n; Drops++;', 'drops ignore the budget'],
   ['MwPageCore.cs', 'Get(x, z).WorldObjs.Add(id); WorldObjs++;', 'WorldObjs++;', 'world-lot objects in no square (G-569)'],
   ['MwPageCore.cs', 'if (w.R <= 0f) { long pk = KeyAt(cx, cz); keep[pk] = true; want[pk] = new Pick { Key = pk }; continue; }', 'if (w.R <= 0f) continue;', 'a pocket wants nothing'],
+  ['MwBudgetCore.cs', '                LiveMB = Live();\n            }\n\n            // one step down per update', '                LiveMB = Live(); HighWaterMB = LiveMB;\n            }\n\n            // one step down per update', 'a shrink returns address space (G-572)'],
+  ['MwBudgetCore.cs', 'if (w.Tier < w.Required) w.Tier = w.Required;', '', 'required tier not served'],
+  ['MwBudgetCore.cs', 'BudgetMB - spent - charge > kGrowKeepMB)', 'BudgetMB - spent - charge > 0)', 'grow margin lost'],
+  ['MwBudgetCore.cs', 'if (inp.NowMs - mNegSince >= kShrinkAfterMs) Shrink(inp.NowMs);', 'Shrink(inp.NowMs);', 'shrink without the 10 s wait'],
+  ['MwBudgetCore.cs', 'if (!fresh && now - clock.LastStepMs < kStepGapMs) { Limited++; return false; }', '', 'two grow steps of a window within 20 s'],
+  ['MwBudgetCore.cs', 'if (now - pick.LastStepMs < kStepGapMs) { Limited++; return; }', '', 'two shrink steps of a window within 20 s'],
+  ['MwBudgetCore.cs', 'if (Known && !inp.Busy)', 'if (Known)', 'optional steps while Busy'],
+  ['MwBudgetCore.cs', 'BudgetMB = Known ? raw - (int)Math.Ceiling(PendingMB) : 0;', 'BudgetMB = Known ? raw : 0;', 'queued content not taken off B'],
+  ['MwBudgetCore.cs', 'return a.Tier != b.Tier ? a.Tier - b.Tier : a.Id - b.Id; });   // smallest first', 'return a.Tier != b.Tier ? b.Tier - a.Tier : a.Id - b.Id; });', 'largest secondary grows first'],
+  ['MwBudgetCore.cs', 'mb -= kSaveMarginMB;', '', 'save margin lost'],
+  ['MwBudgetCore.cs', 'Pressure = (Known && BudgetMB - need < 0) ||', 'Pressure =', 'pressure not reported'],
+  ['MwBudgetCore.cs', 'else if (cam != null && cam.Tier / 2 - RenderCutM > kRenderFloorM)', 'else if (cam != null && cam.Tier / 2 - RenderCutM > 0)', 'render radius below its floor'],
+  ['MwBudgetCore.cs', 'float charge = Math.Max(0f, Live() - HighWaterMB);\n                bool ok', 'float charge = Live() - CostMB(oldTier, w != null && w.Camera, Rate);\n                bool ok', 'regrowth under the mark charged again'],
 ];
 let caught = 0;
 for (const [i, [core, from, to, what]] of mutants.entries()) {

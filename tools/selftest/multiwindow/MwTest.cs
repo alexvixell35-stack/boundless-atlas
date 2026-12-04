@@ -234,6 +234,7 @@ static partial class MwTest
         Chk(t.Locations.Count == 2 && Valid(tp), "test mode, 1.5 km apart: two 512 locations fit");
 
         PageTests();     // MW-4 (MwPageTest.cs)
+        BudgetTests();   // MW-5 (MwBudgetTest.cs)
         Console.WriteLine("multiwindow selftest: " + (fail == 0 ? "PASS" : "FAIL") + " (" + n + " checks, " + fail + " failed)");
         return fail == 0 ? 0 : 1;
     }

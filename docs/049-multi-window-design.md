@@ -782,7 +782,7 @@ realistic big-world judgments). All after HS-MW-1 and HS-MW-2 clear, except the 
 | MW-2 | masked slide: rect test in every pass, sub-grid rotation for terrain, chunks, G, paint; per-cell site H; self-check against the whole-world slide on a full-Q rect | 8-14 | 1 (round trip, hashes) |
 | MW-3 | location tracker (managed): household scope incl. pets, babies, toddlers, unknown = household; clustering; rabbit-hole and empty-home pockets; tier rules and dwell. **Built 2026-12-04, logging only (docs/069)** | 4-7 | 1 |
 | MW-4 | content pager per 64 m square: square map of lots and world-lot objects, disc union, hysteresis, corridor order, loader A budget. **Built 2026-12-04, logging only (`MwPageCore.cs`, `[MultiWindow] Pager=0`, docs/handoff/mw-next-1204.md)** | 5-8 | 1 |
-| MW-5 | budget controller: inputs, high-water model, sizing order, rate limits, fog and ring follow | 3-5 | 1 (grow / shrink stress) |
+| MW-5 | budget controller: inputs, high-water model, sizing order, rate limits, fog and ring follow. **Built 2026-12-04, logging only (`MwBudgetCore.cs`, `[MultiWindow] Budget=0`, docs/handoff/mw-next-1204.md)** | 3-5 | 1 (grow / shrink stress) |
 | MW-6 | render isolation build (from MW-0): cull hook in `0x6E4F90` / `0x6E5880` (+ optional node reject at `0x705FA4`), on-screen test in `0x980D50` and `0x78AAB0`, fog marker skip in `0x6FE890`, audio drop, ray clip wrapper at `0x686FD0`, lot scoring, camera clamp per slot, camera cut; no cell unregister | 5-8 | 2 |
 | MW-7 | split cut and merge with routes and the leg driver; seam restore only within a slot | 5-9 | 2 |
 | MW-8 | sidecar `slots`, load rebuild, damaged-session rule | 2-4 | 1 |
