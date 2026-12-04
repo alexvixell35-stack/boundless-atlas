@@ -14,7 +14,7 @@ keys, Rd), docs/049 §3.5; the Atlas sources on main (`native/atlas/rebase*.inl`
 a script census of the local decompile (field types that can hold a world position, spawners, broadcasters). The native
 writer census was not redone here: the gap sweeps of §8.8.19-§8.8.21 are the latest one (open question Q-070-1).
 
-Counts: 49 kinds: **44 covered, 1 gap, 4 not in scope** (G-687, G-688, G-689, G-690, G-691 closed 2026-12-04; the two RdLazy gate rows added with RB_VERSION 23; pond-nodes G-692 with RB_VERSION 25). Open live finding G-693 (`r8-heights-live`, docs/030): EA's height map left loaded refuses R-8.
+Counts: 51 kinds: **46 covered, 1 gap, 4 not in scope** (G-687, G-688, G-689, G-690, G-691 closed 2026-12-04; the two RdLazy gate rows added with RB_VERSION 23; pond-nodes G-692 with RB_VERSION 25). height-map G-693 with RB_VERSION 28 (EA's live height map unloaded by EA's own path before a whole-cell slide).
 
 ## Table
 
@@ -49,6 +49,7 @@ Method: S = shift in place, R = rebuild, P = park, I = ignore. Self-checks are `
 | entered-strip | entered strip (R-9) | EA builders `0xC86170` / `0xC83D00` / `0xC2A040` / `0xC2A840` | R | `r9` checks | `R-9: entered strip built, %d cells` (rebase-strip.inl:391) | covered |
 | sea | sea tiles | `WM+0x60`, rebuild `0xC0E670` | R | `sea` checks | `sea step: %d of %d tiles rebuilt` (rebase-sea.inl:83) | covered |
 | ponds | ponds | `WM+0x100`, lookup `pond+0x480` | S + follow-up sites | `known cases: pond follow-up per move` | `ponds: follow-up sites %d/%d` (rebase.cpp:3688) | covered |
+| height-map | EA's height map left loaded in live play (bulldoze leak) | `0xB04B70` -> `0xC63840` (keep 0), unload `0xC638E0` [verified] | R: EA's unload before a whole-cell slide (sim thread, before the hold); height-field shapes keep it parked (G-693) | `g693: a height-field shape in a cell: the map is parked` | `R-8 heights: EA unload 0xC638E0 %s, BuildRoutingData 0x78AE40 %s` (rebase.cpp, install) | covered |
 | pond-nodes | pond lookup nodes | `pond+0x480` nodes `+0x5C` / `+0x60`, rect `+0x00..+0x0C` [inferred] | S, key = the pond's flood seed (G-692: listed before the pond) | `G-692: a straddling pond's nodes in the dropped column follow the kept pond` | `ponds %d (with lookup nodes %d)` (rebase.cpp, `lists P2`) | covered |
 | roads | roads, bridges, stickers, rail | `0xB7446A..0xB7F9F9` | S pass T | `slide: stickers mapped` | `rail track points %d, road elements %d (bridges %d)` (rebase.cpp:3083) | covered |
 | loco-bodies | locomotion bodies | factory `0x956850` | S pass M | `bodies: rail and stairs listed` | `locomotion bodies %d (other kinds %d)` (rebase.cpp:3083) | covered |

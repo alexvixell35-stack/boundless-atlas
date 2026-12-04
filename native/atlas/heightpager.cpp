@@ -650,6 +650,7 @@ static bool CallTo(uint32_t at, uint32_t target) {
   return p[0] == 0xE8 && at + 5 + *(const int32_t*)(p + 1) == target;
 }
 
+bool AtlasHeightGuardOn() { return g_guard != 0; }  // rebase-tt.inl G-693: the guard parks maps with shapes itself
 bool AtlasHeightPagerInstall(const char* ini) {
   g_pager = (int)GetPrivateProfileIntA("Terrain", "HeightPager", 0, ini) == 1;
   g_guard = (int)GetPrivateProfileIntA("Terrain", "HeightShapeGuard", 0, ini) == 1;
