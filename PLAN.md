@@ -153,6 +153,13 @@ needs the Rd walk time in its `cost:` line. Switches:
 
 ## Next tasks
 
+0y. Sims across a big world, 2026-12-04 (branch `feature/sims-next-1204`, offline only, handoff `docs/handoff/sims-next-1204.md`):
+G-720 fixed (far description `Put` / `GetCopy` and the long-route NPC set bounded script arrays by the pad word at +12; EA's
+Mono keeps max_length at +8: both features could not work in the game); G-547 seed save gate reads the terrain extents at
+each save (no fixed 8193 m box); G-542 seed sidecar records the looks pool hash (file version 2, a swapped pool is refused);
+LR-6a corridor calls + leg rule + probe (`[LongRoute] Legs=0`, docs/046 §4.10). Next: the s3 queues `atlas-far-desc-1126`
+and `atlas-seed2-*` on a build with these fixes, the probe job T-L5a on `AtlasSlide4096`, then the LR-6 driver.
+
 0u. Straddling objects and lots built 2026-12-04 (docs/022 §8.8.44, branch `bugfix/straddle-objects-1204`, `RB_VERSION` 18, no
 switch: inside `rebase slide` only; closes I-022-153): every holder (shapes, scene models, UH-7 route points, UH-8 footprint
 points) follows its object's anchor, counted on `precheck slide owners:`; household lots over the dropped column's line

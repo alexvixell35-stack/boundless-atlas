@@ -1,0 +1,150 @@
+# Sims across a big world: open list and what was built (handoff, 2026-12-04)
+
+Branch `feature/sims-next-1204` from origin/main c282d1a. Offline only: no game run, no CAW run, nothing pushed.
+Scope: the gap-register rows tagged `longRoute` (docs/046), `freeze` (docs/042), `seedSims` (docs/048) and `farDesc` /
+`OOP` (docs/045). Not in scope (other lanes): the slide and rebase, the left-behind Sim of docs/022 §6, multi-window,
+streaming, far Sims inside a loaded world (sims3-modernization).
+
+Tags: **[verified]** = shown by a tool run or a source named here; **[inferred]** = reasoned, not run.
+
+## 1. What was built
+
+| # | Commit | Item | Switch | Self-check |
+|---|---|---|---|---|
+| 1 | a97c7b9 | **G-547** seed save gate: the "household Sim outside the world" box is the terrain extents read at each save, not a fixed -1..8193 m box | none new (`[Regions] SeedSave`, default 0) | `tools/selftest/seedsims`: +9 checks, 4 mutants |
+| 2 | 45da149 | **G-542** seed sidecar records the looks pool hash (`"lk"`, file version 2, min 1); a different pool under the same pg is refused at load | none new (`SeedShadow` / `SeedLooksBake`, default 0) | `tools/selftest/seedsims`: +13 checks, 5 mutants (9 / 9 caught in all) |
+| 3 | 0fb3aad | **G-720** (new, found here): `fardesc.cpp` `FdArr` and `longroute.cpp` `IcLrNpcSet` bounded script arrays by the word at `+12`; EA's Mono 1.2.3.1 keeps max_length at `+8`. Far description `Put` / `GetCopy` and the long-route NPC set could not work in the game. Also: the far description client check links again | none | `test-longroute` 103; `native/atlas-oop/test/fd.ps1` unit 153 + client 45; old read fails 3 and 31 |
+| 4 | 04ea011 | **LR-6a** corridor calls (`LegsOn`, `Route`, `Store`, `StoreLoad`), the pure leg rule `LongRouteCore.Pick`, harness probe `LongRouteLegs` (docs/046 §4.10) | `[LongRoute] Legs=0` (new, default off, needs `[PagedLots] Oop=1`) | `tools/selftest/longroute` 34 checks, 15 / 15 mutants; `test-longroute` 120 (17 new) |
+
+Version read-backs: start line `fd=3 lr=2` (was `fd=2 lr=1`), SeedSims `0.2.1-seed3` (was `0.2.0-seed2`), seed
+sidecar `"atlasSeed":2,"min":1`. Queue rules that pin the old values change at the repin.
+
+### 1.1 G-720 in short
+
+- Evidence for `+8` [verified]: `native/atlas/rebase-rddirty.inl` "Mono spans" (`0xE6F5A0` / `0xE6F5D0`, 4-byte object
+  header), docs/022 §8.8.46, sims3-modernization `monohost-jit.cpp` and `autshadow-run.cpp`. `fardesc.cpp` itself read
+  strings with the 4-byte header and arrays with an 8-byte one.
+- Effect with the pad word at 0 [inferred: Mono clears a new array]: every far description `Put` answered 2 and every
+  `GetCopy` -1; every NPC set of one or more ids answered -1, so `Guard=1` refused nobody. Fail-safe, but both features
+  were dead. With a pad that is not 0, `GetCopy` could write past a short `byte[]` in the Mono heap.
+- Why the checks passed: the fakes built the same wrong layout. They now build EA's layout and set the pad word to
+  `0xFFFFFFFF` in one case each.
+- Every internal call that takes an array was checked: `Put`, `GetCopy`, `NpcSet` (fixed), `ScriptStream` (data `+16`,
+  length from the script: right), `DirtyRead` (rebase, already `+8`). No other reader of `+12`.
+
+### 1.2 Found, not fixed (other lanes)
+
+- `rundll32 atlas.asi,AtlasSelfCheckScope` FAILS on untouched origin/main c282d1a:
+  `atlas:selfscope meta: FAIL (6 checks, 1 failed; 15 self-checks ran, 1108 guarded globals, 591 driven restores, 4 leaks, first g_r9d14)`.
+  `g_r9d14` is a rebase global (slide lane). Same result on this branch (§4).
+
+## 2. Open list
+
+Size: S under 1 h, M 1-4 h, L over 4 h, J a game or CAW job only. Status as of this branch.
+
+### 2.1 longRoute (docs/046)
+
+| Id | What | Size | Status |
+|---|---|---|---|
+| G-720 | script array bound at `+12` (NPC set) | S | **fixed here**, game proof left |
+| G-721 | LR-6a open points: window origin sign, `kReachedM` 4 m, store folder, the driver | J + L | **LR-6a built here**; rest open |
+| LR-6 | leg driver: who gets legs, leg loop, H-2 hold, failure pass-through | L (5-8 h) | open, after probe job T-L5a |
+| LR-3 | tile enter / leave in the slide | L | open; waits for rebase P3 in the game (slide lane) |
+| LR-7, LR-8 | car legs, far-Sim arrival times | L each | open |
+| G-493 | band width of the closest-waypoint gather `0x654790` per try | S (static, needs the exe copy) | open |
+| G-494, G-495, G-496, G-506 | straight goal leg; closed-list canary; stale rings; stale FindClosest hit | J (T-L1..T-L3) | open |
+| G-497 | s3 `[RouteSnap]` discard on re-key | M | open, with LR-3 |
+| G-500, G-503 | NPC hand-off at off-screen exits; bike and horse | M (static sweep) | open, LR-7 |
+| G-505, G-532 | seam band width on real windows; lr-cut window layout | J (CAW) | open |
+| G-533 | mixed plans pass the guard | S | open on purpose: needs `lrMixed` from T-L5 first, and the fix edits EA's goal vector |
+| G-534, G-535, G-536, G-655 | store file cap; cost factors; surface bytes; tile files | S each | open (nice to know) |
+| G-654 | NPC set never run in the game | J | open; could not have passed before G-720 |
+| G-677 | household boat routes past the window | M | open, after LR-6 |
+| G-499, G-501 | pin frequency; walk / car run length | J | open |
+
+### 2.2 freeze (docs/042)
+
+| Id | What | Size | Status |
+|---|---|---|---|
+| G-049, G-195..G-214 (most) | FZ-1, frozen park, placement re-apply | - | **suspended**: FZ-1 and the park stood down 2026-11-27 (docs/042 §15): a household Sim is never frozen. Nothing to build until there is a non-household target |
+| docs/042 §15 items 1-6 | a non-household FZ-1 (far NPCs): mover census, alarm / field census for NPC graphs, release rule, save cleanup | L | open, not started (needs the s3 far-Sim machine's target set, G-500) |
+| G-046, G-047, G-048, G-171, G-175, G-176, G-178 | parking and fetch across an EA region switch | L | open; no region switch exists yet (docs/042 §9) |
+| G-203 | placement file | J | built 11-26, not run, suspended with FZ-1 |
+
+### 2.3 seedSims (docs/048)
+
+| Id | What | Size | Status |
+|---|---|---|---|
+| G-547 | N1 box fixed -1..8193 m | S | **built here**, game check left |
+| G-542 | looks pool hash not recorded | S | **built here**, game check left |
+| G-548 | save matrix: autosave, save-as, no-mod load of a promoted household | S + 3 J | open (queue rows, §3) |
+| G-543 | career level not set at create | M | open (needs EA's promotion path read for draws) |
+| G-546 | `SeedSims.Virtual` has no caller | S | open, blocked on the s3 docs/359 hook |
+| G-247 | where EA and NRaas story progression pick empty lots | M (static) | open |
+| G-252 | ids in shipped worlds have bit 0 clear | S (static) | open |
+| G-544, G-545, G-059, G-248, G-249, G-250 | aging vs `G`, inbound references, costs, evict timing | J | open (P3 / P4 queues) |
+| G-246, G-253 | s3 merges (`OnSimThread`, `MakeUniqueId` detour) | - | s3 side |
+
+### 2.4 farDesc / OOP (docs/045, docs/025)
+
+| Id | What | Size | Status |
+|---|---|---|---|
+| G-720 | `byte[]` bound at `+12` (`Put`, `GetCopy`) | S | **fixed here**, game proof left |
+| G-650, G-652 | quit reset; lookups in travel and load | J | open; the queue could not have passed before G-720 |
+| G-653 | `Enable=1` still stands down until a soak with `mhEvictLeft` 0 | J (soak) | open |
+| G-520, G-522, G-526 | bytes per description, size of R, materialise cost | J (D0) | open |
+| G-523, G-524 | full a / b / c walker table; class (b) predicates | M (static CSV) | open |
+| G-525 | NRaas StoryProgression | M | stand-down rule is in (`FarDesc.NraasSp`); census hook open |
+| G-521, G-651 | Boehm growth rule; stuck host | S | open (nice to know) |
+| OOP G-055..G-058, G-235..G-245 | Apex PRs #157 / #158, restart host, install step, refuse-save hook | J / upstream | open, not offline work |
+
+## 3. Game jobs that would test each built item (s3 harness; none written, none run)
+
+1. **G-720, far descriptions:** queue `atlas-far-desc-1126` on a build with `fd=3`: the shadow arm must show stored
+   groups (a `Put` answer of 0, then a load-back equal to what was stored). Before the fix every `Put` was 2. Add a
+   rule that requires `fd=3` on the start line.
+2. **G-720, long routes:** a job with `[LongRoute] Guard=1`: `lrUnrouted` above 0 for NPC plans with every goal far,
+   `lrFarPassed` for household plans, no `lrUnrouted` for a household Sim. Needs a window smaller than the world.
+3. **G-547:** queue `atlas-seed2-p3p4-1127`, save job on a 2048 m world: normal save allowed; then a household Sim
+   placed past the world edge on a scratch save: `atlas:seed save gate refused sim-outside-world 1`. No
+   `terrain extents unread` line.
+4. **G-542:** bake job, then p3p4 with pool A: the first save writes `"lk"`; load with pool B under pg 1:
+   `atlas:seed looks pool SWAPPED`, `looksOk` false, shadow create refused; pool A back: no SWAPPED line. A version-1
+   sidecar of an older run loads with status ok.
+5. **G-548 (not built, rows to add):** autosave and save-as with a transient household; no-mod load of a save with a
+   promoted household that had Sim objects.
+6. **LR-6a, job T-L5a** on `AtlasSlide4096` with `Legs=1`, `Oop=1`: `tiles.lrts` (from `tools/lr-cut.ts cut`) copied
+   to `<page root>lr\store\AtlasSlide4096.lrts`; `LongRouteLegs.Load`, `Store()` until state 2; `Probe` from a spot in
+   region (1,0) to one in region (1,1): `found=1`, a hop at the road gate (3169, 2048), `leg=leg` or `edge`; after a
+   +z slide the probe line shows the moved window origin and the next hop. This settles G-721 points 1 and 2.
+
+## 4. Gates (this branch head)
+
+Run at 04ea011 (plus the docs of this handoff), `S3M_ROOT` = a sims3-modernization checkout with `game-copy/assemblies`.
+Last line of each:
+
+| Gate | Result |
+|---|---|
+| native `native/atlas/build.cmd` (`/W4 /WX`) | `built ...\atlas.asi (page core 0x8185382E, commit 04ea011+dirty)` (dirty = this doc) |
+| managed `node tools/build-mod.ts` | `built ...\atlas.package (680523 bytes, ...)` |
+| `tools/selftest/*` (22 folders) | all rc 0: decodeahead 32, fardesc 142, fog 59, freeze 206, guard 12, houseboat 36 / 36 mutants, **longroute 34 + 15 / 15 mutants**, lotseam 31, multiwindow 65, pageset 39, park 65, predict 57, readable 9, ready 115, rebasewalk 147, routeaware 55, savebracket 24, seedbind 10, **seedsims 54,594 + 9 / 9 mutants**, slidepark 31, terrainopt (driver builds) |
+| `native/atlas/test-*` (7 folders) | all rc 0: heights 96, **longroute `PASS: 120 checks, 0 failed`**, paint 24, pixels 60, predict 26, tilelocal 12, tiles 24 |
+| `native/atlas-oop/test/fd.ps1` | `all far description store checks passed` (unit 153, client 45). On origin/main this script does not link (`AtlasLogV`), fixed in 0fb3aad |
+| `node tools/icall-guard-check.ts` | `icall-guard: PASS (every internal call guarded)`; `--self-check` PASS (20 cases) |
+| `node tools/selfcheck-standdown-check.ts` | `selfcheck-standdown-check: PASS (10 sites, 0 bad)`; `--self-check` PASS (10 checks) |
+| `node tools/log-formats.ts diff ref:origin/main root:.` | `queue rules: 2987 required extraAsi log rules scanned, 0 break with the new formats` (+10 formats added, 0 removed, 0 changed) |
+| `rundll32 atlas.asi,AtlasSelfCheckScope` (meta) | **FAIL, same line as on origin/main c282d1a** (§1.2): `atlas:selfscope meta: FAIL (6 checks, 1 failed; 15 self-checks ran, 1108 guarded globals, 591 driven restores, 4 leaks, first g_r9d14)`. The rebase self-check inside it: `PASS (1038 checks, 0 failed)` |
+
+Not run: any game or CAW job; the x64 `native/atlas-oop/test/run.ps1` round trip (needs the Apex fork checkout); `tools/*.ts`
+tool self-checks outside this area.
+
+## 5. Questions for the owner
+
+1. **Store location (G-721):** is `<page root>lr\store\<name>.lrts` the right place for the offline long-route store,
+   and should `world-build.ts slide-set` run `lr-cut.ts cut` and copy `tiles.lrts` there?
+2. **Gap ids:** G-720 and G-721 were taken out of sequence to stay clear of the other 12-04 lanes. Renumber at the
+   merge if needed (G-720 is named in comments of `fardesc.cpp`, `longroute.cpp`, `test-longroute/longroute.cpp` and
+   `atlas-oop/test/fdclient.cpp`).
+3. **Selfscope meta FAIL on main** (§1.2): who owns `g_r9d14`?
+4. **LR-6 driver:** build it before the 12-10 release, or after (the release config has no `[LongRoute]` switch on)?
+5. **Non-household FZ-1** (docs/042 §15): still wanted now that multi-window gives every household location a window?
