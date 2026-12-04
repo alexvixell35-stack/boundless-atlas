@@ -808,6 +808,8 @@ static bool Atomic(int p) { return kPass[p].atomic || (p == PS_T && g_ttActive);
 // [Rebase] SplitRender (rebase-split.inl): the passes of the current phase; the others are skipped (another phase runs them)
 static int g_passMask = (1 << PS_N) - 1;
 static int g_split;            // [Rebase] SplitRender, default 0
+static int g_commitR;          // NoBlackLayer: the R-set starts in the main S job (rebase-split.inl SplitCommitFrame)
+static void SplitCommitFrame();
 // One slice from the cursor: returns 1 when the whole run is done. budget 0 = no limit. Every 256 items the clock is read.
 static int Slice(double budgetMs) {
   RunState& r = g_r;
@@ -2180,7 +2182,7 @@ static void RunSliceGuarded(double budget, const char* where) {
   }
   int p = g_r.dir < g_r.nDirs ? PassAt(g_r.dir, g_r.step) : -1;
   double t = g_now();
-  __try { if (Slice(budget)) InterlockedExchange(&g_r.done, 1); }
+  __try { if (Slice(budget)) { if (g_commitR) SplitCommitFrame(); InterlockedExchange(&g_r.done, 1); } }
   __except (Fault(where, GetExceptionInformation())) { InterlockedExchange(&g_r.fault, 1); }
   double ms = g_now() - t;
   g_r.slices++;
@@ -3153,6 +3155,7 @@ static DWORD WINAPI Boot(LPVOID) {
     if (g_terrainSlide && (!g_cellKeys || !g_gridKeys || !g_gridShape)) { Log("R-8 off: TerrainSlide=1 needs CellKeys=1 and GridKeys=1 (G shape %s); terrain tables not moved", g_gridShape ? "ok" : "bad"); g_terrainSlide = 0; }
     g_r7Sites = kR7N + (g_terrainSlide ? 1 : 0);   // R-8: site H joins the R-7 install (all eight or none)
     Log("RdRegistry=%d BlackLayerSkipMs=%d NoBlackLayer=%d ParkTileLocal=%d (docs/022 §8.8.29: script Rd by the type registry, black layer skipped under N ms, none on the normal path, parked records tile-local)", g_rdRegistry, g_blackSkipMs, g_noBlack, g_parkTile);
+    if (g_noBlack) Log("NoBlackLayer: commit frame on (acts with SplitRender=1, HoldMain=0): in-view scene models, effects and fog move in the main S job right after the camera (docs/022 §8.8.29 step 3)");
     Log("LotCells=%d (docs/058: script R-9 pre-page by the lot footprint; the one-way test always tests it)", g_lotCells);
     Log("R-8: TerrainSlide=%d (terrain tables move on whole-cell steps; one-way slides stay refused: entered strip)", g_terrainSlide);
     R9Start();

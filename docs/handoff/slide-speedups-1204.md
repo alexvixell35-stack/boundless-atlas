@@ -38,7 +38,13 @@ or replace it with the all-ON queue below once the steps land.
 3. **No black layer on the normal path: done** (same branch): `[Rebase] NoBlackLayer` (default 0); normal path =
    SplitRender=1 and HoldMain=0, black only on the HoldMain path. Finding: the split path draws at least one frame with
    the camera slid and the scene models not (native `Rd view: N in-view models not moved in the commit frame ...`,
-   expected N > 0); fix candidates in docs/022 §8.8.29 item 5 (not built).
+   expected N > 0); fix candidates in docs/022 §8.8.29 item 5.
+   **Mixed frame fixed** (branch `feature/no-mixed-frame-1204`, docs/022 §8.8.29 item 5 "Step 3"; offline, no game run):
+   with NoBlackLayer=1 the R-set starts in the main S job right after pass L (camera): effects, fog and every in-view
+   model are written before that frame's Renderer_BeginFrame; the rest follow in the frame-begin chunks. Live check:
+   `Rd view: 0 in-view models ...; commit frame: models M (T ms), effects + fog yes; late kinds: none`. Queue check to
+   add: that line on every one-way split slide with NoBlackLayer=1, and the frame numbers equal (`camera in the S job of
+   frame F, first R chunk at frame F`).
 4. **done** (branch `feature/progressive-fog-gate-1204`, docs/022 §8.8.29 item 5 "Built": `[Rings] FogStages`, self-check `tools/selftest/fog`). **Progressive fog per tile:** general fog -> terrain ready (ground clears, per-lot clouds) -> lot ready (imposter
    under haze before). Reuse `Rings.CloudsUpdate` (mods/atlas/src/Rings.cs ~373, EdgeClouds) and Dalexlol's PR #5
    pixels / progressive fill (`Rings.PxAsk`, `FillLots`, `kWorkFill`). Self-check: stage per tile correct.
