@@ -3027,6 +3027,44 @@ Supersedes item 2's goal ("a few frames"); `BlackLayerSkipMs` stays as the measu
   slide until fixed. Fix candidates (not built): write the camera-nearest R chunk inside the S main job right after L
   (needs the R rollback that HoldFallback adds, for a failed S verify), or move the camera write to the first R chunk (the
   camera is S-class: photo-mode and map-tag icalls read it on the sim thread, §8.8.26).
+- **Step 3: no mixed frame on the no-black-layer path (built 2026-12-04, branch `feature/no-mixed-frame-1204`; offline,
+  no game run; gated on `NoBlackLayer=1`, no new switch).** Chosen: the first candidate. The second (camera in the first
+  R chunk) is not exact: the sim thread runs between the S verify and the first R chunk and reads the camera (S-class,
+  §8.8.26), so it would see the old camera in the new world. With NoBlackLayer=1 and a one-way split slide, the main S
+  job (one Slice(0), passes P, T, Rd, L) ends with `SplitCommitFrame`: the R-set's start (model walk, view order, UH-6
+  effects and UH-5 fog every direction) and every in-view model through pass V's writer, read back at once; the cursor
+  then stands after the in-view part and the frame-begin chunks write the rest. The S job runs at MainLoop step 4 before
+  `Renderer_BeginFrame` [verified, §8.8.25], so that frame draws the slid camera with every in-view model, effect and fog
+  record moved [inferred from the verified frame order]. The model writer, effects and fog already ran in this job
+  context without SplitRender (pass V of the non-split run is a remote-call slice) [verified in code]. In view now means
+  what the commit frame shows: the moved place (gate value in the pre-slide frustum) or, while not moved, the stale
+  place seen from the slid camera (gate - step in the pre-slide frustum); without a frustum the same two points within
+  150 m of the gate-frame camera point. The earlier test used gate + step, which is neither [inferred from the step
+  algebra: frame translated by d, new frustum = old + d]; NoBlackLayer=0 keeps it. Out-of-view models stay in the
+  chunks: the camera turning faster than the chunks finish can still show one of them unmoved in a later frame
+  [inferred; not counted by the detector].
+  Safety: a failed S verify rolls the commit-frame writes back with the S-set (RollbackBody writes r.items[PS_V] back to
+  the gate values and undoes effects and fog; pass V has a slice, so MainOnlyPending keeps the rollback on the main
+  thread). An unknown effect / fog shape in the commit frame fails the S-set (rollback) instead of damaging the session.
+  At the R-set start the list is walked again in its order (`SplitRelist(add)`): a model erased since the commit frame
+  (R-9's strip step, EA) is never written again, one listed since is appended, so the list equals the old start walk
+  and HoldFallback's trigger 3 compares the same thing. An S job run on the sim thread (frozen-main fallback) skips the
+  commit frame: the R-set starts as before (no frame is drawn meanwhile).
+  Open [inferred, for the strip lane]: a model created after the commit and before the R-set start (EA, or a
+  StripBackground slice, which runs first on the same hook) is appended and shifted if its new-frame place lies in the
+  old window, as the old start walk did; if strip-cell models are scene models this would move them twice.
+  Lines: startup `NoBlackLayer: commit frame on (acts with SplitRender=1, HoldMain=0) ...`; per one-way split slide `Rd
+  view: N in-view models not moved in the commit frame (camera in the S job of frame F, first R chunk at frame G, nearest
+  D m; in view = frustum|within 150 m of the camera); commit frame: models M (T ms), effects + fog yes|no; late kinds:
+  none|models|effects + fog|models, effects + fog`. Working = N 0, F = G, `late kinds: none`.
+  Self-check (`rundll32 atlas.asi,AtlasRebaseSelfCheck`): 833 checks, 0 failed (on main with StripBackground); new: the NoBlackLayer view order
+  (frustum and distance), the commit frame writes in-view models + effects + fog and nothing else, the chunks finish
+  equal to the serial pass V with `Rd view` 0 and no late kinds, the same run without the commit frame counts in-view
+  models and effects + fog late, a rollback after the commit frame puts every model back on the main thread. With the
+  commit-frame writes disabled (mutation) 3 of them fail. Claims: I-022-143 the commit frame shows no in-view model,
+  effect or fog record in the old frame (closes item 4's I-022-113 on this path) [inferred from the verified frame order;
+  live: `Rd view: 0 ... late kinds: none`]. I-022-144 the model writer, effects and fog are safe in the S job at frame
+  step 4 [inferred: the same job context ran pass V without SplitRender].
 - Fixed on the way: SplitRender sorted the gate (old-frame) model positions by distance to the already slid camera
   point, so "nearest first" picked models one step away from the view on a one-way slide; the camera point is now taken
   back to the gate frame before the sort. Per-run R counters (`rChunks`, `rMis`) are reset at each R-set start
