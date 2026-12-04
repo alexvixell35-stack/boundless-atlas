@@ -3718,6 +3718,41 @@ Claims:
   position, which lane C's crossing gate keeps out; open until lane C merges and a game run shows no hold breach.
 - I-022-144 The scratch-TD region read is not proven safe off the main thread (EA readers and heap); kept on it.
 
+### 8.8.40 Round trip at the world edge: written, not refused (2026-12-04, branch `bugfix/binade-shape-1204`; built, self-checked offline, no game run)
+
+**Case.** Sunset Valley `rebase -32 0` / `rebase 0 -32` (s3 queues atlas-splitrender-rerun2-1204 and
+atlas-rebase-chain-1203-rerun2-1204) logged `RESULT REFUSED binade: first physics shape ... field +0x10 value
+0.00541703403 (inexact 7, caught 3, root 17)`. Field +0x10 is the shape's world x (§8.2 physics row: shape position
+`+0x10`, z `+0x18`) [verified]: not a local offset, so it must move. The window is the world box [0, 2048); every
+shape with x in [0, 32) goes below 0 on the way out. Three separate reasons refused it:
+- **inexact:** x - 32 of a value under 32 lands in a coarser binade (0.0054 - 32 rounds to 2^-19), so +32 does not give
+  the gate bits back. Any x >= 32 shifted by -32 is exact (both are multiples of ulp(x)) [verified by the f32 format].
+- **root:** EA's insert drops a shape outside [0, root] from the physics tree, and Apply re-inserts every moved shape.
+- **caught:** items already outside the world (x in [-32, 0)) lie in the way-back window and would move +32.
+
+**Fix (round trips only; one-way slides keep the binade rule).** Precheck marks `Item::rt`; the gate arms the marks
+instead of refusing:
+- `RT_INEXACT`: the slot's gate bits go to a side list (sorted by address); the way back writes those bits instead of
+  v - d. Selection on the way back does not re-test the window for these items (they were in it at the gate).
+- `RT_CAUGHT`: the way back leaves the item (it never moved).
+- `RT_ROOT`: the way out skips EA's re-insert `0x6819B0` for the shape, so it keeps its tree link and node while its x
+  is below 0; the way back re-inserts it at its gate place. Physics drops stay 0.
+- Log: `round trip edge: N inexact slots go back to their gate bits, N items outside the window left on the way back,
+  N shapes outside the physics root keep their tree node until the way back`. Only an out-of-memory side list still
+  refuses (`RESULT REFUSED out-of-memory: round trip edge list`).
+- Between the legs a marked shape sits in its old node with a position outside it, for the frames of one gate under
+  the black layer with the sim thread parked [inferred: no physics step reads it then; the way back fixes it].
+
+**One-way precheck numbers (pond run `inexact 5`, `outside the root after the step 9`).** Those were dropped-column
+items (x < 256 on a -256 step): they are paged out first, never shifted, and are refused by `dropped-column-occupied`.
+The precheck now leaves dropped items out of the binade test and `RootOut` leaves shapes that leave the window out of
+the root count, so a one-way line counts only items that really shift. Parked items (§8.8.37) still count.
+
+**Checks.** Self-check: a shape at 0.00541703403 m, 27 shapes the step puts below 0 and one shape outside the world, on
+a -128 round trip: marks, arm, way out rounds and leaves the outside one, 0 mismatches after, re-insert skipped on the
+way out only for the 23 linked root shapes. A mutation (arm off) fails two of them. `RB_VERSION` 16. Rebase
+self-check 856/856 (on main d0597b0) in all three asi-selfcheck runs.
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,
