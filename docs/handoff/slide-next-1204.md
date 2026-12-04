@@ -308,3 +308,19 @@ All on `AtlasSlide4096` with the release switches, `[PagedLots] Probe=1 BornPage
 
 J9 (leaving-two-loaded) now expects J20's lines. J15 keeps its prefix `leaving-strip-loaded-lot`; the text after it
 changed (§8.2).
+
+### 8.5 Found by the integration build: the G-623 check read past its fake bridge (fixed)
+`rebase-wr-check.inl` (commit `6abba16`, §6.4) built its fake bridge with 0x40 bytes and ran `WrBridgesFix` on it with
+`FakeElemFix`, which reads the element's object pointer at `+0x1B8`: 0x178 bytes past the block [verified: cdb on the
+merged asi, `cmp dword ptr [ecx+1B8h],0`, access violation `0xC0000005` in `rundll32 atlas.asi,AtlasRebaseSelfCheck`].
+- On this branch alone and on the Sims branch alone the self-check passed: the word after the block happened to be
+  readable and 0. With the Sims lane merged the heap lay otherwise and the read hit an unmapped page.
+- The rebase self-check also runs in the game at start when `[Rebase] Enable=1` (`rebase.cpp`, "SKIP self-check
+  failed"). So every build with `6abba16` could crash at start, or take a wild pointer for the bridge's object, with
+  the rebase on [inferred; never seen in a game]. Builds that carry it: this branch from `6abba16` on (also on the
+  remote), `feature/atlas-all-1204`. Not main, stream, Sims or multi-window.
+- Fix: the fake bridge is a whole element (0x1C0 bytes). Rebase self-check PASS 1045 in all four ini states here and
+  on the merged tree that crashed.
+- Same pattern looked for [verified by reading]: every other block handed to `FakeElemFix` is 0x1C0 or 0x200 bytes
+  (`rebase.cpp` `els`, this file's `e1`, `e2`, `rd`). Other fakes were not audited; a page-heap run of the self-check
+  exports would find the rest.

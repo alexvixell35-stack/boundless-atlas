@@ -94,7 +94,8 @@ static void SelfCheckWr() {
   RD(A32(rlist)) = A32(e1); RD(A32(rlist) + 4) = A32(e2);
   RD(A32(rn) + 0x30) = A32(rlist); RD(A32(rn) + 0x34) = A32(rlist) + 8; RD(A32(rn) + 0x38) = A32(rlist) + 16;
   {   // G-623: a bridge in the network (list RN +0xF0) no longer refuses the restore; it is recomputed after the object load
-    BYTE* rn2 = (BYTE*)TtZ(0x200); BYTE* bl = (BYTE*)TtZ(8); BYTE* rl2 = (BYTE*)TtZ(8); BYTE* br = (BYTE*)TtZ(0x40); BYTE* rd = (BYTE*)TtZ(0x200);
+    // the bridge is a whole element (0x1C0): FakeElemFix reads its object pointer at +0x1B8. At 0x40 bytes that read was past the block
+    BYTE* rn2 = (BYTE*)TtZ(0x200); BYTE* bl = (BYTE*)TtZ(8); BYTE* rl2 = (BYTE*)TtZ(8); BYTE* br = (BYTE*)TtZ(0x1C0); BYTE* rd = (BYTE*)TtZ(0x200);
     RD(A32(bl)) = A32(br); RD(A32(rn2) + 0xF0) = A32(bl); RD(A32(rn2) + 0xF4) = A32(bl) + 4;
     RD(A32(rl2)) = A32(rd); RD(A32(rn2) + 0x30) = A32(rl2); RD(A32(rn2) + 0x34) = A32(rl2) + 4;
     void (*ef)(DWORD) = g_elemFix; const int f0 = g_fakeElemFixes;
