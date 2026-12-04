@@ -1,0 +1,328 @@
+// Route-aware paging, script half ([PagedLots] RouteAware=1, default 0; docs/020 §12; pure part RouteAwareCore.cs).
+// Replaces P1's "a Sim is routing within FarM m" refusal. Needs the crossing gate's DoRoute hooks ([Rings] CrossGate=1):
+// every route a Sim, car, boat or houseboat starts is recorded here (Begin / End around the hook) with its sampled path.
+//
+// Page-out (PagedLots.Refusal -> Check): each recorded route is classified against the lot (RouteAwareCore.Classify):
+//   target  -> defer (PagedLots.Out / Drop wait until the route ends, at most kMaxDeferMs, counted);
+//   through -> the lot gets EA's own impassable discourage footprint (Route.AddDiscourageFootprint, bHighImpassable, the
+//              mechanism EA's DynamicRegionBase and social groups use; a live one blocks routes [verified s3 docs/200 run 1])
+//              keyed by the lot's own object id (no new object, nothing in the save). Before Out commits, each through
+//              Sim's goal is planned with the mark live; a failed plan = no way around = defer. Marked lots: the Sim's
+//              running route is replanned by EA's own mid-route push (RequestMidRoutePush, then DoRoute's r.Replan()).
+//              All Sims, household included (Rodney 2026-12-04); household replans are counted apart.
+//   routing Sim with no record -> unknown state: defer.
+// Marked set = P1's page while written or dropped + born lots still empty (Tick, every ~0.5 s), bounded (kMaxMarks).
+// A plan that fails on our mark (blocker is a marked lot) is the lot as destination or the only way: DoRoute's Begin
+// first ignores the mark for that route (AddObjectToIgnoreForRoute), else drops the mark for the lot until it pages in;
+// the crossing gate then holds the Sim at the edge and Tick pages P1's lot in at once (born lots: Fog.QueueJump).
+// Cleanup: marks dropped on page-in (not wanted any more), on world quit, on switch off; never written to the save.
+using System;
+using System.Collections.Generic;
+using Sims3.Gameplay.Abstracts;
+using Sims3.Gameplay.Actors;
+using Sims3.Gameplay;
+using Sims3.Gameplay.Core;
+using Sims3.SimIFace;
+
+namespace Atlas
+{
+    public static partial class Native
+    {
+        // [PagedLots] RouteAware (docs/020 §12): 1 = route-aware page-out (P1's internal call group; absent = 0)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.InternalCall)] public static extern int RouteAware();
+    }
+
+    public static class RouteAware
+    {
+        public const string kBuild = "routeaware-1";   // read back by the queue
+        internal const string kDefer = "defer: ";
+
+        sealed class Rec { public Route R; public Sim Sim; public bool Vehicle, Household, Pushed, Checked; public float[] Px, Pz; public int N; }
+        static readonly Dictionary<object, Rec> sRoutes = new Dictionary<object, Rec>();   // by routing component; End removes
+        static readonly RouteAwareCore.Marks sMarks = new RouteAwareCore.Marks();
+        static readonly Dictionary<ulong, bool> sNeeded = new Dictionary<ulong, bool>();   // lots a route needs: left routable
+        static readonly List<ulong> sFresh = new List<ulong>();                          // marked since the last Tick: replan through routes
+        internal static readonly RouteAwareCore.Deferral sDefer = new RouteAwareCore.Deferral();
+        static int sOn = -1, sMarked, sUnmarked, sPushNpc, sPushHh, sStillThrough, sIgnored, sNoWayNpc, sNoWayHh, sPriorityIn, sFaults, sTicks, sLastIn;
+        static string sLastWhy;
+
+        static void Say(string line) { AtlasNative.Say(line); }
+        static void Fault(string step, Exception e) { if (++sFaults <= 3) Say("p1 routeaware FAULT step=" + step + " " + e.GetType().Name + ": " + e.Message); }
+
+        // switch read once from atlas.asi; live only with the crossing gate's hooks in (the routes come from them)
+        internal static bool On
+        {
+            get
+            {
+                if (sOn < 0) { try { sOn = Read() == 1 ? 1 : 0; } catch (Exception) { sOn = 0; } if (sOn == 1) Say("p1 routeaware " + kBuild + " on (needs [Rings] CrossGate=1 for its route records)"); }
+                return sOn == 1 && Fog.sGate;
+            }
+        }
+        static int Read() { return AtlasNative.Has(AtlasNative.kP1) ? Native.RouteAware() : 0; }   // own method: an unbound call fails here, inside the try
+
+        static ulong Handle(Lot lot) { return lot.ObjectId.Value; }
+
+        static bool Rect(Lot lot, out float[] xs, out float[] zs)
+        {
+            xs = zs = null;
+            Corners k = lot.Corners;
+            if (k == null) return false;
+            xs = new float[4]; zs = new float[4];
+            for (int i = 0; i < 4; i++) { Vector3 q = k[i]; xs[i] = q.x; zs[i] = q.z; }
+            return true;
+        }
+
+        // ---- route records (from the DoRoute hooks, on the router's own task) ----
+        internal static object Begin(object owner, Sim sim, Route r, bool vehicle)
+        {
+            if (!On || owner == null || r == null) return null;
+            try
+            {
+                if (!r.PlanResult.Succeeded() && sMarks.Count > 0) PlanFailed(sim, r);
+                if (!r.PlanResult.Succeeded()) return null;   // EA's failure path owns it
+                Rec c = new Rec(); c.R = r; c.Sim = sim; c.Vehicle = vehicle; c.Household = sim == null || Fog.HouseholdOf(sim);
+                Sample(c);
+                sRoutes[owner] = c;
+                return owner;
+            }
+            catch (Exception e) { Fault("begin", e); return null; }
+        }
+        internal static void End(object key) { if (key != null) sRoutes.Remove(key); }
+
+        static void Sample(Rec c)
+        {
+            float step;
+            c.N = c.Sim == null ? 0 : Fog.Samples(c.Sim, c.R, out c.Px, out c.Pz, out step);
+        }
+
+        // a plan failed: was it our mark? Then the route ends on the lot or has no other way: ignore the mark for this
+        // route, else drop the mark until the lot pages in. Either way the gate then holds the Sim at the edge.
+        static void PlanFailed(Sim sim, Route r)
+        {
+            RoutePlanResult pr = r.PlanResult;
+            foreach (object o in LotManager.AllLots)
+            {
+                Lot lot = o as Lot;
+                if (lot == null || !sMarks.Has(lot.LotId)) continue;
+                float[] xs, zs;
+                bool ours = pr.mBlockerObjectId == Handle(lot) || (Rect(lot, out xs, out zs) && LotFootprint.RectDist(xs, zs, pr.mBlockerLocation.x, pr.mBlockerLocation.z) == 0f);
+                if (!ours) continue;
+                bool hh = sim == null || Fog.HouseholdOf(sim);
+                r.AddObjectToIgnoreForRoute(new ObjectGuid(Handle(lot)));
+                r.Replan();
+                if (r.PlanResult.Succeeded()) { sIgnored++; Line(hh, "p1 routeaware: plan blocked by the mark of lot 0x" + lot.LotId.ToString("X16") + " (destination); mark ignored for this route, household=" + (hh ? 1 : 0)); return; }
+                Unmark(lot.LotId, "a route has no way around it");
+                sNeeded[lot.LotId] = true;
+                if (hh) sNoWayHh++; else sNoWayNpc++;
+                r.Replan();
+                Line(hh, "p1 routeaware: lot 0x" + lot.LotId.ToString("X16") + " is the only way for a route (household=" + (hh ? 1 : 0) + "): mark dropped, replan " + (r.PlanResult.Succeeded() ? "ok" : "FAILED"));
+                return;
+            }
+        }
+
+        static int sNpcLines;
+        static void Line(bool household, string s) { if (household || ++sNpcLines <= 100) Say(s); }
+
+        // ---- page-out check (PagedLots.Refusal); commit = Out / Drop: through Sims are planned around the lot ----
+        internal static bool sCommit;
+        internal static string Check(Lot lot, PagedLots.Scope s)
+        {
+            if (s.RouteLots.ContainsKey(lot)) return kDefer + "a routing Sim's state names the lot (target)";
+            if (!s.RouteComplete && s.Routing.Count > 0) return kDefer + "routing reference walk incomplete (unknown state)";
+            float[] xs, zs;
+            if (!Rect(lot, out xs, out zs)) return kDefer + "lot corners unknown (unknown state)";
+            Dictionary<Sim, bool> recorded = new Dictionary<Sim, bool>();
+            List<Rec> recs = new List<Rec>(sRoutes.Values);
+            int[] cls = new int[recs.Count + s.Routing.Count];
+            bool[] around = new bool[cls.Length];
+            int n = 0;
+            foreach (Rec c in recs)
+            {
+                if (c.Sim != null) recorded[c.Sim] = true;
+                GameObject dest = c.R.DestObj as GameObject;
+                bool destOn = false;
+                try { destOn = dest != null && !dest.HasBeenDestroyed && dest.LotCurrent == lot; } catch (Exception) { }
+                cls[n] = RouteAwareCore.Classify(c.Px, c.Pz, c.N, xs, zs, destOn);
+                around[n] = cls[n] != RouteAwareCore.kThrough || !sCommit || c.Vehicle || Around(c, lot, xs, zs);
+                n++;
+            }
+            foreach (Sim sim in s.Routing) if (!recorded.ContainsKey(sim)) { cls[n] = RouteAwareCore.kUnknown; around[n] = true; n++; }
+            string why = RouteAwareCore.Decide(cls, around);
+            if (why != null && sCommit && !Wanted(lot.LotId)) Unmark(lot.LotId, "page-out deferred");
+            return why == null ? null : kDefer + why;
+        }
+
+        // the goal planned again with the lot marked: a plan that goes around (not through the lot) = a way around exists
+        static bool Around(Rec c, Lot lot, float[] xs, float[] zs)
+        {
+            try
+            {
+                if (c.Sim == null || c.N == 0) return false;
+                if (!sMarks.Has(lot.LotId)) Mark(lot);
+                if (!sMarks.Has(lot.LotId)) return false;
+                Route p = c.Sim.CreateRoute();
+                if (p == null || !p.PlanToPoint(new Vector3(c.Px[c.N - 1], c.Sim.Position.y, c.Pz[c.N - 1])).Succeeded()) return false;
+                Rec t = new Rec(); t.Sim = c.Sim; t.R = p; Sample(t);
+                return RouteAwareCore.Classify(t.Px, t.Pz, t.N, xs, zs, false) == RouteAwareCore.kNone;
+            }
+            catch (Exception e) { Fault("around", e); return false; }
+        }
+
+        // a deferral: wait (on the probe's task) until `again` gives no deferral; bounded by kMaxDeferMs
+        internal delegate string Recheck();
+        internal static string Wait(string why, Recheck again)
+        {
+            while (why != null && why.StartsWith(kDefer))
+            {
+                int step = sDefer.Step(System.Environment.TickCount, true);
+                if (step == RouteAwareCore.kGiveUp) { Say("p1 routeaware: deferral gave up after " + RouteAwareCore.kMaxDeferMs + " ms: " + why); return why.Substring(kDefer.Length) + " (deferred " + RouteAwareCore.kMaxDeferMs + " ms, safety net)"; }
+                if (sDefer.Count > 0 && why != sLastWhy) { Say("p1 routeaware: page-out deferred: " + why.Substring(kDefer.Length)); sLastWhy = why; }
+                try { Sims3.SimIFace.Simulator.Sleep(100); } catch (Exception) { return why.Substring(kDefer.Length) + " (not in a task: no wait)"; }
+                why = again();
+            }
+            sDefer.Step(System.Environment.TickCount, false);
+            sLastWhy = null;
+            return why;
+        }
+
+        // ---- marks ----
+        static void Mark(Lot lot)
+        {
+            float[] xs, zs;
+            if (!Rect(lot, out xs, out zs) || !sMarks.Add(lot.LotId)) return;
+            // corners in angle order round the centre (EA's footprints are point rings)
+            float cx = (xs[0] + xs[1] + xs[2] + xs[3]) / 4f, cz = (zs[0] + zs[1] + zs[2] + zs[3]) / 4f;
+            int[] o = { 0, 1, 2, 3 };
+            Array.Sort(o, delegate(int a, int b) { return Math.Atan2(zs[a] - cz, xs[a] - cx).CompareTo(Math.Atan2(zs[b] - cz, xs[b] - cx)); });
+            Vector3[] ring = new Vector3[4];
+            Vector3 c0 = lot.Corners[0];
+            for (int i = 0; i < 4; i++) ring[i] = new Vector3(xs[o[i]], c0.y, zs[o[i]]);
+            if (!Route.AddDiscourageFootprint(Handle(lot), ring, true, false)) { sMarks.Drop(lot.LotId); Say("p1 routeaware: mark of lot 0x" + lot.LotId.ToString("X16") + " REFUSED by the route manager"); return; }
+            sMarked++; sFresh.Add(lot.LotId);
+            Say("p1 routeaware: lot 0x" + lot.LotId.ToString("X16") + " marked unroutable (marks " + sMarks.Count + ")");
+        }
+        static void Unmark(ulong lotId, string why)
+        {
+            if (!sMarks.Has(lotId)) return;
+            sMarks.Drop(lotId);
+            Lot lot = PagedLots.Find(lotId);
+            try { if (lot != null) Route.RemoveDiscourageFootprint(Handle(lot)); } catch (Exception e) { Fault("unmark", e); }
+            sUnmarked++;
+            Say("p1 routeaware: lot 0x" + lotId.ToString("X16") + " routable again (" + why + ", marks " + sMarks.Count + ")");
+        }
+
+        static void WantSet(Dictionary<ulong, bool> want)
+        {
+            ulong p = PagedLots.OutLot();
+            if (p != 0) want[p] = true;
+            if (!AtlasNative.Has(AtlasNative.kBorn)) return; // never call a missing internal call (icall-guard-check)
+            int n = Native.BornCount();
+            // shortcut: the first kMaxMarks born lots in born's order, not the nearest; upgrade when a world has more pending lots
+            for (int i = 0; i < n && want.Count < RouteAwareCore.kMaxMarks; i++) want[Native.BornId(i)] = true;
+        }
+        static bool Wanted(ulong lotId) { Dictionary<ulong, bool> w = new Dictionary<ulong, bool>(); WantSet(w); return w.ContainsKey(lotId); }
+
+        // ---- every probe-task loop (PollTask), paced to ~0.5 s ----
+        internal static void Tick()
+        {
+            if (++sTicks % 50 != 0) return;
+            if (!On) { if (sMarks.Count > 0) ClearAll("switch or gate off"); return; }
+            try
+            {
+                if (!GameStates.IsLiveState || GameStates.IsTravelling) return;
+                List<object> gone = new List<object>();   // records of Sims reset or destroyed mid-route (End never ran)
+                foreach (KeyValuePair<object, Rec> e in sRoutes) if (e.Value.Sim != null && e.Value.Sim.HasBeenDestroyed) gone.Add(e.Key);
+                foreach (object k in gone) sRoutes.Remove(k);
+                Dictionary<ulong, bool> want = new Dictionary<ulong, bool>();
+                WantSet(want);
+                List<ulong> stale = new List<ulong>();
+                foreach (ulong l in sNeeded.Keys) if (!want.ContainsKey(l)) stale.Add(l);
+                foreach (ulong l in stale) sNeeded.Remove(l);
+                // unwanted marks go, wanted ones come (Plan decides, Mark / Unmark tell the route manager)
+                List<ulong> add = new List<ulong>(), drop = new List<ulong>();
+                sMarks.Plan(want.Keys, sNeeded.Keys, add, drop);
+                foreach (ulong l in drop) Unmark(l, want.ContainsKey(l) ? "a route needs it" : "paged in or no longer pending");
+                foreach (ulong l in add) { Lot lot = PagedLots.Find(l); if (lot != null) Mark(lot); }
+                Replans();
+                PriorityIn();
+            }
+            catch (Exception e) { Fault("tick", e); }
+        }
+
+        // running routes through a freshly marked lot: EA's own mid-route push, then DoRoute replans (r.Replan())
+        static void Replans()
+        {
+            foreach (Rec c in sRoutes.Values)
+            {
+                if (c.Vehicle || c.Sim == null) continue;
+                if (c.Pushed && !c.Checked) { c.Checked = true; Sample(c); if (Through(c)) { sStillThrough++; Line(c.Household, "p1 routeaware: sim 0x" + c.Sim.ObjectId.Value.ToString("X16") + " still routes through a marked lot after its replan"); } continue; }
+                if (c.Pushed || sFresh.Count == 0 || !Through(c)) continue;
+                if (!c.Sim.SimRoutingComponent.RequestMidRoutePush(null, 0f, 0.5f)) continue;   // push immune now: next tick
+                c.Pushed = true;
+                if (c.Household) sPushHh++; else sPushNpc++;
+                Line(c.Household, "p1 routeaware: sim 0x" + c.Sim.ObjectId.Value.ToString("X16") + " replans around a marked lot (household=" + (c.Household ? 1 : 0) + ")");
+            }
+            sFresh.Clear();
+        }
+        static bool Through(Rec c)
+        {
+            foreach (object o in LotManager.AllLots)
+            {
+                Lot lot = o as Lot;
+                float[] xs, zs;
+                if (lot != null && sMarks.Has(lot.LotId) && Rect(lot, out xs, out zs) && RouteAwareCore.Classify(c.Px, c.Pz, c.N, xs, zs, false) == RouteAwareCore.kThrough) return true;
+            }
+            return false;
+        }
+
+        // P1's dropped lot that a held Sim waits for, or that a recorded route ends on: page it in now (born lots: Fog.QueueJump)
+        static void PriorityIn()
+        {
+            ulong d = PagedLots.DroppedLot();
+            if (d == 0 || unchecked(System.Environment.TickCount - sLastIn) < 2000) return;
+            Lot lot = PagedLots.Find(d);
+            float[] xs, zs;
+            bool want = Fog.Waited(d);
+            if (!want && lot != null && Rect(lot, out xs, out zs))
+                foreach (Rec c in sRoutes.Values) if (RouteAwareCore.Classify(c.Px, c.Pz, c.N, xs, zs, false) == RouteAwareCore.kTarget) { want = true; break; }
+            if (!want) return;
+            sLastIn = System.Environment.TickCount;
+            string r = PagedLots.PriorityIn();
+            if (r != null) { sPriorityIn++; Say("p1 routeaware: priority page-in of lot 0x" + d.ToString("X16") + " (a Sim waits for it): " + r); }
+        }
+
+        static void ClearAll(string why)
+        {
+            List<ulong> all = new List<ulong>();
+            sMarks.Clear(all);
+            foreach (ulong l in all)
+            {
+                Lot lot = PagedLots.Find(l);
+                try { if (lot != null) Route.RemoveDiscourageFootprint(Handle(lot)); } catch (Exception) { }
+                sUnmarked++;
+            }
+            if (all.Count > 0) Say("p1 routeaware: " + all.Count + " marks dropped (" + why + ")");
+        }
+
+        internal static void WorldQuit()
+        {
+            ClearAll("world quit");
+            if (sMarked + sDefer.Count > 0)
+                Say("p1 routeaware quit: marked " + sMarked + ", unmarked " + sUnmarked + ", replans npc " + sPushNpc + " household " + sPushHh + ", still through " + sStillThrough
+                    + ", ignored for destination " + sIgnored + ", no way around npc " + sNoWayNpc + " household " + sNoWayHh + ", deferrals " + sDefer.Count + " (" + sDefer.TotalMs + " ms, max " + sDefer.MaxMs
+                    + " ms, gave up " + sDefer.GiveUps + "), priority page-ins " + sPriorityIn);
+            sRoutes.Clear(); sNeeded.Clear(); sFresh.Clear(); sDefer.Reset(); sNpcLines = 0;
+        }
+
+        // harness: counters (queue read-back)
+        public static Dictionary<string, object> Status()
+        {
+            Dictionary<string, object> r = new Dictionary<string, object>();
+            r["build"] = kBuild; r["on"] = On; r["marks"] = sMarks.Count; r["marked"] = sMarked; r["unmarked"] = sUnmarked; r["routes"] = sRoutes.Count;
+            r["replansNpc"] = sPushNpc; r["replansHousehold"] = sPushHh; r["stillThrough"] = sStillThrough; r["ignored"] = sIgnored;
+            r["noWayNpc"] = sNoWayNpc; r["noWayHousehold"] = sNoWayHh; r["deferrals"] = sDefer.Count; r["deferMs"] = sDefer.TotalMs; r["deferMaxMs"] = sDefer.MaxMs;
+            r["deferGiveUps"] = sDefer.GiveUps; r["priorityIn"] = sPriorityIn; r["needed"] = sNeeded.Count; r["faults"] = sFaults;
+            return r;
+        }
+    }
+}

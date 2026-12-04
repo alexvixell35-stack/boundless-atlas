@@ -138,6 +138,10 @@ needs the Rd walk time in its `cost:` line. Switches:
 
 ## Next tasks
 
+0s. P1 route-aware page-out built 2026-12-04 (docs/020 §13, branch `bugfix/p1-route-aware-1204`, `[PagedLots] RouteAware=0`,
+needs `[Rings] CrossGate=1`): no more "a Sim is routing within FarM m" refusal; offline self-test 40/40, not run. Next: s3
+queue `atlas-p1-routeaware-1204` on Sunset Valley (claims 13.3-13.6 and 13.8 are proven or refuted there).
+
 0r. **Sliding 4096 release (above):** build `AtlasSlide4096` (docs/067, CAW jobs first), land the open slide items by
 Mon 12-07, repin and run `atlas-4096-sliding-release-1204` Tue-Wed, release Thu 12-10 on Rodney's go.
 

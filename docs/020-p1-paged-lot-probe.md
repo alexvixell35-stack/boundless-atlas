@@ -406,3 +406,48 @@ game side in `PagedLots.cs`); the asi is unchanged.
 Self-test: `node tools/selftest/pageset/run.ts` (39 checks: rule coverage, a model round trip with EA's destroy
 semantics for inventory, nested inventory and slotted child, household inventory and Sim-held object untouched, and two
 negative runs that catch the old rule and a missing detach). In game: s3 queue `atlas-stream-reader-diag-rerun3-1204`.
+
+## 13. Route-aware page-out (2026-12-04, `[PagedLots] RouteAware`, default 0)
+
+Replaces the refusal `a Sim is routing within FarM m` (hit twice on Sunset Valley on 12-04: stream reader own2 02:03,
+p1destroy smoke 03:19). Rodney 2026-12-04: Sims passing through a paged-out lot go around it; the no-stopgap rule
+covers P1 paging (refusals stay only as safety nets for unknown or damaged state). Household rule for this feature
+(Rodney, same day): a household Sim going through a lot that is not its destination goes around it like an NPC; a
+household Sim heading to the lot keeps it from paging out (or pages it in first, top priority); never teleported, moved,
+faked or skipped; a household Sim with no route left is a fail.
+
+Script `mods/atlas/src/RouteAware.cs`, pure part `RouteAwareCore.cs`, native switch in `pagedlots.cpp` (internal call
+`Atlas.Native::RouteAware`, P1 group). Needs `[PagedLots] Probe=1` and `[Rings] CrossGate=1` (its route records come
+from the crossing gate's DoRoute hooks). Off: P1 behaves exactly as before.
+
+| Case | What happens |
+|---|---|
+| (c) route neither ends on nor crosses the lot | no effect; distance is no longer a reason |
+| (a) target: route ends on the lot, or its `DestObj` is on it; or a routing Sim's state names the lot (`RouteLots`) | page-out (`out`, `drop`) waits, retried every 100 ms until the route ends, at most 120 s (then refused: safety net); counted (`deferrals`, ms, max) |
+| (a) on a lot already out: the plan fails on our mark | `Begin` ignores the mark for that route (`AddObjectToIgnoreForRoute`) and replans; the crossing gate holds the Sim at the edge; `Tick` pages P1's lot in at once (`loadA`, "route-aware priority page-in"); born lots jump born's queue (`Fog.QueueJump`) |
+| (b) through, a way around exists | the lot gets EA's impassable discourage footprint; running routes through it replan via EA's mid-route push (`RequestMidRoutePush`, then `DoRoute`'s `r.Replan()`); household replans counted apart |
+| (b) through, no way around (the plan with the mark live fails or still crosses) | before page-out: defer; on a lot already out: the mark is dropped until the lot pages in, the gate holds the Sim and the lot pages in |
+| routing Sim with no route record | unknown state: defer (safety net) |
+
+Marked set: P1's page while written or dropped, plus born lots still empty, at most 64 (`kMaxMarks`; shortcut: born's
+first 64, not the nearest). Marks are keyed by the lot's own object id (no new object), dropped when the lot pages in or
+stops pending, on world quit and when the switch or gate goes off. Records are dropped by `End` (finally) and for
+destroyed Sims each tick.
+
+Claims:
+
+| # | Claim | Status |
+|---|---|---|
+| 13.1 | `Route.AddDiscourageFootprint(handle, ring, bHighImpassable: true, ...)` is EA's own route block (DynamicRegionBase, social groups, LotManager placement) | [verified] decompiled C# |
+| 13.2 | A live impassable region blocks routes to a goal inside it (`FailedBecauseNoPathToDestination`, blocker Object) | [verified] s3 docs/200 run 1 probes |
+| 13.3 | Routes that only cross the region plan around it when a way exists | [inferred] (social-group regions); the queue proves it |
+| 13.4 | Discourage footprints are keyed by script handle apart from object footprints, so the lot's own id is a free key | [inferred] (EA keys a Sim's discourage footprint by the Sim's own id, `DynamicSimFootprint`) |
+| 13.5 | `AddObjectToIgnoreForRoute(handle)` makes that route ignore the discourage footprint of the same handle | [inferred]; if not, the mark is dropped for the lot (the fallback row above), so no route is left failed |
+| 13.6 | `RoutePlanResult.mBlockerObjectId` names our handle when our mark fails a plan | [inferred]; the blocker location inside a marked lot is the second test |
+| 13.7 | `RequestMidRoutePush` is EA's cross-task request: the pushed Sim steps aside on its own task, stands briefly, then `DoRoute` replans `r` | [verified] decompiled C# (`SimRoutingComponent.RequestMidRoutePush`, `MidRouteBePushed`, `DoRoute` loop) |
+| 13.8 | Discourage footprints are runtime route-manager state, not written to the save | [inferred]; the marks are dropped at world quit anyway |
+| 13.9 | `SimRoutingComponent.DoRoute` is entered with a failed plan (it runs EA's failure behaviour), so the hook sees plans our mark failed | [verified] decompiled C# |
+
+Self-test: `node tools/selftest/routeaware/run.ts` (40 checks: classification incl. a Sim leaving the lot it stands on,
+the decision for NPC and household routes, mark plan / restore / needed / bounded / quit, deferral retry, give-up and
+tick wrap). In game: s3 queue `atlas-p1-routeaware-1204` (not run).
