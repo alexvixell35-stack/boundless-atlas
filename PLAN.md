@@ -195,6 +195,13 @@ location tracker, logging only. Self-tests 65/65 + native 6/6, not run. Next (af
 repro on `AtlasCawStitchedWN_4096` with TestTier=512 (two household Sims 1.5-3 km apart), then MW-6 / MW-4 on the same
 setup (docs/069 §4).
 
+0zb. Toward MW-2, the masked slide, 2026-12-04 (branch `feature/mw2-mask-1204` from the combined build, build only, not
+    run; handoff `docs/handoff/mw2-mask-1204.md`): the armed mask and its gate (`[MultiWindow] Mask=0`), the pure core
+    `native/atlas/mwmaskcore.h` (sub-grid rotation, R-9 strip plan of a rectangle, per-cell site H) proved equal to the
+    whole-world slide's functions, site H wired, Busy per slot, the R-1 format settled, `InSameSlot` called by the lot
+    pager. The gate arms the whole grid only. Next: the table passes read the rectangle (handoff §11), then the
+    world-lot tree step and a masked run in the self-check.
+
 0za. Multi-window MW-4, MW-5, MW-8, MW-6 (in part), MW-10 (first piece) built 2026-12-04, offline only, not run
 (handoff `docs/handoff/mw-next-1204.md`, branch `feature/mw-next-1204`, one commit per package, native MW 6). All default
 off and behind `[MultiWindow] Track=1`: `Pager` (content pager per 64 m square, logging), `Budget` (budget controller with

@@ -601,6 +601,15 @@ Sims, and the terrain tables rotated inside the slot's cell sub-grid (R-8 rotate
 by a rect mask yet: R-7 / R-8 site H, which subtracts one global terrain shift: it becomes a per-cell lookup (R-7
 already keeps a per-cell side table) [inferred].
 
+**Built toward it, 2026-12-04 (docs/handoff/mw2-mask-1204.md; offline, not run).** The rectangle is one armed state
+(`g_mk`: slot id and a rectangle of terrain cells, `[MultiWindow] Mask=0`), read by the passes and, through the
+window read-back, by the script half; the slide is asked as today. The pure core `native/atlas/mwmaskcore.h` has the
+sub-grid rotation, the wrapped test, the R-9 strip plan and leaving strip of a rectangle and the per-cell site H
+table, each proved equal to the whole-world function on the whole grid and on a rectangle taken out as its own world.
+Site H is wired: centre - terrain shift - the cell's extra, the extra being 0 until a slot slides alone. The table
+passes (Rt with its seam and G steps, R-8's tables and trees, the R-9 gate, the world-lot tree below) do not read
+the rectangle yet, so the gate arms the whole grid only, and that is the single window's slide [verified, self-check].
+
 **World-lot routing trees at 256 m (G-563, closed statically, MW-0).** Read: insert `0x6653A0` (recursive, three
 callers `0x66563E`, `0x66570A`, `0x665E72`), the bounds setter `0x6646F0` and the walk cursor `0x66A040` [verified].
 
@@ -694,6 +703,11 @@ render row). If the new location's slot is too small for 2048, the packer moves 
   as a `slots` array. Without it the saved EA positions of a second location cannot be placed in the Atlas world.
   (Collapsing every slot back to its canonical place before the native save works only when every location lies
   inside the 8192 m block world, so it is the no-sidecar mode for block worlds, not the general rule.)
+- **Settled 2026-12-04 (our choice, docs/handoff/mw2-mask-1204.md §5):** the R-1 line keeps its format and the `slots`
+  array stays in its own file `<key>.slots.jsonl`, joined by the key and the clock. `<key>.rebase.jsonl` already has a
+  key `slots` (the window-restore line's region string) and its readers find fields by name anywhere in a line. A
+  slot's `off` is its extra shift in cells on top of the R-1 `shift`; a line with moved slots is placed only on the
+  R-1 window of the same save, else it counts as missing. A single window writes `off` 0 and `moved` 0, as today.
 - **Saves mid-trip** follow G-502: the Sim is saved at its spot; at load EA re-plans and the plan funnel starts legs.
 - **Load:** EA loads the world; Atlas's load hook (`0xC6CF80`, the R-1 entry hook) resets window state; under the
   loading screen the controller groups household Sims into locations from their saved positions plus the sidecar
@@ -779,7 +793,7 @@ realistic big-world judgments). All after HS-MW-1 and HS-MW-2 clear, except the 
 |---|---|---|---|
 | MW-0 | static: leakage census (§3.5), render isolation sites (§3.4), world-lot tree depth (§6.1), audio, rays, rabbit-hole exit. **Done 2026-11-27**; lot scoring and camera clamp shapes left to MW-6 | done | 0 |
 | MW-1 | slot packer on the 16 x 16 cell grid, guard rules, re-pack by moves; offline self-check (random splits and merges never overlap, never leave Q). **Built 2026-12-04, logging only (docs/069)** | 3-5 | 0 |
-| MW-2 | masked slide: rect test in every pass, sub-grid rotation for terrain, chunks, G, paint; per-cell site H; self-check against the whole-world slide on a full-Q rect | 8-14 | 1 (round trip, hashes) |
+| MW-2 | masked slide: rect test in every pass, sub-grid rotation for terrain, chunks, G, paint; per-cell site H; self-check against the whole-world slide on a full-Q rect. **Built in part 2026-12-04, not run (`mwmaskcore.h`, `rebase-mask.inl`, `[MultiWindow] Mask=0`; docs/handoff/mw2-mask-1204.md): the mask and its gate, the sub-grid rotation, the R-9 strip plan of a rectangle, per-cell site H (wired), Busy per slot, the R-1 format choice. Left: the table passes reading the rectangle (the gate arms the whole grid only), the world-lot tree step, a masked run** | 8-14 | 1 (round trip, hashes) |
 | MW-3 | location tracker (managed): household scope incl. pets, babies, toddlers, unknown = household; clustering; rabbit-hole and empty-home pockets; tier rules and dwell. **Built 2026-12-04, logging only (docs/069)** | 4-7 | 1 |
 | MW-4 | content pager per 64 m square: square map of lots and world-lot objects, disc union, hysteresis, corridor order, loader A budget. **Built 2026-12-04, logging only (`MwPageCore.cs`, `[MultiWindow] Pager=0`, docs/handoff/mw-next-1204.md)** | 5-8 | 1 |
 | MW-5 | budget controller: inputs, high-water model, sizing order, rate limits, fog and ring follow. **Built 2026-12-04, logging only (`MwBudgetCore.cs`, `[MultiWindow] Budget=0`, docs/handoff/mw-next-1204.md)** | 3-5 | 1 (grow / shrink stress) |
@@ -787,7 +801,7 @@ realistic big-world judgments). All after HS-MW-1 and HS-MW-2 clear, except the 
 | MW-7 | split cut and merge with routes and the leg driver; seam restore only within a slot | 5-9 | 2 |
 | MW-8 | sidecar `slots`, load rebuild, damaged-session rule. **Built 2026-12-04, verdict logged only (`MwSidecarCore.cs`, `[MultiWindow] Sidecar=0`, own file `<key>.slots.jsonl`; docs/handoff/mw-next-1204.md)** | 2-4 | 1 |
 | MW-9 | 6th-split policy (after Rodney decides) and counters (`mwSplits`, `mwMerges`, `mwCutVetoed`, `mwGrowWaitMs`, `mw6thSwitch`) | 1-2 | 0 |
-| MW-10 | leakage fixes (§3.5). Picks: `InSameSlot` predicate and slot table 1 h, H1 1.5 h, H2 + H3 1 h, H4 1 h (+ shadow worker), H5 + H6 4.5 h, world-lot review 1.5 h, `CanSeeObject` 0.5 h, counters, self-check, docs 1.5 h (11-14 h). Quotas and existence (G-578): Atlas content index 2 h, Q1-Q6 10 h, counters and docs 1.5 h (13-14 h). Predicate and harness shared. **First piece built 2026-12-04 (`MwSameSlotCore.cs`, `MultiWindowSlots.InSameSlot`, `[MultiWindow] SameSlot=0`): the predicate and the slot table; no hook yet (docs/handoff/mw-next-1204.md §6)** | 22-26 | 5-6 |
+| MW-10 | leakage fixes (§3.5). Picks: `InSameSlot` predicate and slot table 1 h, H1 1.5 h, H2 + H3 1 h, H4 1 h (+ shadow worker), H5 + H6 4.5 h, world-lot review 1.5 h, `CanSeeObject` 0.5 h, counters, self-check, docs 1.5 h (11-14 h). Quotas and existence (G-578): Atlas content index 2 h, Q1-Q6 10 h, counters and docs 1.5 h (13-14 h). Predicate and harness shared. **First piece built 2026-12-04 (`MwSameSlotCore.cs`, `MultiWindowSlots.InSameSlot`, `[MultiWindow] SameSlot=0`): the predicate and the slot table; no hook yet (docs/handoff/mw-next-1204.md §6). First callers 2026-12-04: the lot pager's four distance rules (`PagedLots.SameSlot`); the predicate separates only once a masked slide has moved content (docs/handoff/mw2-mask-1204.md §6)** | 22-26 | 5-6 |
 | MW-11 | sim-only tier (§2.5): scene setup skip and replay, Sims and world-lot objects, terrain mesh drop, `R_live` per slot, effect keep rule, staged upgrade on the docs/050 queue, counters | 6-10 | 2-3 |
 | **total** | | **64-98** after MW-0 | **16-19** |
 
