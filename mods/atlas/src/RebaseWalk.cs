@@ -4,8 +4,9 @@
 // offline self-check (tools/selftest/rebasewalk) runs it on fake types.
 //
 // Roots: the objects the caller passes (live GameObjects), then the statics of the types it passes. A static of a type
-// with a type initializer is not read (reading it runs the initializer): it is counted as unread and keeps one-way
-// slides refused. From a root the walk follows every reference field, array element, delegate target and boxed value;
+// with a type initializer (§8.8.45): skipped when its declared type cannot reach a position (CanReach, metadata only);
+// else the native init bit (Init) decides: ran = read as any static, not run = still its zero default, nothing to shift
+// (counted uninitialized, watched until the slide); no reader or an unknown state = unread, keeps one-way slides refused. From a root the walk follows every reference field, array element, delegate target and boxed value;
 // structs are walked in place (up to 4 deep) and written back through their container. Visited objects are kept by
 // reference identity. Bound: MaxObjects (a walk that hits it is truncated and refuses a slide).
 //
@@ -119,27 +120,34 @@ namespace Atlas
             public new bool Equals(object a, object b) { return ReferenceEquals(a, b); }
             public int GetHashCode(object o) { return RuntimeHelpers.GetHashCode(o); }
         }
-        struct Work { public object O, Root; public string Label; public bool Hh, Keyed, Pk; public int Depth; }   // Root: the census root (an object or a static's Type) it was first reached from (§8.8.46)
+        struct Work { public object O, Root; public string Label; public bool Hh, Keyed, Pk; public int Depth; }   // Root: the census root (an object or a static's Type) it was first reached from (§8.8.48)
 
         // settings
         public float X0, X1, Z0, Z1;
         public int Dx, Dz, Mode, MaxObjects = 2000000, MaxDepth = int.MaxValue;
         public int BudgetMs = -1, MaxTotalMs = 20000;   // BudgetMs < 0: one slice; 0: yield after every object (self-check)
-        public long BudgetUs = -1;                       // >= 0 (with BudgetMs >= 0): the slice budget in microseconds (§8.8.45 RdIdle)
+        public long BudgetUs = -1;                       // >= 0 (with BudgetMs >= 0): the slice budget in microseconds (§8.8.47 RdIdle)
         public bool Record;                              // mode 0: keep the shift hits for Validate / Apply
         public Tick Yield;
         public delegate long Clock();                    // microseconds
         public Clock NowUs;                              // null: Environment.TickCount (10-16 ms steps); the game passes EA's StopWatch
         public readonly Dictionary<string, Kind> Table = new Dictionary<string, Kind>();
+        // §8.8.45 statics behind a type initializer: the native StaticInit (rebase 19+). op 0: has f's class run its type
+        // initializer (1 ran, 0 not run, -1 unknown), never running it; 1 clear the watch; 2 watch f's class (index, < 0
+        // failed); 3 first watched index >= i whose state is no longer "not run" (-1 none, < -1 unreadable). Null: no reader, every static
+        // behind an initializer that can reach a position counts unread (refuses), as before.
+        public delegate int InitOp(int op, FieldInfo f, int i);
+        public InitOp Init;
         // results
         public int Objects, Roots, StaticTypes, StaticFields, UnreadTypes, UnreadFields, Fields, InWindow, Moved, Skipped, Mismatches, Errors, DepthCut;
+        public int SkippedStatics, UninitFields, UninitTypes, LateInits;   // §8.8.45: skipped by type, initializer not run, read after the census
         int mDepth = -1;   // depth of the object being visited; roots and statics are pushed at depth 0
         // §8.8.31 / §8.8.37: true for a root this slide parks (a non-household Sim or a world-lot object in the dropped
         // column, parked right before the native slide). Its dropped-column hits are counted as Parked, not Dropped: they
         // do not refuse the slide and its shift holders move with the native side (which moves the parked object too).
         public Scope Parking;
         bool mPk;
-        object mRoot;   // the root of the work being visited (§8.8.46 RdLazy)
+        object mRoot;   // the root of the work being visited (§8.8.48 RdLazy)
         // Registry (docs/022 §8.8.29, [Rebase] RdRegistry): Prune skips every field and array whose declared type cannot
         // lead to a position by type metadata (CanReach); the registry walk also skips such roots and static types
         public bool Prune;
@@ -188,7 +196,7 @@ namespace Atlas
         public void Run(IEnumerable<object> roots, Scope scope, IEnumerable<Type> staticTypes)
         {
             mTotal0 = mSlice0 = Now();
-            // §8.8.46 Lazy: household-scope roots first, drained before the rest, so every object they reach is attributed to
+            // §8.8.48 Lazy: household-scope roots first, drained before the rest, so every object they reach is attributed to
             // a household root (first sight wins); off: one pass in the caller's order (today's census)
             for (int pass = Lazy ? 0 : 1; pass < 2; pass++)
             {
@@ -515,15 +523,18 @@ namespace Atlas
             Set(l, box);
         }
 
-        // true: at least one static field was read (a type whose statics can be re-read after a write, §8.8.45)
-        bool Statics(Type t)
+        bool Statics(Type t) { return Statics(t, false); }
+        // true: at least one static field was read (a type whose statics can be re-read after a write, §8.8.47)
+        // ran: the caller saw the type initializer run (Inits), read without asking again
+        bool Statics(Type t, bool ran)
         {
             if (t == null || t.ContainsGenericParameters) return false;
             FieldInfo[] fs;
             try { fs = t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly); }
             catch (Exception) { Errors++; return false; }
             int read = StaticFields;
-            bool any = false, init = t.TypeInitializer != null, unread = false;
+            bool any = false, init = t.TypeInitializer != null && !ran, unread = false, uninit = false;
+            int state = -2;   // the class's initializer state, asked once per type (-2 not asked yet)
             foreach (FieldInfo f in fs)
             {
                 if (f.IsLiteral) continue;
@@ -533,11 +544,16 @@ namespace Atlas
                 string key = t.FullName + "." + f.Name;
                 if (init)
                 {
-                    // reading would run the type initializer: never read; a classified leave key does not count
+                    // reading would run the type initializer if it has not run: a classified leave key does not count, a
+                    // type that cannot reach a position needs no read (metadata only, nothing initialised), else ask the
+                    // native init bit: not run = still the zero default, nothing to shift (its first reader computes it
+                    // after the slide); ran = read as any static; unknown = unread (refuses)
                     Kind k;
                     if (Table.TryGetValue(key, out k) && k == Kind.Leave) continue;
-                    UnreadFields++; unread = true;
-                    continue;
+                    if (!CanReach(ft)) { SkippedStatics++; continue; }
+                    if (state == -2) { state = -1; if (Init != null) try { state = Init(0, f, 0); } catch (Exception) { state = -1; } }
+                    if (state == 0) { UninitFields++; if (!uninit) { uninit = true; mUninit.Add(t); mUninitF.Add(f); } continue; }
+                    if (state != 1) { UnreadFields++; unread = true; continue; }
                 }
                 StaticFields++;
                 object v;
@@ -547,8 +563,70 @@ namespace Atlas
             }
             if (any) StaticTypes++;
             if (unread) UnreadTypes++;
+            if (uninit) UninitTypes++;
             return StaticFields > read;
         }
+
+        // ---- §8.8.45 type initializers that run after the census ----
+        // A type whose initializer had not run at the census can run it in a later tick (its first use on the sim thread),
+        // before the slide: its statics then hold values of the old frame. Watch hands every such type to the native
+        // watch (after the census of a one-way slide); Inits, in the slide tick right before the native slide, reads the
+        // statics of every watched type whose initializer ran since (one native scan, then a walk of only those);
+        // InitsLate, right after the slide, lists the types whose initializer ran inside the slide itself.
+        readonly List<Type> mUninit = new List<Type>();
+        readonly List<FieldInfo> mUninitF = new List<FieldInfo>();
+        bool[] mInitDone;
+        public int Watched { get { return mInitDone != null ? mInitDone.Length : 0; } }
+        public bool Watch()
+        {
+            mInitDone = null;
+            if (mUninit.Count == 0) return true;
+            if (Init == null) { mLate = "statics behind type initializers not watched: no reader"; return false; }
+            try
+            {
+                Init(1, null, 0);
+                for (int i = 0; i < mUninitF.Count; i++)
+                {
+                    if (Init(2, mUninitF[i], 0) != i) { mLate = "statics behind type initializers not watched: " + mUninit[i].FullName; return false; }
+                    if ((i & 255) == 255 && !Pause()) { mLate = "statics watch truncated"; return false; }
+                }
+            }
+            catch (Exception) { mLate = "statics behind type initializers not watched: reader threw"; return false; }
+            mInitDone = new bool[mUninit.Count];
+            return true;
+        }
+        // the watched types whose state changed since the census (marked done; null entry = state unknown: blocks)
+        List<Type> Ran()
+        {
+            List<Type> l = new List<Type>();
+            if (mInitDone == null) return l;
+            try
+            {
+                int i = Init(3, null, 0);
+                for (; i >= 0 && i < mInitDone.Length; i = Init(3, null, i + 1))
+                {
+                    if (mInitDone[i]) continue;
+                    if (Init(0, mUninitF[i], 0) != 1) { if (mLate == null) mLate = "type initializer state unknown after the census: " + mUninit[i].FullName; continue; }
+                    mInitDone[i] = true; l.Add(mUninit[i]);
+                }
+                if (i < -1 && mLate == null) mLate = "type initializer watch unreadable";
+            }
+            catch (Exception) { if (mLate == null) mLate = "type initializer watch threw"; }
+            return l;
+        }
+        // right before the native slide: read the statics of types whose initializer ran since the census (in one go)
+        public int Inits()
+        {
+            List<Type> l = Ran();
+            if (l.Count == 0) return 0;
+            int b = BudgetMs, total = MaxTotalMs; BudgetMs = -1; MaxTotalMs = int.MaxValue;
+            foreach (Type t in l) { Statics(t, true); Drain(); }
+            BudgetMs = b; MaxTotalMs = total;
+            LateInits += l.Count;
+            return l.Count;
+        }
+        // right after the native slide: the types whose initializer ran between Inits and now
+        public List<Type> InitsLate() { return Ran(); }
 
         // ---- registry (§8.8.29) ----
 
@@ -649,8 +727,8 @@ namespace Atlas
             foreach (object o in all) if (o != null && CanReach(o.GetType())) l.Add(o);
             return l;
         }
-        // the static types it visits: a static field that can reach a position, or one behind a type initializer (counted
-        // unread by the walk, as in the full walk)
+        // the static types it visits: a static field that can reach a position (behind a type initializer too: §8.8.45, a
+        // field that cannot reach is skipped by the full walk as well)
         public static List<Type> RegistryStatics(IEnumerable<Type> all)
         {
             Index(null);
@@ -661,12 +739,11 @@ namespace Atlas
                 if (t == null || t.ContainsGenericParameters) continue;
                 FieldInfo[] fs;
                 try { fs = t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly); } catch (Exception) { l.Add(t); continue; }
-                bool init = t.TypeInitializer != null;
                 foreach (FieldInfo f in fs)
                 {
                     Type ft = f.FieldType;
                     if (f.IsLiteral || ft.IsPrimitive || ft.IsEnum || ft == typeof(string) || ft.IsPointer) continue;
-                    if (init || CanReach(ft)) { l.Add(t); break; }
+                    if (CanReach(ft)) { l.Add(t); break; }
                 }
             }
             return l;
@@ -691,6 +768,7 @@ namespace Atlas
             foreach (string k in b.Rows.Keys) if (!a.Rows.ContainsKey(k)) return "row " + k + " only in the second walk";
             if (a.mRec.Count != b.mRec.Count) return "recorded " + a.mRec.Count + " vs " + b.mRec.Count;
             if (a.UnreadFields != b.UnreadFields) return "unread statics " + a.UnreadFields + " vs " + b.UnreadFields;
+            if (a.UninitFields != b.UninitFields) return "uninitialized statics " + a.UninitFields + " vs " + b.UninitFields;
             return null;
         }
 
@@ -722,7 +800,7 @@ namespace Atlas
         // it is now inexact or in the dropped column and not parked). The result is the census a fresh walk would record
         // for every root and holder the census or the delta reached; a removed root's holders stay recorded (shifting a
         // destroyed object is harmless). A holder attached after the census under an object the census already visited (not a
-        // new root) is seen only with the dirty-page pass (§8.8.45, DirtyPages set); without it that gap stays [inferred].
+        // new root) is seen only with the dirty-page pass (§8.8.47, DirtyPages set); without it that gap stays [inferred].
         public bool KeepRoots;
         readonly Dictionary<object, bool> mRoots = new Dictionary<object, bool>(new RefEq());
         string mLate;
@@ -762,7 +840,7 @@ namespace Atlas
                 if (!In((float)(x + Dx), (float)(z + Dz)) && !r.Pk && mLate == null) mLate = "shift position moved into the dropped column after the census: (" + x + ", " + z + ")";
             }
         }
-        // ---- late holders (docs/022 §8.8.45, [Rebase] RdDirty): the census indexes every visited object by the pages of its
+        // ---- late holders (docs/022 §8.8.47, [Rebase] RdDirty): the census indexes every visited object by the pages of its
         // span and every read static type by its static storage page; Delta re-visits what sits on pages written since the
         // census was armed (the native write-watch union, DirtyPages), so a holder attached under a visited object (field
         // set, collection add, array store), a value that entered the window or got its tag set, and a re-pointed static
@@ -841,7 +919,7 @@ namespace Atlas
                 + ", unknown-span " + UnknownSpan + ", ms " + (DirtyUs / 1000.0).ToString("0.0");
         }
 
-        // ---- idle slack (docs/022 §8.8.45, [Rebase] RdIdle, Rodney 12-04: background work only in a light tick's slack) ----
+        // ---- idle slack (docs/022 §8.8.47, [Rebase] RdIdle, Rodney 12-04: background work only in a light tick's slack) ----
         // At each yield of the walk: sleep one tick, read the sim loop's frame counter and the frame limiter's idle time of
         // the last iteration (s3 ts3native_simframe). Slack = that idle + the time the walk itself spent in that iteration
         // (our work ate that idle), added back only while the limiter still idled (idle > 0): an iteration with no idle was
@@ -872,7 +950,7 @@ namespace Atlas
             }
             // the work since the last budget ends (its time is added back to the next reading's slack)
             public void EndWork() { if (mRun0 >= 0) { long now = NowUs(); mOwnUs += now - mRun0; WorkUs += now - mRun0; mRun0 = -1; } }
-            // one reading after a sleep that started at y0 (§8.8.46: the lazy task reads once per tick, never loops):
+            // one reading after a sleep that started at y0 (§8.8.48: the lazy task reads once per tick, never loops):
             // the budget in microseconds, 0 no slack or the same iteration, -1 signal lost; same counts readings of one iteration
             public long Once(long y0, ref int same)
             {
@@ -896,7 +974,7 @@ namespace Atlas
             }
         }
 
-        // ---- lazy shift (docs/022 §8.8.46, [Rebase] RdLazy, Rd gap 2): at the slide tick Split keeps in mRec only the holders
+        // ---- lazy shift (docs/022 §8.8.48, [Rebase] RdLazy, Rd gap 2): at the slide tick Split keeps in mRec only the holders
         // of roots in active use (NOW: a household-flag holder, a static's, a root the caller's Where calls now, a root
         // owning an object whose pages cannot be watched, and every root a NOW root reaches); Apply shifts those in the tick.
         // The rest (LATER) stay pending by root, in the caller's order (visible first, then nearest to a household Sim), and
@@ -945,7 +1023,7 @@ namespace Atlas
                 Place p = null; try { p = where(root); } catch (Exception) { p = null; }
                 if (p == null || p.Now) now[root] = true; else place[root] = p;
             }
-            // what a NOW root reaches is NOW (statics excepted: their edges reach most of the heap, see §8.8.46)
+            // what a NOW root reaches is NOW (statics excepted: their edges reach most of the heap, see §8.8.48)
             Queue<object> q = new Queue<object>();
             foreach (object r in now.Keys) if (!(r is Type)) q.Enqueue(r);
             while (q.Count > 0)
@@ -1055,6 +1133,7 @@ namespace Atlas
         public string Line()
         {
             return "objects " + Objects + " (roots " + Roots + ", statics read " + StaticFields + " in " + StaticTypes + " types, unread " + UnreadFields + " in " + UnreadTypes
+                + " types, skipped by type " + SkippedStatics + ", uninitialized " + UninitFields + " in " + UninitTypes + (LateInits > 0 ? " types, initialized after the census " + LateInits : "")
                 + " types), fields " + Fields + ", in the window " + InWindow + " (shift " + Count(Kind.Shift) + ", leave " + Count(Kind.Leave) + ", derived " + Count(Kind.Derived) + ", refuse " + Count(Kind.Refuse)
                 + ", unclassified " + Count(Kind.Unclassified) + " in " + Keys(Kind.Unclassified) + " fields), moved " + Moved + ", skipped " + Skipped + ", mismatches " + Mismatches
                 + ", errors " + Errors + (DepthCut > 0 ? ", depth cut " + DepthCut : "") + (Truncated ? ", TRUNCATED" : "") + ", " + Ms + " ms in " + Slices + " slices (max " + MaxSliceMs + " ms)"

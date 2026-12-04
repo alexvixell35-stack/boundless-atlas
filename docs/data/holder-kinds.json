@@ -1,0 +1,525 @@
+{
+  "version": 1,
+  "doc": "docs/070-position-holder-checklist.md",
+  "note": "One row per kind of game state that holds a world position or a world-keyed index. literal = a fixed piece of the log format exactly as in the source (looked up in the build); sample = one line as the log prints it (the queue's logRequire regexes must match it); regex = the proof line; half = where the literal lives (native: atlas.asi, script: atlas.package). runs: which job kinds need the row (slide = [Rebase] Enable=1, paging = a [PagedLots] switch on). status gap / not-in-scope rows carry no proof line; a queue must waive gap rows with a reason (holderWaive).",
+  "kinds": [
+    { "id": "obj-transform",
+      "kind": "Object and Sim transforms (pass O)",
+      "half": "native",
+      "literal": "verify: slots %d, mismatches %d, physics drops %ld",
+      "sample": "atlas:rebase verify: slots 1200, mismatches 0, physics drops 0",
+      "regex": "^atlas:rebase verify: slots [1-9]\\d*, mismatches 0, physics drops 0$",
+      "selfCheck": "objects: listed",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "obj-pass",
+      "kind": "Per-pass item counts (O, P, V, T, M, L)",
+      "half": "native",
+      "literal": "pass %s done dir %d: items %d, shifted %d",
+      "sample": "atlas:rebase pass O done dir 0: items 5, shifted 5, 0.10 ms, slices 1",
+      "regex": "^atlas:rebase pass O done dir \\d+: items \\d+, shifted \\d+",
+      "selfCheck": "split: every pass in exactly one phase",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "phys-shape",
+      "kind": "Physics shapes and their loose quadtree (pass P), top binade",
+      "half": "native",
+      "literal": "precheck: exact %d, inexact %d, rounded (one-way) %d",
+      "sample": "atlas:rebase precheck: exact 10, inexact 0, rounded (one-way) 2, caught on the way back 0, outside the window 0, physics root 8192 m, outside the root after the step 0",
+      "regex": "^atlas:rebase precheck: exact \\d+, inexact 0, rounded \\(one-way\\) \\d+",
+      "selfCheck": "§8.8.43 precheck: one-way +256 rounds the edge values",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "uh-binade",
+      "kind": "UH holders in the top binade (route points rounded one-way)",
+      "half": "native",
+      "literal": "UH-7 gate: routes %ld, points in the window %ld, values %d, rounded one-way values so far %ld",
+      "sample": "atlas:rebase UH-7 gate: routes 3, points in the window 40, values 120, rounded one-way values so far 2",
+      "regex": "^atlas:rebase UH-7 gate: routes \\d+, points in the window \\d+, values \\d+, rounded one-way values so far \\d+",
+      "selfCheck": "§8.8.43 UH: one-way rounds a route point",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "rig-pose",
+      "kind": "Rig pose root of animated objects and Sims",
+      "half": "native",
+      "selfCheck": null,
+      "status": "gap",
+      "gap": "G-687",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "steer-history",
+      "kind": "Steering avoidance field history list",
+      "half": "native",
+      "selfCheck": null,
+      "status": "gap",
+      "gap": "G-688",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "audio",
+      "kind": "Audio emitter position cache",
+      "half": "native",
+      "literal": "pass %s done dir %d: items %d, shifted %d",
+      "sample": "atlas:rebase pass O done dir 0: items 5, shifted 5, 0.10 ms, slices 1",
+      "regex": "^atlas:rebase pass O done dir \\d+: items \\d+, shifted \\d+",
+      "selfCheck": "objects: listed",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "scene-model",
+      "kind": "Scene and render models, scene quadtree placement (pass V)",
+      "half": "native",
+      "literal": "lists P2: scene models %d roots",
+      "sample": "atlas:rebase lists P2: scene models 900 roots (12 attached left to EA's writer), rail track points 0, road elements 40 (bridges 1), ponds 2 (with lookup nodes 4), locomotion bodies 30 (other kinds 0)",
+      "regex": "^atlas:rebase lists P2: scene models \\d+ roots",
+      "selfCheck": "split view: models in view (gate or gate + step) first",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "culls",
+      "kind": "Culls and frustums (main, mirror, shadow, reflection)",
+      "half": "native",
+      "literal": "Rd passes: unmoved models in mirror / shadow / reflection culls %d",
+      "sample": "atlas:rebase Rd passes: unmoved models in mirror / shadow / reflection culls 0 over 40 frames (max 0; mirror 0, shadow 0, reflection 0, shadow2 0)",
+      "regex": "^atlas:rebase Rd passes: unmoved models in mirror / shadow / reflection culls 0 over",
+      "selfCheck": "no stale model in mirror, shadow and reflection culls",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "fog-scene-maps",
+      "kind": "Fog centres and scene maps (UH-5)",
+      "half": "native",
+      "literal": "UH-5 dir %d: fog records shifted %d",
+      "sample": "atlas:rebase UH-5 dir 0: fog records shifted 12",
+      "regex": "^atlas:rebase UH-5 dir \\d+: fog records shifted \\d+",
+      "selfCheck": "UH-5 fog: centre moved, x copy follows",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "frame-db",
+      "kind": "FrameDatabase queued sim frames (UH-4)",
+      "half": "native",
+      "literal": "UH-4: FrameDatabase consume %s (%s)",
+      "sample": "atlas:rebase UH-4: FrameDatabase consume blocked (gate)",
+      "regex": "^atlas:rebase UH-4: FrameDatabase consume ",
+      "selfCheck": "UH-4: no FrameDatabase = nothing done",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "effects",
+      "kind": "Effects and VFX: particles, ribbons, restarts (UH-6)",
+      "half": "native",
+      "literal": "UH-6 dir %d: effects shifted %d",
+      "sample": "atlas:rebase UH-6 dir 0: effects shifted 30 (particles 200, ribbons 2, restarted 1, child sources left to their owner 0, rounded 0)",
+      "regex": "^atlas:rebase UH-6 dir \\d+: effects shifted \\d+",
+      "selfCheck": "UH-6 forward: particles, emitter, bbox",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "routes",
+      "kind": "Routes and route points: finished paths, goals, portal records (UH-7)",
+      "half": "native",
+      "literal": "UH-7 gate: routes %ld",
+      "sample": "atlas:rebase UH-7 gate: routes 3, points in the window 40, values 120, rounded one-way values so far 0",
+      "regex": "^atlas:rebase UH-7 gate: routes \\d+",
+      "selfCheck": "UH-7 forward: every point moved once",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "routes-held",
+      "kind": "Routes planned or held across the gate (held routes and paths)",
+      "half": "native",
+      "literal": "held routes planned %ld",
+      "sample": "atlas:rebase Gap sweep counters at slide: R-9 refused 0, direct physics ops 0, check misses 0; quiet restarts 0; held routes planned 0 (registry 4), held paths refused 0 (registry 2); loose caches moved 0",
+      "regex": "^atlas:rebase Gap sweep counters at .*held routes planned \\d+",
+      "selfCheck": "G-612 HeldRoutes registry",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "world-lot-tree",
+      "kind": "World-lot routing trees and their footprint polygons (UH-1, UH-2)",
+      "half": "native",
+      "literal": "UH-1 gate: world lot entry 0x%08lX, trees %d, footprints %d",
+      "sample": "atlas:rebase UH-1 gate: world lot entry 0x1234ABCD, trees 4, footprints 300 (in more than one tree 2), values 4000, world-lot portals 10",
+      "regex": "^atlas:rebase UH-1 gate: world lot entry 0x[0-9A-F]{8}, trees \\d+, footprints \\d+",
+      "selfCheck": "UH-1 forward: child box moved by the step",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "footprints-loose",
+      "kind": "Footprints in no tree (UH-8)",
+      "half": "native",
+      "literal": "UH-8 gate: footprints in no tree %ld",
+      "sample": "atlas:rebase UH-8 gate: footprints in no tree 3 in the window (registry 40, complete 1), values 24",
+      "regex": "^atlas:rebase UH-8 gate: footprints in no tree \\d+",
+      "selfCheck": "UH-8 forward: points and bounds",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "lot-entries",
+      "kind": "Lot planner entries: matrices, room portals, edge hash (UH-3)",
+      "half": "native",
+      "literal": "UH-3 gate: lot entries %d",
+      "sample": "atlas:rebase UH-3 gate: lot entries 20 (no entry 0), portals 80, edge keys 400 in 20 hashes, values 900",
+      "regex": "^atlas:rebase UH-3 gate: lot entries \\d+",
+      "selfCheck": "UH-3 forward: matrices = the builders at the new origin",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "lots",
+      "kind": "Lots: bounds, origin, lot hash grid, lot renderer (pass L)",
+      "half": "native",
+      "literal": "lists: objects %d roots (%d children left), shapes %d, lots %d",
+      "sample": "atlas:rebase lists: objects 900 roots (100 children left), shapes 800, lots 20 (3 other nodes), camera slots 10, chunks 16 x 16, colour index 1, slots 4000, 1.20 ms",
+      "regex": "^atlas:rebase lists: objects \\d+ roots .*lots \\d+",
+      "selfCheck": "lots: found under layer nodes of the world tree",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "routing-chunks",
+      "kind": "Routing chunk table and colour index (pass Rt)",
+      "half": "native",
+      "literal": "slide: routing chunks cleared %d",
+      "sample": "atlas:rebase slide: routing chunks cleared 16 (entered column empty, colours flooded), camera velocities zeroed 1",
+      "regex": "^atlas:rebase slide: routing chunks cleared \\d+",
+      "selfCheck": "Rt pass: switch on marks under the lock",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "seam-links",
+      "kind": "Routing seam links into the dropped column (P3 R-3)",
+      "half": "native",
+      "literal": "seam: %d records compacted",
+      "sample": "atlas:rebase seam: 4 records compacted (4 references into the dropped column stashed), 0 restored, bounds scan bad 0 (before 0), aliasing 0; ",
+      "regex": "^atlas:rebase seam: \\d+ records compacted",
+      "selfCheck": "seam: no bad reference after compaction, rotation and clear",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "grid-keys",
+      "kind": "Grid and cell keys: G maps (shoreline, reverse, blocked) and water grid",
+      "half": "native",
+      "literal": "precheck slide P3: seam bounds scan bad %d, aliasing %d; seam stash %d; G keys",
+      "sample": "atlas:rebase precheck slide P3: seam bounds scan bad 0, aliasing 0; seam stash 0; G keys on, in the dropped column (erased in pass Rt): shoreline 0, reverse shoreline 0, blocked 0",
+      "regex": "^atlas:rebase precheck slide P3: seam bounds scan bad 0, aliasing 0;",
+      "selfCheck": "G erase: nothing left in the dropped column, size fields follow",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "terrain-cells",
+      "kind": "Terrain cells and their resource keys (R-7)",
+      "half": "native",
+      "literal": "lists R-7: terrain cells %d",
+      "sample": "atlas:rebase lists R-7: terrain cells 256 (owner 0x01234567), side table 0 entries",
+      "regex": "^atlas:rebase lists R-7: terrain cells \\d+",
+      "selfCheck": "r7: reset frees the old table",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "terrain-tables",
+      "kind": "Terrain tables: heights, paint, type map, blend layers (R-8)",
+      "half": "native",
+      "literal": "R-8 dir %d: terrain tables moved by",
+      "sample": "atlas:rebase R-8 dir 0: terrain tables moved by (256, 0): 100 slots and descriptors, 16 models, 4 road records, type map 64 blocks, 3 blend layers; terrain shift (1, 0)",
+      "regex": "^atlas:rebase R-8 dir \\d+: terrain tables moved by",
+      "selfCheck": "r8 (AtlasRebaseSelfCheck, rebase-tt-check.inl)",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "entered-strip",
+      "kind": "Entered strip: terrain cells, meshes and shapes built for the new column (R-9)",
+      "half": "native",
+      "literal": "R-9: entered strip built, %d cells",
+      "sample": "atlas:rebase R-9: entered strip built, 16 cells (EA's teardown 0xC85F10 and load-time build 0xC86170 / 0xC83D00 / 0xC2A040 / 0xC2A840), without a shape 0",
+      "regex": "^atlas:rebase R-9: entered strip built, \\d+ cells",
+      "selfCheck": "r9 (AtlasRebaseSelfCheck, rebase-strip-check.inl)",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "sea",
+      "kind": "Sea tiles in the window",
+      "half": "native",
+      "literal": "sea step: %d of %d tiles rebuilt",
+      "sample": "atlas:rebase sea step: 4 of 16 tiles rebuilt for the shift (256, 0) in 3.0 ms",
+      "regex": "^atlas:rebase sea step: \\d+ of \\d+ tiles rebuilt",
+      "selfCheck": "sea (AtlasRebaseSelfCheck, rebase-sea-check.inl)",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "ponds",
+      "kind": "Ponds: vertex buffers, lookup origin, scene entry",
+      "half": "native",
+      "literal": "ponds: follow-up sites %d/%d",
+      "sample": "atlas:rebase ponds: follow-up sites 5/5 (clamp, surface buffer and scene entry follow a slide)",
+      "regex": "^atlas:rebase ponds: follow-up sites (\\d+)/\\1 ",
+      "selfCheck": "known cases: pond follow-up per move",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "roads",
+      "kind": "Road network: elements, bridges, stickers, rail track (pass T)",
+      "half": "native",
+      "literal": "rail track points %d, road elements %d (bridges %d)",
+      "sample": "atlas:rebase lists P2: scene models 900 roots (12 attached left to EA's writer), rail track points 0, road elements 40 (bridges 1), ponds 2 (with lookup nodes 4), locomotion bodies 30 (other kinds 0)",
+      "regex": "road elements \\d+ \\(bridges \\d+\\)",
+      "selfCheck": "slide: stickers mapped",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "loco-bodies",
+      "kind": "Locomotion bodies: rail target, stairs rows (pass M)",
+      "half": "native",
+      "literal": "locomotion bodies %d (other kinds %d)",
+      "sample": "atlas:rebase lists P2: scene models 900 roots (12 attached left to EA's writer), rail track points 0, road elements 40 (bridges 1), ponds 2 (with lookup nodes 4), locomotion bodies 30 (other kinds 0)",
+      "regex": "locomotion bodies \\d+ \\(other kinds 0\\)",
+      "selfCheck": "bodies: rail and stairs listed",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "camera",
+      "kind": "Cameras: controller slots, copies, speed ring (pass L)",
+      "half": "native",
+      "literal": "camera velocities zeroed %d",
+      "sample": "atlas:rebase slide: routing chunks cleared 16 (entered column empty, colours flooded), camera velocities zeroed 1",
+      "regex": "camera velocities zeroed \\d+",
+      "selfCheck": "slide: camera velocities zeroed",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "script-fields",
+      "kind": "Script fields, arrays and structs of Vector3 / Matrix44 (Rd registry)",
+      "half": "script",
+      "literal": "Rd cost: in-window ",
+      "sample": "atlas:rebase Rd cost: in-window 12 ms, black layer 0 ms (NoBlackLayer), registry 400 types, Rd tick 1.0 ms (shift 0.5 ms, budget 5 ms; slack 4 ms), pending at commit 0 (LazyOutside not built)",
+      "regex": "Rd cost: in-window \\d+ ms, black layer 0 ms",
+      "selfCheck": "statics: its positions move with the slide (tools/selftest/rebasewalk)",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "script-statics",
+      "kind": "Script statics behind type initializers (unread statics)",
+      "half": "script",
+      "literal": "Rd statics: native init reader ",
+      "sample": "atlas:rebase Rd statics: native init reader PASS on its probe class: before its initializer 0, after 1",
+      "regex": "Rd statics: native init reader PASS",
+      "selfCheck": "statics: nothing unread blocks the slide (tools/selftest/rebasewalk)",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "script-keyed",
+      "kind": "Script collections keyed by a position (Vector3 dictionary or set keys)",
+      "half": "script",
+      "selfCheck": null,
+      "status": "gap",
+      "gap": "G-689",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "task-locals",
+      "kind": "Locals of yielded script tasks (untyped stack cells)",
+      "half": "script",
+      "selfCheck": null,
+      "status": "gap",
+      "gap": "G-690",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "sim-positions",
+      "kind": "Sim positions: Sims in the dropped column, household scope",
+      "half": "script",
+      "literal": "hub: slide check: window x [",
+      "sample": "atlas:rebase hub: slide check: window x [0, 4096) z [0, 4096), Sims in the dropped column 0 (household scope 0), position unreadable 0, paging on",
+      "regex": "hub: slide check: window x \\[[-\\d.]+, [-\\d.]+\\) z \\[[-\\d.]+, [-\\d.]+\\), Sims in the dropped column \\d+ \\(household scope 0\\)",
+      "selfCheck": "slide precheck: nothing in the dropped column",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "sim-destinations",
+      "kind": "Sim destinations: saved interaction targets, route goals, script route fields",
+      "half": "script",
+      "literal": "Rd cost: in-window ",
+      "sample": "atlas:rebase Rd cost: in-window 12 ms, black layer 0 ms (NoBlackLayer), registry 400 types, Rd tick 1.0 ms (shift 0.5 ms, budget 5 ms; slack 4 ms), pending at commit 0 (LazyOutside not built)",
+      "regex": "Rd cost: in-window \\d+ ms, black layer 0 ms",
+      "selfCheck": "UH-7 gate: route, goal, two nodes",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "broadcasters",
+      "kind": "Broadcasters and reaction volumes",
+      "half": "native",
+      "literal": "verify: slots %d, mismatches %d, physics drops %ld",
+      "sample": "atlas:rebase verify: slots 1200, mismatches 0, physics drops 0",
+      "regex": "^atlas:rebase verify: slots [1-9]\\d*, mismatches 0, physics drops 0$",
+      "selfCheck": "objects: listed",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "spawners",
+      "kind": "Spawners (insects, gems, marine life, junkyard, effects)",
+      "half": "native",
+      "literal": "verify: slots %d, mismatches %d, physics drops %ld",
+      "sample": "atlas:rebase verify: slots 1200, mismatches 0, physics drops 0",
+      "regex": "^atlas:rebase verify: slots [1-9]\\d*, mismatches 0, physics drops 0$",
+      "selfCheck": "objects: listed",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "parked-dropped",
+      "kind": "Objects parked out of the dropped column with their shapes and models",
+      "half": "native",
+      "literal": "park follow: object %016I64x moved by",
+      "sample": "atlas:rebase park follow: object 0123456789abcdef moved by (-4096, 0) out of the world: scene models 1 (1 there, 0 pending EA's posted move), physics shapes 1 (1 followed, 1 written)",
+      "regex": "^atlas:rebase park follow: object [0-9a-f]{16} moved by",
+      "selfCheck": "§8.8.37: the parked object's three items leave uncounted",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "straddle",
+      "kind": "Objects and lots straddling the window edge or the dropped column's line",
+      "half": "native",
+      "literal": "precheck slide owners: straddling objects %d",
+      "sample": "atlas:rebase precheck slide owners: straddling objects 2 (holders on the other side 3): kept with the window 1, dropped with the column 1, outside the window 0; routes and footprints over the window edge 0; every holder follows its object's",
+      "regex": "^atlas:rebase precheck slide owners: straddling objects \\d+",
+      "selfCheck": "§8.8.44 keep: the object's shape in the dropped column",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "sidecar",
+      "kind": "Sidecar window records (shift, epoch, parked ids)",
+      "half": "native",
+      "literal": "window: saved key %s ticks",
+      "sample": "atlas:rebase window: saved key 0123456789abcdef-01234567 ticks 0000000000000001 witness abc shift (4096, 0) epoch 1 stash 0",
+      "regex": "^atlas:rebase window: saved key \\S+ ticks [0-9a-f]{16}",
+      "selfCheck": "§8.8.37: sidecar parked line: two ids read back",
+      "status": "covered",
+      "runs": [
+        "slide"
+      ],
+      "onlyIfSave": true
+    },
+    { "id": "save-records",
+      "kind": "Save records (.sims3) loaded at the save's origin: window restore",
+      "half": "native",
+      "selfCheck": "wr (AtlasRebaseSelfCheck, rebase-wr-check.inl)",
+      "status": "gap",
+      "gap": "G-606",
+      "runs": [
+        "slide"
+      ],
+      "onlyIfSave": true
+    },
+    { "id": "vacated-scan",
+      "kind": "Unknown holders: vacated-range scan after a one-way slide (completeness proof)",
+      "half": "native",
+      "selfCheck": null,
+      "status": "gap",
+      "gap": "G-691",
+      "runs": [
+        "slide"
+      ]
+    },
+    { "id": "rings-records",
+      "kind": "Atlas ring, fog and imposter records",
+      "status": "not-in-scope",
+      "reason": "keyed by lot id, no world position [inferred]; parked records are tile-local with ParkTileLocal=1 (§8.8.29)",
+      "runs": []
+    },
+    { "id": "cross-slot",
+      "kind": "World-wide decision lists (docs/049 §3.5: lots, services, meta autonomy)",
+      "status": "not-in-scope",
+      "reason": "multi-window only; a single sliding window has no other slot (docs/049 §3.5 hooks H1-H6)",
+      "runs": []
+    },
+    { "id": "world-bounds",
+      "kind": "World and camera bounds (WM+0xB4..+0xC4, camera box +0x840 / +0x850)",
+      "status": "not-in-scope",
+      "reason": "the window's extent does not move [verified docs/006, rebase.cpp CamFixed]",
+      "runs": []
+    },
+    { "id": "paged-lot-store",
+      "kind": "Paged lot store records (P1 pages, born-paged manifests)",
+      "status": "not-in-scope",
+      "reason": "keyed by lot id; positions only inside the lot's page, restored through the lot origin [inferred docs/016]",
+      "runs": []
+    }
+  ]
+}

@@ -117,6 +117,14 @@ static void SelfCheckUh78() {
     RF(UA(ip) + 0x10) = 9000;
     Chk(UhRoutes(win, -64, 32, 1) < 0 && !strcmp(g_uhWhy, "uh7-route-straddles"), "UH-7: straddling route refuses one-way");
     UhFree(); Chk(UhRoutes(win, -64, 32, 0) == 0 && g_uh.n == 8, "UH-7: round trip plans the inside points");
+    // §8.8.44: the route's Sim (+0x40 / +0x44) is listed: its anchor decides for every point, no refusal
+    { unsigned __int64 own[2] = { 0x00AB00CD00EF0011ull, RT_OWN | RT_OWN_IN }; RD(UA(r) + 0x40) = 0x00EF0011; RD(UA(r) + 0x44) = 0x00AB00CD;
+      unsigned __int64* sO = g_own; const int sN = g_ownN; g_own = own; g_ownN = 1; const long st0 = g_uhStraddle;
+      UhFree(); g_uhWhy = NULL;
+      Chk(UhRoutes(win, -64, 32, 1) == 0 && g_uh.n == 10 && g_uhStraddle == st0 + 1, "UH-7 §8.8.44: Sim in the window: every point of the straddling route shifts, counted");
+      own[1] = RT_OWN; UhFree(); g_uhWhy = NULL;
+      Chk(UhRoutes(win, -64, 32, 1) == 0 && g_uh.n == 0 && g_uhStraddle == st0 + 2, "UH-7 §8.8.44: Sim outside the window: no point shifts");
+      g_own = sO; g_ownN = sN; RD(UA(r) + 0x40) = RD(UA(r) + 0x44) = 0; }
     UhFree(); RF(UA(ip) + 0x10) = 3020;
     // UH-8: a count-0 world footprint in the registry
     RD(UA(fp)) = 0x00FEB5F8; RD(UA(fp) + 0x38) = UA(cache);
@@ -131,6 +139,14 @@ static void SelfCheckUh78() {
     Chk(UhApply(0) == 0 && RF(UA(pts)) == 2936 && RF(UA(pts) + 12) == 140 && RF(UA(cache) + 0x18) == 2946, "UH-8 forward: points and bounds");
     Chk(UhUndo() && RF(UA(pts)) == 3000, "UH-8 rollback");
     UhFree();
+    // §8.8.44: a footprint over the window edge follows its owner (fp +0x14 / +0x18); unlisted owner: refused (safety net)
+    { RF(UA(pts) + 8) = 4200; unsigned __int64 own[2] = { 0x0000000500000007ull, RT_OWN | RT_OWN_IN };
+      Chk(UhLoose(win, -64, 32, 1) < 0 && !strcmp(g_uhWhy, "uh8-fp-straddles"), "UH-8 §8.8.44: owner not listed: the straddle refusal stays");
+      UhFree(); RD(UA(fp) + 0x14) = 7; RD(UA(fp) + 0x18) = 5; unsigned __int64* sO = g_own; const int sN = g_ownN; g_own = own; g_ownN = 1; g_uhWhy = NULL;
+      Chk(UhLoose(win, -64, 32, 1) == 0 && g_uh.n == 8 && g_uhFpPlanN == 1, "UH-8 §8.8.44: owner in the window: both points and the bounds shift");
+      UhFree(); own[1] = RT_OWN;
+      Chk(UhLoose(win, -64, 32, 1) == 0 && g_uh.n == 0 && g_uhFpPlanN == 0, "UH-8 §8.8.44: owner outside the window: nothing shifts");
+      UhFree(); g_own = sO; g_ownN = sN; RD(UA(fp) + 0x14) = RD(UA(fp) + 0x18) = 0; RF(UA(pts) + 8) = 3010; }
     RD(UA(fp) + 0x34) = 1u << 26; Chk(UhLoose(win, -64, 32, 1) == 0 && g_uh.n == 0, "UH-8: a footprint in a tree is left to UH-2 / its lot");
     UhFree(); RD(UA(fp) + 0x34) = 0;
     UhLoose(win, -64, 32, 1); g_uh.on = 1; g_uh.loose = 1;

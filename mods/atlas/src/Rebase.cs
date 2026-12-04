@@ -83,7 +83,11 @@ namespace Atlas
         // §8.8.29 case 6 (15+): op 0 reads a parked object's scene models and physics shapes before its move out of the
         // world, 1 after it with the step: found | there << 8 | shapes written << 16 | models pending EA's posted move << 24, < 0 refused
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int ParkFollow(int op, ulong id, int dx, int dz);
-        // §8.8.45 (native rebase 18+, Rebase.kDirtyVersion): RdDirty, the write-watch union of pages written since arm.
+        // §8.8.45 (19+): has a static field's type initializer run, without running it (RebaseWalk.InitOp): op 0 state of
+        // f's class (1 ran, 0 not run, -1 unknown), 1 clear the watch, 2 watch f's class (index), 3 first watched index >= i
+        // whose state is no longer "not run" (-1 none)
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int StaticInit(int op, FieldInfo f, int i);
+        // §8.8.47 (native rebase 20+, Rebase.kDirtyVersion): RdDirty, the write-watch union of pages written since arm.
         // op 1 arm (write-watch regions >= 0), 0 disarm; < 0 unavailable
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int DirtyArm(int op);
         // pages (address >> 12) written since arm, ascending; returns the total count (call again with a bigger array when
@@ -95,6 +99,9 @@ namespace Atlas
         // RdIdle: s3's ts3native_simframe field i (0 version, 1 frames, 2 lastIterUs, 3 lastIdleUs, 4 ewmaIterUs); -1 missing
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern long SimFrame(int i);
     }
+
+    // §8.8.45 the init reader's live check: nothing else touches this class, so its type initializer runs only at the check
+    static class RebaseInitProbe { internal static object sProbe; static RebaseInitProbe() { sProbe = new object(); } }
 
     public class RebaseTask : Task
     {
@@ -140,7 +147,7 @@ namespace Atlas
                 bool lazy = false;
                 try { Rebase.RunQueued(); Rebase.RegistryTick(); lazy = Rebase.LazyRun(); }
                 catch (Exception e) { Rebase.Say("RESULT FAIL command threw " + e.GetType().Name + ": " + e.Message); }
-                Simulator.Sleep(lazy ? 0u : 10u);   // §8.8.46: pending holders are looked at every tick
+                Simulator.Sleep(lazy ? 0u : 10u);   // §8.8.48: pending holders are looked at every tick
             }
             Simulator.DestroyObject(ObjectId);
         }
@@ -211,7 +218,7 @@ namespace Atlas
             string why = SaveBracket.RegisterGate("rebase", 20, delegate(string kind, LoadSaveFileInfo info, bool travelling)
             {
                 sSaveKey = null;   // a line pending from a save a later gate refused is never committed
-                LazyFlush(kind);   // §8.8.46: a save or trip writes every holder in the new frame (never refused for it)
+                LazyFlush(kind);   // §8.8.48: a save or trip writes every holder in the new frame (never refused for it)
                 if (RebaseNative.Damaged() == 0) return kind == "travel-start" ? 0u : WindowGate(kind, info);   // a trip writes no sidecar line
                 if (kind == "save")
                 {
@@ -227,7 +234,7 @@ namespace Atlas
         // "rebase dx dz" or "rebase slide dx dz" in metres, whole routing chunks (32 m)
         static string Execute(string text)
         {
-            LazyFlush("next rebase command");   // §8.8.46: a census or slide never starts over pending holders
+            LazyFlush("next rebase command");   // §8.8.48: a census or slide never starts over pending holders
             string[] w = text.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             int ex, ez, en;
             if (w.Length == 4 && w[0] == "rebase" && w[1] == "walk" && int.TryParse(w[2], out ex) && int.TryParse(w[3], out ez)) return Said(WalkCommand(ex, ez));
@@ -263,7 +270,7 @@ namespace Atlas
                     if (waitedFrom == 0 || now - waitedFrom > 60000000L) { Say("hub: waiting: household Sim in the dropped column of (" + dx + ", " + dz + "), checked again every tick"); waitedFrom = now; }
                     Simulator.Sleep(1);
                 }
-                if (step[0] != dx || step[1] != dz) { Say("hub: smaller step (" + step[0] + ", " + step[1] + ") of (" + dx + ", " + dz + "): the full step would drop a household Sim; the hub asks again after it"); dx = step[0]; dz = step[1]; }
+                if (step[0] != dx || step[1] != dz) { Say("hub: smaller step (" + step[0] + ", " + step[1] + ") of (" + dx + ", " + dz + "): the full step would drop a household Sim or cut a household lot; the hub asks again after it"); dx = step[0]; dz = step[1]; }
                 ParkSims(dx, dz);
                 ParkObjects(dx, dz);
                 string why = SlideRefusal(dx, dz, true);
@@ -323,6 +330,8 @@ namespace Atlas
                         if (RootPrint() == print && pre.Validate()) { block = null; break; }
                         Say("pass Rd precheck: the heap changed between slices (try " + tries + "), census again");
                     }
+                    // §8.8.45: the types whose initializer had not run at the census are watched until the slide
+                    if (block == null && !pre.Watch()) block = pre.Block();
                     if (block != null) return Refuse("one-way-unmapped-script: " + block);
                     // the drain and the walk took ticks: a household Sim may have walked into the dropped column meanwhile
                     ParkSims(dx, dz);   // a non-household Sim that walked in meanwhile (no yield: Destroy is EA's own, in this tick)
@@ -339,9 +348,18 @@ namespace Atlas
                         DirtyLog(pre, "tick");
                         string late = pre.Block();
                         if (late != null) return Refuse("one-way-unmapped-script: " + late + " (Rd tick)");
-                        // §8.8.46 RdLazy: NOW holders shift with the slide below, LATER ones stay pending behind the gate (old-frame
+                        // §8.8.48 RdLazy: NOW holders shift with the slide below, LATER ones stay pending behind the gate (old-frame
                         // positions are read here, before the native slide)
                         if (pre.Lazy) { long s0 = ClockUs(); pre.Split(LazyWhere(dx, dz)); sTickUs += ClockUs() - s0; }
+                    }
+                    {
+                        // §8.8.45: a type initializer that ran since the census (on this thread: the only one that runs
+                        // script) filled its statics in the old frame: read them now, with the census rows; still no yield
+                        long i0 = ClockUs();
+                        pre.Inits();
+                        if (delta) sTickUs += ClockUs() - i0;
+                        string lateInit = pre.Block();
+                        if (lateInit != null) return Refuse("one-way-unmapped-script: " + lateInit + " (type initializers since the census)");
                     }
                     r = RebaseNative.Slide(dx, dz, 0);
                     // the shift rows move right after the native PASS, before this task yields
@@ -355,6 +373,7 @@ namespace Atlas
                         if (pre.Lazy) LazyStart(pre); else sLazyNow = moved;
                         tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + derived + ", " + PageInEntered(dx, dz) + ", " + RestoreParked(dx, dz) + ", " + (RestoreParkedObjects(dx, dz) ?? "parked objects: none");
                         if (moved != pre.Recorded || pre.Errors > 0 || bad > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", errors " + pre.Errors + ", " + derived + " (native side already moved: session damaged)"); }
+                        if (InitsInSlide(pre, dx, dz) > 0) r = 0;
                     }
                 }
                 else
@@ -402,7 +421,7 @@ namespace Atlas
             }
             finally
             {
-                if (sLazy == null) DirtyDisarm();   // §8.8.46: pending holders keep the watch (re-armed at the commit)
+                if (sLazy == null) DirtyDisarm();   // §8.8.48: pending holders keep the watch (re-armed at the commit)
                 try { RebaseNative.Drain(0); } catch (Exception) { }
                 if (black) try { UIManager.BlackBackground(false); } catch (Exception) { }
                 long t1 = ClockUs();
@@ -475,6 +494,16 @@ namespace Atlas
                 if (o == null || o is Sim) continue;
                 try { if (ObjectAction(o) == SlideParkCore.ObjAction.Hold) { Vector3 p = o.Position; pts.Add(new float[] { p.x, p.z }); } }
                 catch (Exception) { }   // unreadable: left in place, the native precheck refuses if it is in the column
+            }
+            // §8.8.44: a lot a household-scope Sim stands on or lives on stays loaded as a whole lot: its footprint (clipped to
+            // the window) joins the points, so the step never cuts it; a throw is unknown scope: wait
+            List<Sim> hh = HouseholdSims();
+            if (hh == null) return null;
+            foreach (Lot lot in LotManager.AllLots)
+            {
+                if (lot == null || lot.IsWorldLot) continue;
+                try { if (HouseholdLot(lot, hh) != null) pts.AddRange(LotFootprint.HeldPoints(b, Footprint(lot))); }
+                catch (Exception) { return null; }
             }
             return SlideParkCore.Choose(b, pts, dx, dz);
         }
@@ -993,9 +1022,9 @@ namespace Atlas
         // tick left under kTickTargetMs (measured as the time the walk spent yielded), capped at kSlackCapMs; a heavy tick
         // gives 0 (one object, then yield). Logged: slack used, cap hits, heavy ticks, time until the census is done.
         // kTickTargetMs is a fixed 33 ms (two 60 Hz frames) [inferred]; with [Rebase] RdIdle=1 and s3's ts3native_simframe
-        // the slack is measured instead (§8.8.45, RebaseWalk.IdleGate): the frame limiter's idle of the last iteration plus
+        // the slack is measured instead (§8.8.47, RebaseWalk.IdleGate): the frame limiter's idle of the last iteration plus
         // the walk's own time in it, floor 0.5 ms (a heavy tick does no census or catch-up work), cap kSlackCapMs
-        const int kTickTargetMs = 33, kSlackCapMs = 8, kIdleFloorUs = 500, kDirtyVersion = 18;
+        const int kTickTargetMs = 33, kSlackCapMs = 8, kIdleFloorUs = 500, kDirtyVersion = 20;
         static int sSlackTicks, sSlackCap, sSlackZero; static long sSlackUsedUs, sIdleLogUs;
         static RebaseWalk.IdleGate sIdle;
         static void Slack(RebaseWalk w)
@@ -1061,7 +1090,7 @@ namespace Atlas
             return "slack " + (sSlackUsedUs / 1000) + " ms in " + sSlackTicks + " ticks (target " + kTickTargetMs + " ms, cap " + kSlackCapMs + " ms, cap hits " + sSlackCap + ", heavy ticks " + sSlackZero + ")";
         }
 
-        // ---- §8.8.46 [Rebase] RdLazy (Window 26, native 18+, needs RdDelta=1, RdDirty armed and the CrossGate route hooks):
+        // ---- §8.8.48 [Rebase] RdLazy (Window 26, native 20+, needs RdDelta=1, RdDirty armed and the CrossGate route hooks):
         // the slide tick shifts the NOW holders; the LATER ones stay pending in sLazy and are shifted by the gate entries
         // (Fog route hooks, PagedLots.Committed, the save gate, the next rebase command), by a written page and in slack.
         // Never refuses, never stalls the sim: an entry shifts first, then lets the call through.
@@ -1214,7 +1243,7 @@ namespace Atlas
             sLazy = null; sLazyGate = null; DirtyDisarm();
         }
 
-        // §8.8.45 [Rebase] RdDirty (needs RdDelta=1, native rebase 18+): the native write-watch union is armed at the census
+        // §8.8.47 [Rebase] RdDirty (needs RdDelta=1, native rebase 20+): the native write-watch union is armed at the census
         // start and disarmed after the slide or on any exit (the slide's finally); not armed = today's Delta, logged
         static bool sDirty;
         static void DirtyArm()
@@ -1262,6 +1291,47 @@ namespace Atlas
             List<object> all = Roots();
             return AtlasNative.Has(AtlasNative.kRebase) && (int)RebaseNative.Window(10) != 0 ? RebaseWalk.RegistryRoots(all) : all;
         }
+        // §8.8.45 the race guard: a type initializer that ran inside the native slide (only this thread runs script: the
+        // ts3native Mono worker runs only jobs this thread hands it and the gate refuses while it is busy, finalizers run on
+        // this thread, docs/022 §8.8.45) could hold either frame. None is expected; one with a position in the window is a
+        // mismatch (session damaged, as any other), one without is logged. Returns the positions found.
+        static int InitsInSlide(RebaseWalk pre, int dx, int dz)
+        {
+            List<Type> late = pre.InitsLate();
+            string why = pre.Block();
+            if (late.Count == 0 && why == null) return 0;
+            int n = why != null ? 1 : 0;
+            if (late.Count > 0)
+            {
+                RebaseWalk lw = Walk(dx, dz, 0, "type initializers run inside the slide", false, new List<object>(), late, false);
+                n += lw.Count(RebaseWalk.Kind.Shift) + lw.Count(RebaseWalk.Kind.Unclassified) + lw.Count(RebaseWalk.Kind.Refuse) + lw.UnreadFields;
+            }
+            Say((n > 0 ? "MISMATCH" : "Rd") + " statics: type initializers run inside the slide " + late.Count + (late.Count > 0 ? " (first " + late[0].FullName + ")" : "") + ", positions " + n
+                + (why != null ? ", " + why : "") + (n > 0 ? " (native side already moved: session damaged)" : ""));
+            return n;
+        }
+
+        // §8.8.45 the native init reader (rebase 19+), trusted only after its live check on RebaseInitProbe (once per
+        // process): 0 before its initializer, 1 after. Missing or failed: no reader, statics behind initializers that can
+        // reach a position count unread (refuse), as before
+        static int sInitOk;   // 0 not checked, 1 passed, -1 failed or missing
+        static int StaticInitCall(int op, FieldInfo f, int i) { return AtlasNative.Has(AtlasNative.kRebase) ? RebaseNative.StaticInit(op, f, i) : -1; }
+        static RebaseWalk.InitOp InitReader()
+        {
+            if (sInitOk == 0)
+            {
+                sInitOk = -1;
+                if (AtlasNative.Has(AtlasNative.kRebase) && RebaseNative.Version() >= 19)
+                {
+                    FieldInfo f = typeof(RebaseInitProbe).GetField("sProbe", BindingFlags.Static | BindingFlags.NonPublic);
+                    int before = f != null ? RebaseNative.StaticInit(0, f, 0) : -9, after = -9;
+                    if (f != null) { f.GetValue(null); after = RebaseNative.StaticInit(0, f, 0); }   // the reflection read runs its initializer
+                    sInitOk = before == 0 && after == 1 ? 1 : -1;
+                    Say("Rd statics: native init reader " + (sInitOk > 0 ? "PASS" : "FAIL (statics behind type initializers stay unread)") + " on its probe class: before its initializer " + before + ", after " + after);
+                }
+            }
+            return sInitOk > 0 ? new RebaseWalk.InitOp(StaticInitCall) : null;
+        }
         static RebaseWalk Walk(int dx, int dz, int mode, string what) { return Walk(dx, dz, mode, what, false); }
         static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record) { return Walk(dx, dz, mode, what, record, Roots(), StaticTypes(), false); }
         static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record, List<object> roots, List<Type> statics, bool prune)
@@ -1271,10 +1341,10 @@ namespace Atlas
             bool dry = what == "dry run";
             w.X0 = b[0]; w.X1 = b[1]; w.Z0 = b[2]; w.Z1 = b[3]; w.Dx = dx; w.Dz = dz; w.Mode = mode;
             w.Record = record; w.BudgetMs = dry || !sBlackNow ? kSliceMs : kBlackSliceMs; w.MaxTotalMs = dry ? 120000 : 60000;
-            w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); }; w.Prune = prune; w.KeepRoots = sDeltaKeep;
+            w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); }; w.Prune = prune; w.KeepRoots = sDeltaKeep; w.Init = InitReader();
             if (sDeltaKeep && !sBlackNow) Slack(w);
             if (sDeltaKeep && sDirty) DirtyWalk(w);
-            if (sLazyArm) w.Lazy = true;   // §8.8.46: household roots first, root edges recorded
+            if (sLazyArm) w.Lazy = true;   // §8.8.48: household roots first, root edges recorded
             if (record) w.Parking = delegate(object r) { return WillPark(r, b, dx, dz); };   // the one-way precheck: entities parked right before the slide
             WorldFrame(w);
             w.Run(roots, RootScope, statics);

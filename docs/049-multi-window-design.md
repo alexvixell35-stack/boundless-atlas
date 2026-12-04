@@ -778,9 +778,9 @@ realistic big-world judgments). All after HS-MW-1 and HS-MW-2 clear, except the 
 | Package | Work | Hours | Game jobs |
 |---|---|---|---|
 | MW-0 | static: leakage census (§3.5), render isolation sites (§3.4), world-lot tree depth (§6.1), audio, rays, rabbit-hole exit. **Done 2026-11-27**; lot scoring and camera clamp shapes left to MW-6 | done | 0 |
-| MW-1 | slot packer on the 16 x 16 cell grid, guard rules, re-pack by moves; offline self-check (random splits and merges never overlap, never leave Q) | 3-5 | 0 |
+| MW-1 | slot packer on the 16 x 16 cell grid, guard rules, re-pack by moves; offline self-check (random splits and merges never overlap, never leave Q). **Built 2026-12-04, logging only (docs/069)** | 3-5 | 0 |
 | MW-2 | masked slide: rect test in every pass, sub-grid rotation for terrain, chunks, G, paint; per-cell site H; self-check against the whole-world slide on a full-Q rect | 8-14 | 1 (round trip, hashes) |
-| MW-3 | location tracker (managed): household scope incl. pets, babies, toddlers, unknown = household; clustering; rabbit-hole and empty-home pockets; tier rules and dwell | 4-7 | 1 |
+| MW-3 | location tracker (managed): household scope incl. pets, babies, toddlers, unknown = household; clustering; rabbit-hole and empty-home pockets; tier rules and dwell. **Built 2026-12-04, logging only (docs/069)** | 4-7 | 1 |
 | MW-4 | content pager per 64 m square: square map of lots and world-lot objects, disc union, hysteresis, corridor order, loader A budget | 5-8 | 1 |
 | MW-5 | budget controller: inputs, high-water model, sizing order, rate limits, fog and ring follow | 3-5 | 1 (grow / shrink stress) |
 | MW-6 | render isolation build (from MW-0): cull hook in `0x6E4F90` / `0x6E5880` (+ optional node reject at `0x705FA4`), on-screen test in `0x980D50` and `0x78AAB0`, fog marker skip in `0x6FE890`, audio drop, ray clip wrapper at `0x686FD0`, lot scoring, camera clamp per slot, camera cut; no cell unregister | 5-8 | 2 |

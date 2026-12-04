@@ -72,7 +72,7 @@ namespace Atlas
             string c = FreezeSwap.Patch(typeof(BoatRoutingComponent), "DoRoute", new Type[] { typeof(Route) }, typeof(FgBoatRouteHook), "DoRouteHook", "DoRouteOrig");
             string d = FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Island.Houseboat), "DoRoute", new Type[] { typeof(Sim), typeof(Route) }, typeof(FgHouseboatRouteHook), "DoRouteHook", "DoRouteOrig");
             sHooked = a == null;   // the Sim hook is the gate; the others add driving and sailing
-            AllHooked = a == null && b == null && c == null && d == null;   // Rebase RdLazy (§8.8.46) needs every route kind gated
+            AllHooked = a == null && b == null && c == null && d == null;   // Rebase RdLazy (§8.8.48) needs every route kind gated
             sHookState = "sim " + In(a) + ", car " + In(b) + ", boat " + In(c) + ", houseboat " + In(d);
             Say("atlas:fog gate " + kBuild + " hooks " + sHookState + (sHooked ? "" : " (CrossGate stays off: no route is held)"));
         }
@@ -539,7 +539,7 @@ namespace Atlas
         public bool DoRouteHook(Route r)
         {
             Sim s = ((SimRoutingComponent)(object)this).OwnerSim;
-            Rebase.LazyRoute(s, s, r);   // §8.8.46: pending holders this route can reach shift first (no-op without a lazy slide)
+            Rebase.LazyRoute(s, s, r);   // §8.8.48: pending holders this route can reach shift first (no-op without a lazy slide)
             if (!Fog.sGate) return DoRouteOrig(r);
             object ra = RouteAware.Begin(this, s, r, false);   // route-aware paging: the route's record (and a plan our mark failed)
             try
@@ -565,7 +565,7 @@ namespace Atlas
         public bool DoRouteHook(Route r)
         {
             Vehicle v = ((CarRoutingComponent)(object)this).OwnerVehicle;
-            Rebase.LazyRoute(v, v == null ? null : v.Driver, r);   // §8.8.46
+            Rebase.LazyRoute(v, v == null ? null : v.Driver, r);   // §8.8.48
             if (!Fog.sGate) return DoRouteOrig(r);
             object ra = RouteAware.Begin(this, v == null ? null : v.Driver, r, true);
             try
@@ -582,7 +582,7 @@ namespace Atlas
         public bool DoRouteHook(Route r)
         {
             Sims3.Gameplay.Interfaces.IBoat b = ((BoatRoutingComponent)(object)this).OwnerVehicle;
-            Rebase.LazyRoute(b, b == null ? null : b.GetDriver() as Sim, r);   // §8.8.46
+            Rebase.LazyRoute(b, b == null ? null : b.GetDriver() as Sim, r);   // §8.8.48
             if (!Fog.sGate) return DoRouteOrig(r);
             object ra = RouteAware.Begin(this, b == null ? null : b.GetDriver() as Sim, r, true);
             try
@@ -598,7 +598,7 @@ namespace Atlas
     {
         public bool DoRouteHook(Sim driver, Route r)
         {
-            Rebase.LazyRoute(this, driver, r);   // §8.8.46: the houseboat is `this`
+            Rebase.LazyRoute(this, driver, r);   // §8.8.48: the houseboat is `this`
             if (!Fog.sGate) return DoRouteOrig(driver, r);
             object ra = RouteAware.Begin(this, driver, r, true);
             try

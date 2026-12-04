@@ -18,6 +18,7 @@
 #include <math.h>
 #include "atlas_mem.h"
 #include "atlas_icall.h"
+#include "selfscope.h"
 
 #define HB_VERSION 2
 
@@ -183,6 +184,8 @@ static DWORD WINAPI HbBoot(LPVOID) {
 // ---- offline self-check on fake memory: rundll32 atlas.asi,AtlasSelfCheckHouseboat ----
 static void HbSelfCheck() {
   int checks = 0, fails = 0;
+  SelfCheckScope sc("houseboat");   // the checks set the switches to read them back: put back to the ini values (selfscope.h)
+  SC_DRIVEN(sc, g_hbShown); SC_DRIVEN(sc, g_hbHull); SC_DRIVEN(sc, g_hbStrip); SC_DRIVEN(sc, g_hbFar); SC_DRIVEN(sc, g_hbVerbose);
 #define HB_CHECK(c, what) do { checks++; if (!(c)) { fails++; HbLog("atlas:houseboat self-check FAIL %s", what); } } while (0)
   static float fakeWm[0x100 / 4];
   static DWORD fakePtr;
@@ -210,6 +213,7 @@ static void HbSelfCheck() {
   g_hbShown = 1; g_hbHull = 0; g_hbStrip = 1; g_hbVerbose = 0;
   HB_CHECK(HbSwitchByName("ShownPos") == 1 && HbSwitchByName("HullGuard") == 0 && HbSwitchByName("StripCheck") == 1, "switch names map to their values");
   HB_CHECK(HbSwitchByName("Version") == HB_VERSION && HbSwitchByName("shownpos") == -1 && HbSwitchByName("") == -1, "version, case-sensitive names, unknown -1");
+  HB_CHECK(!sc.Finish(), "self-check leaves a live switch changed");
 #undef HB_CHECK
   HbLog("atlas:houseboat self-check %s (%d checks, %d failed)", fails ? "FAIL" : "PASS", checks, fails);
 }

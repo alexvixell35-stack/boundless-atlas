@@ -103,10 +103,11 @@
 #include <math.h>
 #include "atlas_mem.h"
 #include "atlas_icall.h"
+#include "selfscope.h"
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
 #include <malloc.h>
 
-#define RB_VERSION 18   // 18: Rd dirty pages (§8.8.44: GetWriteWatch union, icalls DirtyArm, DirtyRead, ObjSpan, StaticSpan, SimFrame; Window 25-27 RdDirty / RdLazy / RdIdle); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
+#define RB_VERSION 20   // 20: Rd dirty pages (§8.8.46: GetWriteWatch union, icalls DirtyArm, DirtyRead, ObjSpan, StaticSpan, SimFrame; Window 25-27 RdDirty / RdLazy / RdIdle); 19: Rd statics behind type initializers (§8.8.45, icall StaticInit: the Mono init bit, read only, and the watch); 18: owner rule (§8.8.45: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
 extern const int g_verRb = RB_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -254,7 +255,22 @@ static int g_modelBack;  // 1 in the second direction of a round trip: models go
 // that does not come back bit-exact: the way back writes its gate bits (g_rtOld, sorted by address). RT_ROOT: a shape the
 // step puts outside the physics root [0, root]: the way out skips EA's re-insert (it would drop the shape from the tree),
 // so it stays in its node until the way back re-inserts it at its gate place.
-enum { RT_CAUGHT = 1, RT_INEXACT = 2, RT_ROOT = 4 };
+enum { RT_CAUGHT = 1, RT_INEXACT = 2, RT_ROOT = 4,
+       // §8.8.44 one-way owner marks (OwnerMarks, kept by Precheck): the holder follows its object's anchor; the object
+       // itself gets RT_STRADDLE when one of its holders' own keys would have decided otherwise
+       RT_OWN = 8, RT_OWN_IN = 16, RT_OWN_DROP = 32, RT_STRADDLE = 64, RT_OWN_ALL = 8 | 16 | 32 | 64 };
+// in the window for the slide: the owner's anchor decision when marked (§8.8.44), else the item's own key point
+static int g_ownOn;   // OwnerMarks set the marks of this one-way gate (cleared by ResetRun and every OwnerMarks): rt bits of other lists are never read as marks
+static bool HeldIn(const Item& it, const Win& w, float kx, float kz) { return (g_ownOn && (it.rt & RT_OWN)) ? (it.rt & RT_OWN_IN) != 0 : In(w, kx, kz); }
+// the one-way gate's objects as (id, RT_OWN state) pairs sorted by id (OwnerMarks); UH-7 routes and UH-8 footprints look
+// their owner up here. Empty outside a one-way gate.
+static unsigned __int64* g_own; static int g_ownN;
+static int OwnIdCmp(const void* a, const void* b) { const unsigned __int64 x = ((const unsigned __int64*)a)[0], y = ((const unsigned __int64*)b)[0]; return x < y ? -1 : x > y; }
+static BYTE OwnAnchor(unsigned __int64 id) {   // 0 = owner not listed (the holder keeps its own points)
+  if (!id || !g_ownN) return 0;
+  const unsigned __int64* f = (const unsigned __int64*)bsearch(&id, g_own, g_ownN, 2 * sizeof(unsigned __int64), OwnIdCmp);
+  return f ? (BYTE)f[1] : 0;
+}
 struct RtOld { DWORD addr, old; };
 static RtOld* g_rtOld; static int g_rtN, g_rtCap, g_rtOom, g_rtOn, g_rtFwd;
 static void RtOldAdd(DWORD addr, DWORD old) {
@@ -278,7 +294,7 @@ static int Apply(const Item& it, const Win& w, float dx, float dz) {
   if (it.holder == H_MODEL) {
     // through EA's writer with a copy (it skips a matrix equal to +0x80); the target comes from the gate value, not the
     // live one: EA's interpolation (0x957D80 -> +0x20 at 0x958417) may write a streamed model back between slices
-    if (it.a == kModelBorn || !In(g_modelWin, Flt(it.ox), Flt(it.oz))) return 0;
+    if (it.a == kModelBorn || !HeldIn(it, g_modelWin, Flt(it.ox), Flt(it.oz))) return 0;
     __declspec(align(16)) float m[16];
     memcpy(m, (const void*)(DWORD_PTR)(it.p + 0x80), 64);
     m[12] = g_modelBack ? Flt(it.ox) : Sh(Flt(it.ox), dx); m[14] = g_modelBack ? Flt(it.oz) : Sh(Flt(it.oz), dz);
@@ -288,7 +304,7 @@ static int Apply(const Item& it, const Win& w, float dx, float dz) {
   SlotRef s[kMaxSlots]; int n = Slots(it, s);
   const int rt = g_rtOn ? it.rt : 0, back = rt && g_modelBack;
   if (back && (rt & RT_CAUGHT)) return 0;
-  if (!(back && (rt & RT_INEXACT)) && !In(w, KeyF(s[0]), KeyF(s[1]))) return 0;   // RT_INEXACT: in the window at the gate
+  if (!(back && (rt & RT_INEXACT)) && !HeldIn(it, w, KeyF(s[0]), KeyF(s[1]))) return 0;   // RT_INEXACT: in the window at the gate
   for (int i = 0; i < n; i++) {
     float d = s[i].axis ? dz : dx;
     if (s[i].isInt) *(volatile int*)(DWORD_PTR)s[i].addr += (int)d;
@@ -1052,7 +1068,7 @@ static int SnapItems(const Item* it, int lo, int hi, int only, Snap* out, int ca
       Snap& x = out[m++];
       x.addr = s[j].addr; x.old = RD(s[j].addr); x.id = it[i].id; x.holder = it[i].holder; x.isInt = s[j].isInt; x.off = s[j].off;
       x.want = x.old;
-      if (g_r.oneWay && !CamFixed(it[i].holder, it[i].a) && In(g_r.win[0], KeyF(s[0]), KeyF(s[1]))) x.want = WantOf(x.old, s[j].axis, s[j].isInt);
+      if (g_r.oneWay && !CamFixed(it[i].holder, it[i].a) && HeldIn(it[i], g_r.win[0], KeyF(s[0]), KeyF(s[1]))) x.want = WantOf(x.old, s[j].axis, s[j].isInt);
     }
   }
   return m;
@@ -1123,7 +1139,7 @@ static void Precheck(const Item* it, int n, const Win& w, float dx, float dz, in
   Win back = Moved(w, dx, dz);
   for (int i = 0; i < n; i++) {
     if (only >= 0 && it[i].holder != only) continue;
-    BYTE& mark = const_cast<Item*>(it)[i].rt; mark = 0;   // §8.8.40 marks (our lists, written only here and by RootOut)
+    BYTE& mark = const_cast<Item*>(it)[i].rt; mark &= g_ownOn ? RT_OWN_ALL : 0;   // §8.8.40 marks (our lists, written only here and by RootOut); §8.8.44 owner marks kept
     SlotRef s[kMaxSlots]; int k = Slots(it[i], s);
     if (!k) continue;
     float kx = KeyF(s[0]), kz = KeyF(s[1]);
@@ -1136,11 +1152,13 @@ static void Precheck(const Item* it, int n, const Win& w, float dx, float dz, in
     // G-661: a lot is dropped when its origin or any footprint corner leaves (the lot is one unit: counted once); the
     // world lot (WM+0xB0, bounds over the whole world) keeps the origin test only
     const bool lotDrop = it[i].holder == H_LOT && !(g_r.wm && it[i].p == RD(g_r.wm + 0xB0)) && LotCornerAny(it[i].p, [&](int x, int z) { return In(w, (float)x, (float)z) && !In(w, (float)x + dx, (float)z + dz); });
-    if (g_r.oneWay && it[i].holder != H_CAM && !shell && !r9 && ((In(w, kx, kz) && !In(w, Sh(kx, dx), Sh(kz, dz))) || lotDrop)) {
+    // §8.8.44: a holder of an object follows the object's anchor (dropped with it, or kept with it)
+    const bool leaves = (g_ownOn && (mark & RT_OWN)) ? (mark & RT_OWN_DROP) != 0 : In(w, kx, kz) && !In(w, Sh(kx, dx), Sh(kz, dz));
+    if (g_r.oneWay && it[i].holder != H_CAM && !shell && !r9 && (leaves || lotDrop)) {
       if (ParkedItem(it[i])) pr->parked++;   // §8.8.37: out of the world, leaves with the step
       else { pr->dropped++; if (!pr->firstDrop) pr->firstDrop = &it[i]; continue; }   // not shifted: paged out first, so no binade test
     }
-    if (!In(w, kx, kz)) {
+    if (!HeldIn(it[i], w, kx, kz)) {
       pr->outside++;
       if ((dx != 0.0f || dz != 0.0f) && !g_r.oneWay) if (In(back, kx, kz)) { pr->caught++; mark |= RT_CAUGHT; if (!pr->first) { pr->first = &it[i]; pr->firstOff = s[0].off; pr->firstV = kx; } }
       continue;
@@ -1168,7 +1186,7 @@ static int RootOut(Item* P, int n, const Win& w, float root, float dx, float dz)
   int out = 0;
   if (dx || dz) for (int i = 0; i < n; i++) {
     const float x = RF(P[i].p + 0x10), z = RF(P[i].p + 0x18);
-    if (!In(w, x, z)) continue;
+    if (!HeldIn(P[i], w, x, z)) continue;
     if (x + dx < 0 || x + dx > root || z + dz < 0 || z + dz > root) { out++; if (!g_r.oneWay) P[i].rt |= RT_ROOT; }
   }
   return out;
@@ -1179,6 +1197,54 @@ static int RtArm(const Pre& pr, int rootOut) {
   if (g_r.oneWay || !(pr.inexact || pr.caught || rootOut)) return 0;
   if (g_rtOom) return -1;
   qsort(g_rtOld, g_rtN, sizeof(RtOld), RtOldCmp); g_rtOn = 1;
+  return 0;
+}
+
+// §8.8.44 (I-022-153): an object whose holders straddle the window edge or the dropped column's line. One decision per
+// object, from its anchor (object +0x20 / +0x28): KEEP (in the window, stays in it: every holder shifts), DROP (in the
+// dropped column: every holder leaves with it, counted dropped or parked), OUT (outside the window: every holder stays,
+// moves with the window). Owner ids: physics shape +0x40 / +0x44 [verified, §8.8.37]; scene model SOM key +0x10 / +0x14
+// [inferred I-022-127]. A holder whose owner is not in the object list keeps its own key. One-way only; round trips
+// clear the marks (every holder comes back to its gate bits there).
+struct OwnStats { int holders, objects, keep, drop, out; };
+static u64 OwnerId(const Item& t) {
+  if (t.holder == H_SHAPE) return RD(t.p + 0x40) | (u64)RD(t.p + 0x44) << 32;
+  if (t.holder == H_MODEL) return t.id;
+  return 0;
+}
+static BYTE OwnState(const Win& w, float x, float z, float dx, float dz) {   // RT_OWN | IN | DROP from one anchor
+  if (!In(w, x, z)) return RT_OWN;
+  return (BYTE)(RT_OWN | RT_OWN_IN | (In(w, Sh(x, dx), Sh(z, dz)) ? 0 : RT_OWN_DROP));
+}
+// O = objects, H = holder lists (shapes, models); 0 = done, -1 = out of memory (no marks set)
+static int OwnerMarks(Item* O, int nO, Item* const* H, const int* nH, int nLists, const Win& w, float dx, float dz, bool oneWay, OwnStats* st) {
+  memset(st, 0, sizeof *st);
+  for (int i = 0; i < nO; i++) O[i].rt &= (BYTE)~RT_OWN_ALL;
+  for (int l = 0; l < nLists; l++) for (int i = 0; i < nH[l]; i++) H[l][i].rt &= (BYTE)~RT_OWN_ALL;
+  free(g_own); g_own = NULL; g_ownN = 0; g_ownOn = 0;
+  if (!oneWay || !nO) return 0;
+  u64* ix = (u64*)malloc((size_t)nO * 2 * sizeof(u64));   // (id, index) pairs sorted by id
+  if (!ix) return -1;
+  for (int i = 0; i < nO; i++) { ix[2 * i] = O[i].id; ix[2 * i + 1] = (u64)i; }
+  qsort(ix, nO, 2 * sizeof(u64), OwnIdCmp);
+  for (int l = 0; l < nLists; l++) for (int i = 0; i < nH[l]; i++) {
+    Item& h = H[l][i];
+    const u64 id = OwnerId(h); if (!id || (h.holder == H_MODEL && h.a == kModelBorn)) continue;   // born models are placed in the new frame already
+    const u64* f = (const u64*)bsearch(&id, ix, nO, 2 * sizeof(u64), OwnIdCmp);
+    if (!f) continue;
+    Item& o = O[(int)f[1]];
+    const BYTE a = OwnState(w, RF(o.p + 0x20), RF(o.p + 0x28), dx, dz);
+    float kx, kz;
+    if (h.holder == H_MODEL) { kx = Flt(h.ox); kz = Flt(h.oz); } else { kx = RF(h.p + 0x10); kz = RF(h.p + 0x18); }
+    h.rt |= a;
+    if (OwnState(w, kx, kz, dx, dz) != a) { st->holders++; o.rt |= RT_STRADDLE; }
+  }
+  for (int k = 0; k < nO; k++) { const Item& o = O[(int)ix[2 * k + 1]]; ix[2 * k + 1] = OwnState(w, RF(o.p + 0x20), RF(o.p + 0x28), dx, dz); }
+  g_own = ix; g_ownN = nO; g_ownOn = 1;   // kept for UH-7 / UH-8 in this gate
+  for (int i = 0; i < nO; i++) if (O[i].rt & RT_STRADDLE) {
+    const BYTE a = OwnState(w, RF(O[i].p + 0x20), RF(O[i].p + 0x28), dx, dz);
+    st->objects++; if (a & RT_OWN_DROP) st->drop++; else if (a & RT_OWN_IN) st->keep++; else st->out++;
+  }
   return 0;
 }
 
@@ -1684,9 +1750,97 @@ static long g_fakeInits, g_fakeClears; static DWORD g_fakeW;
 static void FakeClosedInit(DWORD W) { g_fakeInits++; g_fakeW = W; }
 static void FakeFpClear(DWORD W) { g_fakeClears++; g_fakeW = W; }
 static int FakeLockFail(DWORD) { return -2; }
-static void ResetRun() { memset(&g_r, 0, sizeof g_r); g_r.lastAtomic = -1; g_nSnap = 0; g_mis = 0; g_rtN = g_rtOom = g_rtOn = g_rtFwd = 0; }
+static void ResetRun() { g_ownOn = 0; free(g_own); g_own = NULL; g_ownN = 0; memset(&g_r, 0, sizeof g_r); g_r.lastAtomic = -1; g_nSnap = 0; g_mis = 0; g_rtN = g_rtOom = g_rtOn = g_rtFwd = 0; }
 
+// ---- §8.8.45 Rd statics: has a static field's type initializer run? Read only, never runs it ----
+// The static path of MonoField.SetValueInternal 0xE7B320 [verified, Steam 1.67 disassembly]: MonoClassField = field
+// object +8, its class = MonoClassField +0x14, the domain = the field object's vtable +8; then mono_class_vtable 0xEA2AD0
+// fast path: class +0xB8 runtime info (u16 max domain id at +0, a miss when it is below the id; vtables from +4, indexed by
+// the domain id at domain +0x58) and the init bit vtable +0x18 & 2 that mono_runtime_class_init 0xEA3370 exits on. No
+// runtime info or no vtable for the domain = never initialised (its slow path 0xEA1E30 is not called here). Faults are
+// caught by the caller's filter (OurFault: our own code).
+static int SiClassRan(DWORD cls, DWORD dom) {
+  if (cls < 0x10000 || dom < 0x10000) return -1;
+  DWORD ri = RD(cls + 0xB8);
+  if (!ri) return 0;
+  int id = (int)RD(dom + 0x58);
+  if ((int)*(const volatile WORD*)(DWORD_PTR)ri < id || id < 0) return 0;
+  DWORD vt = RD(ri + 4 + 4 * (DWORD)id);
+  if (!vt) return 0;
+  return (*(const volatile BYTE*)(DWORD_PTR)(vt + 0x18) & 2) ? 1 : 0;
+}
+static bool SiField(const BYTE* fo, DWORD* cls, DWORD* dom) {
+  DWORD f = (DWORD)(DWORD_PTR)fo;
+  if (f < 0x10000) return false;
+  DWORD vt = RD(f), cf = RD(f + 8);
+  if (vt < 0x10000 || cf < 0x10000) return false;
+  *dom = RD(vt + 8); *cls = RD(cf + 0x14);
+  return *cls >= 0x10000 && *dom >= 0x10000;
+}
+// the watch: classes whose initializer had not run at the census of a one-way slide (one domain); freed at clear, at
+// world quit and by the self-check
+static DWORD* g_siW; static int g_siN, g_siCap; static DWORD g_siDom;
+static void SiClear() { free(g_siW); g_siW = NULL; g_siN = g_siCap = 0; g_siDom = 0; }
+static int SiOp(int op, const BYTE* fo, int i) {
+  DWORD cls = 0, dom = 0;
+  if (op == 0) return SiField(fo, &cls, &dom) ? SiClassRan(cls, dom) : -1;
+  if (op == 1) { SiClear(); return 0; }
+  if (op == 2) {
+    if (!SiField(fo, &cls, &dom) || (g_siN && dom != g_siDom)) return -1;
+    if (g_siN == g_siCap) { int c = g_siCap ? g_siCap * 2 : 1024; DWORD* w = (DWORD*)realloc(g_siW, c * sizeof(DWORD)); if (!w) return -1; g_siW = w; g_siCap = c; }
+    g_siDom = dom; g_siW[g_siN] = cls; return g_siN++;
+  }
+  if (op == 3) { for (int k = i < 0 ? 0 : i; k < g_siN; k++) if (SiClassRan(g_siW[k], g_siDom) != 0) return k; return -1; }
+  return -1;
+}
+// fake Mono shapes: field object {vtable, klass, MonoClassField*}, vtable {klass, gc, domain}, MonoClassField +0x14 class,
+// class +0xB8 runtime info {u16 max domain id, vtables from +4}, domain +0x58 id, class vtable +0x18 flags
+static void SelfCheckStaticInit() {
+  struct FakeMono { DWORD fo[3], fvt[3], cf[6], ri[4], vt[8]; BYTE cls[0xC0], dom[0x60], cls2[0xC0]; };
+  FakeMono* m = (FakeMono*)calloc(1, sizeof(FakeMono));
+  if (!m) { Chk(false, "static init: alloc"); return; }
+  DWORD A = (DWORD)(DWORD_PTR)m;
+  #define SI_AT(x) (A + (DWORD)offsetof(FakeMono, x))
+  m->fo[0] = SI_AT(fvt); m->fo[2] = SI_AT(cf); m->fvt[2] = SI_AT(dom); m->cf[5] = SI_AT(cls);
+  *(DWORD*)(m->dom + 0x58) = 1;
+  const BYTE* fo = (const BYTE*)m->fo;
+  int r0 = SiOp(0, fo, 0);   // no runtime info: never initialised
+  *(DWORD*)(m->cls + 0xB8) = SI_AT(ri); *(WORD*)m->ri = 0;
+  int r1 = SiOp(0, fo, 0);   // runtime info without this domain (max id 0 < 1)
+  *(WORD*)m->ri = 1;
+  int r2 = SiOp(0, fo, 0);   // domain slot empty: no vtable yet
+  m->ri[2] = SI_AT(vt);
+  int r3 = SiOp(0, fo, 0);   // vtable, init bit clear (vtable +0x18 = vt[6])
+  m->vt[6] = 1;
+  int r4 = SiOp(0, fo, 0);   // bit 0 only (not the init bit)
+  Chk(r0 == 0 && r1 == 0 && r2 == 0 && r3 == 0 && r4 == 0, "static init: not run (no runtime info, no domain slot, no vtable, bit clear, other bit)");
+  m->vt[6] = 3;
+  Chk(SiOp(0, fo, 0) == 1, "static init: ran (vtable +0x18 bit 1)");
+  Chk(SiOp(0, NULL, 0) == -1 && SiOp(0, (const BYTE*)(DWORD_PTR)0x20, 0) == -1, "static init: no field object = unknown");
+  // the watch: two classes, the first runs its initializer after the census
+  DWORD* sw = g_siW; int sn = g_siN, sc = g_siCap; DWORD sd = g_siDom; g_siW = NULL; g_siN = g_siCap = 0;
+  m->vt[6] = 0;
+  DWORD fo2[3] = { SI_AT(fvt), 0, 0 }; DWORD cf2[6] = { 0 }; cf2[5] = SI_AT(cls2); fo2[2] = (DWORD)(DWORD_PTR)cf2;
+  int w0 = SiOp(1, NULL, 0), i0 = SiOp(2, fo, 0), i1 = SiOp(2, (const BYTE*)fo2, 0);
+  int s0 = SiOp(3, NULL, 0);
+  m->vt[6] = 2;   // the first class's initializer ran
+  int s1 = SiOp(3, NULL, 0), s2 = SiOp(3, NULL, s1 + 1);
+  Chk(w0 == 0 && i0 == 0 && i1 == 1 && s0 == -1 && s1 == 0 && s2 == -1, "static init: watch finds the class whose initializer ran since, only it");
+  for (int k = 0; k < 3000; k++) SiOp(2, (const BYTE*)fo2, 0);
+  Chk(g_siN == 3002 && SiOp(3, NULL, 1) == -1, "static init: watch grows past its first block");
+  SiOp(1, NULL, 0);
+  Chk(g_siW == NULL && g_siN == 0, "static init: clear frees the watch");
+  g_siW = sw; g_siN = sn; g_siCap = sc; g_siDom = sd;
+  #undef SI_AT
+  free(m);
+}
+
+static int RbForceFb(int set); static int RbHoldFb(int set);   // set g_forceFb / g_holdFb when set >= 0, return the value they held (declared in rebase-split.inl)
+static void RbEventsSave(HANDLE* h); static void RbEventsClose(const HANDLE* h);   // end of the file (g_ev, g_holdKick, g_holdIn are declared later)
+static void RbScopeKeep(SelfCheckScope& sc);   // the list, at the end of the file (it names globals of every .inl)
 static bool SelfCheck() {
+  SelfCheckScope sc("rebase"); RbScopeKeep(sc);   // snapshot = the live state as the ini left it (selfscope.h)
+  HANDLE ev0[3]; RbEventsSave(ev0);   // events the drive checks create: closed at the end, not leaked into the game
   g_checks = g_fails = 0; g_firstFail = NULL;
   double (*now0)() = g_now; void (*ri)(DWORD, DWORD) = g_reinsert; void (*lm)(DWORD, const float*) = g_lotMoved;
   int (*le)(DWORD) = g_lockEnter; void (*ll)(DWORD) = g_lockLeave; void (*bl)() = g_beforeL; void (*al)() = g_afterL;
@@ -1695,10 +1849,13 @@ static bool SelfCheck() {
   int savedVerbose = g_verbose; g_verbose = 0; g_quiet = 1;
   int savedInferred = g_inferred; g_inferred = 1;   // the fakes carry the inferred slots too
   // the live ini (StripPack, StripProve) is read before the self-check; the checks expect neither (G-683: an ini with both failed r9 gate / r9 unmapped)
-  wchar_t savedPack[MAX_PATH]; wcscpy(savedPack, g_r9Pack); const int savedProven = g_r9Proven; g_r9Pack[0] = 0; g_r9Proven = 0;
+  wchar_t savedPack[MAX_PATH]; memcpy(savedPack, g_r9Pack, sizeof savedPack); const int savedProven = g_r9Proven; g_r9Pack[0] = 0; g_r9Proven = 0;   // whole buffer: the scope compares bytes
   // [Rebase] SplitRender is read before the self-check too; the P2 checks drive Slice serially and expect its bridge
   // recompute after O, which SplitRender=1 skips (the split driver runs T after O): every split job SKIPped rebase (12-04)
   const int savedSplit = g_split; g_split = 0;
+  // [Rebase] HoldFallback / ForceFallback are read before the self-check too: the other checks expect them off (a forced fallback fired inside
+  // "double shift" and stood rebase down in every ForceFallback job); SelfCheckHoldFallback sets its own values
+  const int savedHoldFb = RbHoldFb(0), savedForceFb = RbForceFb(0);
 
   // exactness (§8.1)
   Chk(Exact(4100.5f, 2048.0f), "exact: top binade +2048");
@@ -1938,6 +2095,48 @@ static bool SelfCheck() {
       Chk(rtRefused && owOk && g_uhRounded == ur0 + 1 && g_uh.n == un0 + 2 && g_uh.v[un0].v1 == Bits((float)((double)uv[0] + 256.0)),
           "§8.8.43 UH: one-way rounds a route point (same bits as the other holders), a round trip still refuses uh-binade");
       g_uh.n = un0; g_uhRounded = ur0; }
+    // §8.8.44 (I-022-153) an object whose holders straddle the dropped column's line or the window edge: every holder
+    // follows the object's anchor (object +0x20 / +0x28; shape owner +0x40 / +0x44), one decision per object
+    { const DWORD s40 = RD(A(sh) + 0x40), s44 = RD(A(sh) + 0x44), ozz = RD(A(o) + 0x28);
+      const u64 oid0 = objItems[0].id; if (!oid0) objItems[0].id = 0x00C0FFEE12345678ull;
+      RD(A(sh) + 0x40) = (DWORD)objItems[0].id; RD(A(sh) + 0x44) = (DWORD)(objItems[0].id >> 32); RD(A(sh) + 0x48) = 0;
+      RF(A(o) + 0x28) = w.z0 + 5.0f; RF(A(sh) + 0x18) = w.z0 + 5.0f;
+      Item* const H[1] = { &shItems[1] }; const int nH[1] = { 1 }; OwnStats os; Pre q;
+      // KEEP: object stays in the window, its shape sits in the dropped column of a -256 step
+      RF(A(o) + 0x20) = w.x0 + 300.0f; RF(A(sh) + 0x10) = w.x0 + 100.0f;
+      OwnerMarks(&objItems[0], 1, H, nH, 1, w, -256.0f, 0, true, &os);
+      memset(&q, 0, sizeof q); Precheck(&objItems[0], 1, w, -256.0f, 0, -1, &q); Precheck(&shItems[1], 1, w, -256.0f, 0, -1, &q);
+      Chk(os.objects == 1 && os.holders == 1 && os.keep == 1 && os.drop == 0 && os.out == 0 && q.dropped == 0,
+          "§8.8.44 keep: the object's shape in the dropped column is not dropped, the object counted straddling once");
+      g_nSnap = 0; g_r.win[0] = w; g_r.d[0][0] = -256.0f; g_r.d[0][1] = 0; SnapTake(&shItems[1], 1, -1); g_r.d[0][0] = 0;
+      Chk(g_nSnap >= 1 && g_snap[0].want == Bits(w.x0 + 100.0f - 256.0f), "§8.8.44 keep: the snapshot wants the shape shifted with its object");
+      Chk(Apply(objItems[0], w, -256.0f, 0) == 1 && Apply(shItems[1], w, -256.0f, 0) == 1 && RF(A(o) + 0x20) == w.x0 + 44.0f && RF(A(sh) + 0x10) == w.x0 - 156.0f,
+          "§8.8.44 keep: object and shape both shift by the step (exact)");
+      g_nSnap = 0;
+      // DROP: object in the dropped column, its shape in the kept part: both counted dropped (paged or parked together)
+      RF(A(o) + 0x20) = w.x0 + 100.0f; RF(A(sh) + 0x10) = w.x0 + 300.0f;
+      OwnerMarks(&objItems[0], 1, H, nH, 1, w, -256.0f, 0, true, &os);
+      memset(&q, 0, sizeof q); Precheck(&objItems[0], 1, w, -256.0f, 0, -1, &q); Precheck(&shItems[1], 1, w, -256.0f, 0, -1, &q);
+      Chk(os.objects == 1 && os.drop == 1 && q.dropped == 2, "§8.8.44 drop: the kept-side shape of a dropped object is dropped with it");
+      // OUT: object outside the window (parked earlier), its shape inside: the shape stays with the object
+      RF(A(o) + 0x20) = w.x0 - 50.0f; RF(A(sh) + 0x10) = w.x0 + 300.0f;
+      OwnerMarks(&objItems[0], 1, H, nH, 1, w, -256.0f, 0, true, &os);
+      memset(&q, 0, sizeof q); Precheck(&objItems[0], 1, w, -256.0f, 0, -1, &q); Precheck(&shItems[1], 1, w, -256.0f, 0, -1, &q);
+      Chk(os.out == 1 && q.outside == 2 && q.dropped == 0 && Apply(shItems[1], w, -256.0f, 0) == 0 && RF(A(sh) + 0x10) == w.x0 + 300.0f,
+          "§8.8.44 out: a shape inside the window of an object outside it stays unshifted");
+      // no owner: a shape whose owner id is not listed keeps its own key
+      RD(A(sh) + 0x40) ^= 0x5A5A5A5A; OwnerMarks(&objItems[0], 1, H, nH, 1, w, -256.0f, 0, true, &os);
+      Chk(os.objects == 0 && (shItems[1].rt & RT_OWN) == 0, "§8.8.44 unknown owner: own key, no mark");
+      RD(A(sh) + 0x40) = (DWORD)objItems[0].id;
+      // round trip: marks cleared, +d then -d gives the gate bits back
+      RF(A(o) + 0x20) = w.x0 + 300.0f; RF(A(sh) + 0x10) = w.x0 + 100.0f; g_r.oneWay = 0;
+      OwnerMarks(&objItems[0], 1, H, nH, 1, w, -256.0f, 0, false, &os);
+      const DWORD b0 = RD(A(sh) + 0x10);
+      Apply(shItems[1], w, 256.0f, 0); Apply(shItems[1], Moved(w, 256.0f, 0), -256.0f, 0);
+      Chk(os.objects == 0 && (shItems[1].rt & RT_OWN_ALL) == 0 && (objItems[0].rt & RT_OWN_ALL) == 0 && RD(A(sh) + 0x10) == b0,
+          "§8.8.44 round trip: no owner marks, +d / -d gives the gate bits back");
+      g_r.oneWay = 1;
+      RD(A(sh) + 0x40) = s40; RD(A(sh) + 0x44) = s44; RD(A(o) + 0x28) = ozz; objItems[0].id = oid0; objItems[0].rt = shItems[1].rt = 0; }
     g_remove = sRm; RD(A(realm) + 4) = 0; g_detN = 0; _aligned_free(tree);
     RD(A(o) + 0x20) = o20; RD(A(o) + 0x28) = o28; RD(A(sh) + 0x10) = s10; RD(A(sh) + 0x18) = s18; RD(A(sh) + 0x48) = s48;
     ResetRun(); }
@@ -2037,6 +2236,7 @@ static bool SelfCheck() {
     SelfCheckSplit();
     SelfCheckHoldFallback();
     SelfCheckPageShift();
+    SelfCheckStaticInit();
     SelfCheckRdDirty();
     g_seamTaken = c0; g_seamRestored = c1; g_seamDropped = c2; g_seamUndone = c3; }
 
@@ -2046,8 +2246,10 @@ static bool SelfCheck() {
   _aligned_free(R); _aligned_free(tab); _aligned_free(idx);
   ResetRun();
   g_now = now0; g_reinsert = ri; g_lotMoved = lm; g_lockEnter = le; g_lockLeave = ll; g_beforeL = bl; g_afterL = al; g_verbose = savedVerbose; g_quiet = 0; g_inferred = savedInferred;
-  wcscpy(g_r9Pack, savedPack); g_r9Proven = savedProven;
-  g_split = savedSplit;
+  memcpy(g_r9Pack, savedPack, sizeof g_r9Pack); g_r9Proven = savedProven;
+  g_split = savedSplit; RbHoldFb(savedHoldFb); RbForceFb(savedForceFb);
+  RbEventsClose(ev0);
+  { const int leaks = sc.Finish(); Chk(!leaks, sc.first ? sc.first : "self-check leaves live state as the ini set it"); }
   Log("self-check: %s (%d checks, %d failed)", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
   return !g_fails;
 }
@@ -2064,6 +2266,10 @@ extern "C" void CALLBACK AtlasRebaseSelfCheck(HWND, HINSTANCE, LPSTR, int) {
   g_split = 1; Log("self-check run 3: SplitRender=1 (a split job's ini)"); SelfCheck();
   if (g_split != 1) Log("self-check: FAIL the ini SplitRender was not restored");
   g_split = 0;
+  // again as a ForceFallback job's ini leaves it (PR #53: the HoldFallback case 6 wrote its own value over it); the scope names a leak
+  RbHoldFb(1); RbForceFb(3); Log("self-check run 4: HoldFallback=1 ForceFallback=3 (a fallback job's ini)"); SelfCheck();
+  if (RbHoldFb(-1) != 1 || RbForceFb(-1) != 3) Log("self-check: FAIL the ini HoldFallback / ForceFallback were not restored");
+  RbHoldFb(0); RbForceFb(0);
 }
 
 // P2 passes on fakes: scene models (V), rail track table, road elements, bridges, ponds (T), locomotion bodies (M);
@@ -2704,6 +2910,7 @@ static int DrainImpl(int op) {
     TtReset("world quit");
     UhFrameClear("world quit"); UhCounters("world quit");
     WrQuit(); SeaCounters("world quit");
+    SiClear();   // §8.8.45 the statics watch belongs to this world
     return live;
   }
   if (!op) {
@@ -2747,7 +2954,7 @@ static int R9SplitShapes(RunState& r, const Win& win, float dx, float dz);   // 
 #include "rebase-sea.inl"
 #include "rebase-sea-check.inl"
 #include "rebase-pageshift.inl"   // D-set: pages written before a slide come back in the window frame
-#include "rebase-rddirty.inl"   // [Rebase] RdDirty: GetWriteWatch union for the Rd late-holder pass (§8.8.44)
+#include "rebase-rddirty.inl"   // [Rebase] RdDirty: GetWriteWatch union for the Rd late-holder pass (§8.8.46)
 
 // G-621: with R-9 ready the leaving cells' physics shapes are freed by R-9's teardown and replaced by the build, so
 // they are not shifted (a shift would push them out of the physics root, a drop). They go to the end of pass P, out of
@@ -2882,6 +3089,8 @@ static int Session(int dx, int dz, int oneWay) {
   const double tS = g_now();
   memcpy(r.rt.tabCopy, (const void*)(DWORD_PTR)RD(R + 8), (size_t)w * h * 4);
   if (r.rt.idxN) memcpy(r.rt.idxCopy, (const void*)(DWORD_PTR)ib, (size_t)r.rt.idxN * 4);
+  OwnStats ows; { Item* const H[2] = { r.items[PS_P], r.items[PS_V] }; const int nH[2] = { r.items[PS_P] ? r.n[PS_P] : 0, r.items[PS_V] ? r.n[PS_V] : 0 };
+    if (OwnerMarks(r.items[PS_O], r.items[PS_O] ? r.n[PS_O] : 0, H, nH, 2, win, (float)dx, (float)dz, oneWay != 0, &ows) < 0) { Log("RESULT REFUSED out-of-memory: owner index (%d objects)", r.n[PS_O]); return -1; } }
   int full = 0;
   static const int kSnapOrder[6] = { PS_O, PS_P, PS_V, PS_T, PS_M, PS_L };
   for (int i = 0; i < 6; i++) full |= SnapTakePar(r.items[kSnapOrder[i]], r.n[kSnapOrder[i]], -1) < 0;
@@ -2908,6 +3117,7 @@ static int Session(int dx, int dz, int oneWay) {
     if (bad) { Log("RESULT REFUSED pond-buffer-range: %d ponds would leave int16 quarter metres (first 0x%08lX; safety net); nothing written", bad, first); return -1; } }
   if (oneWay) { char ln[640]; LotAudit(r.items[PS_L], r.n[PS_L], win, dx, dz, RD(wm + 0xB0), ln, sizeof ln); Log("%s", ln); }   // I-058-5 / I-058-6
   // UH (rebase-uh.inl): world-lot tree, its polygons, lot entries; planned and proved here, before any write
+  const long uhSt0 = g_uhStraddle;
   if (UhGate(rw, wm, R, win, (float)dx, (float)dz, oneWay, r.nDirs, r.items[PS_L], r.n[PS_L]) < 0) return -1;
   if (oneWay) {
     int stickers = 0; for (int i = 0; i < r.n[PS_T]; i++) stickers += r.items[PS_T][i].holder == H_ROAD && r.items[PS_T][i].a == 2;
@@ -2929,6 +3139,8 @@ static int Session(int dx, int dz, int oneWay) {
     char list[1536]; int un = Unmapped(otherBodies, ponds, stickers, list, sizeof list);
     g_proveBypass = 0;
     Log("precheck slide: dropped column items %d (parked objects' items leaving with the step %d, parked ids %d), unmapped holders %d%s%s", pr.dropped, pr.parked, g_nPark, un, un ? ": " : "", list);
+    Log("precheck slide owners: straddling objects %d (holders on the other side %d): kept with the window %d, dropped with the column %d, outside the window %d; routes and footprints over the window edge %ld; every holder follows its object's anchor",
+        ows.objects, ows.holders, ows.keep, ows.drop, ows.out, g_uhStraddle - uhSt0);
     if (pr.dropped) {
       const Item* d = pr.firstDrop;
       Log("RESULT REFUSED dropped-column-occupied: %d items, first %s id 0x%016I64X; nothing written", pr.dropped, kHolder[d->holder], d->id);
@@ -3356,7 +3568,7 @@ static float __cdecl IcWindow(int i) {
   if (i == 11) return (float)g_blackSkipMs;
   if (i == 12) return (float)g_noBlack;
   if (i == 24) return (float)g_rdDelta;      // §8.8.39 RdDelta read-back
-  if (i == 25) return (float)g_rdDirty;      // §8.8.44 read-backs: RdDirty (effective), RdLazy, RdIdle
+  if (i == 25) return (float)g_rdDirty;      // §8.8.46 read-backs: RdDirty (effective), RdLazy, RdIdle
   if (i == 26) return (float)g_rdLazy;
   if (i == 27) return (float)g_rdIdle;
   if (i == 14) return (float)g_parkTile;
@@ -3372,6 +3584,12 @@ static float __cdecl IcWindow(int i) {
   return v[i];
 }
 static int __cdecl IcDamaged() { return (int)g_damaged; }
+// §8.8.45 (SiOp): a fault reading Mono's structures answers -1 (unknown), -2 for the watch scan, never a crash
+static int __cdecl IcStaticInit(int op, const BYTE* f, int i) {
+  int r = -1;
+  __try { r = SiOp(op, f, i); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = op == 3 ? -2 : -1; }
+  return r;
+}
 // window in the sidecar (P3): op 0 at the save gate, 1 / 2 after EA's save (ok / failed), check after a world load;
 // key = ParkCore.PlaceKey(game guid, save id), ticks and witness name the save (F1, G-630)
 static int __cdecl IcWindowSave(int op, const void* key, u64 ticks, const void* wit) { char k[32], w[48]; Str(key, k, sizeof k); Str(wit, w, sizeof w); int r = 9; __try { r = WindowSaveImpl(op, k, ticks, w); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; } return r; }
@@ -3514,9 +3732,9 @@ static DWORD WINAPI Boot(LPVOID) {
     Log("RdDelta=%d (docs/022 §8.8.39: the slide tick re-checks only what changed since the sliced Rd census; 'Rd tick ms' on the Rd cost line)", g_rdDelta);
     if (g_rdDirty && !g_rdDelta) { Log("RdDirty off: RdDirty=1 needs RdDelta=1"); g_rdDirty = 0; }
     if (g_rdDirty) RddInstall();
-    Log("RdDirty=%d (docs/022 §8.8.44: GetWriteWatch union of the pages written since the Rd census, hook %s)", g_rdDirty, g_rddHook == 1 ? "on" : g_rddHook == -2 ? "unmapped" : "off");
-    Log("RdLazy=%d (docs/022 §8.8.44: script half shifts far idle holders behind the crossing gate, Rd gap 2)", g_rdLazy);
-    Log("RdIdle=%d (docs/022 §8.8.44: census slice from ts3native_simframe idle time, Rd gap 3)", g_rdIdle);
+    Log("RdDirty=%d (docs/022 §8.8.46: GetWriteWatch union of the pages written since the Rd census, hook %s)", g_rdDirty, g_rddHook == 1 ? "on" : g_rddHook == -2 ? "unmapped" : "off");
+    Log("RdLazy=%d (docs/022 §8.8.46: script half shifts far idle holders behind the crossing gate, Rd gap 2)", g_rdLazy);
+    Log("RdIdle=%d (docs/022 §8.8.46: census slice from ts3native_simframe idle time, Rd gap 3)", g_rdIdle);
     if (g_noBlack) Log("NoBlackLayer: commit frame on (acts with SplitRender=1, HoldMain=0): in-view scene models, effects and fog move in the main S job right after the camera (docs/022 §8.8.29 step 3)");
     Log("LotCells=%d (docs/058: script R-9 pre-page by the lot footprint; the one-way test always tests it)", g_lotCells);
     Log("R-8: TerrainSlide=%d (terrain tables move on whole-cell steps; one-way slides stay refused: entered strip)", g_terrainSlide);
@@ -3538,6 +3756,7 @@ static DWORD WINAPI Boot(LPVOID) {
     { "Atlas.RebaseNative::Parked", (const void*)IcParked }, { "Atlas.RebaseNative::ParkedTile", (const void*)IcParkedTile },
     { "Atlas.RebaseNative::ParkFollow", (const void*)IcParkFollow },
     { "Atlas.RebaseNative::StripPending", (const void*)IcStripPending },
+    { "Atlas.RebaseNative::StaticInit", (const void*)IcStaticInit },
     { "Atlas.RebaseNative::DirtyArm", (const void*)IcDirtyArm }, { "Atlas.RebaseNative::DirtyRead", (const void*)IcDirtyRead },
     { "Atlas.RebaseNative::ObjSpan", (const void*)IcObjSpan }, { "Atlas.RebaseNative::StaticSpan", (const void*)IcStaticSpan },
     { "Atlas.RebaseNative::SimFrame", (const void*)IcSimFrame } };
@@ -3598,3 +3817,58 @@ static struct RbStarter {
     AtlasPatchRegister("rebase", RbInstall);
   }
 } g_rbStarter;
+
+// ---- SelfCheckScope lists (selfscope.h): every live global the rebase self-check can touch ----
+// Strict: switches, config values, hook and fake pointers, handles, gate state. The check restores them itself; a difference fails
+// the self-check with the name. Driven: counters, caches and tables the checks run through the real code; Finish puts them back.
+// Not listed on purpose: EA entry pointers the checks leave at EA's own functions as the install sets them (g_seaTileBuild, g_r9Dtor, g_r9GetRes,
+// g_wrRef, g_wrSurface: no caller runs before the install, so NULL would only turn a harmless pointer into a crash), g_shSelfDtor0 (scratch), test bookkeeping (g_checks, g_fails, g_firstFail) and scratch the checks own (g_fake*, g_fk*, g_*Fk*, statics in the checks).
+static int RbForceFb(int set) { const int was = g_forceFb; if (set >= 0) g_forceFb = set; return was; }
+static int RbHoldFb(int set) { const int was = g_holdFb; if (set >= 0) g_holdFb = set; return was; }
+static void RbEventsSave(HANDLE* h) { h[0] = g_ev; h[1] = g_holdKick; h[2] = g_holdIn; }
+static void RbEventsClose(const HANDLE* h) {
+  if (g_ev != h[0]) { CloseHandle(g_ev); g_ev = h[0]; }
+  if (g_holdKick != h[1]) { CloseHandle(g_holdKick); g_holdKick = h[1]; }
+  if (g_holdIn != h[2]) { CloseHandle(g_holdIn); g_holdIn = h[2]; }
+}
+static void RbScopeKeep(SelfCheckScope& sc) {
+  SC_KEEP(sc, g_split); SC_KEEP(sc, g_holdFb); SC_KEEP(sc, g_forceFb); SC_KEEP(sc, g_r9Pack); SC_KEEP(sc, g_r9Proven); SC_KEEP(sc, g_rFromSim);
+  SC_KEEP(sc, g_rFromSim0); SC_KEEP(sc, g_verbose); SC_KEEP(sc, g_quiet); SC_KEEP(sc, g_inferred); SC_KEEP(sc, g_now); SC_KEEP(sc, g_reinsert);
+  SC_KEEP(sc, g_lotMoved); SC_KEEP(sc, g_lockEnter); SC_KEEP(sc, g_lockLeave); SC_KEEP(sc, g_beforeL); SC_KEEP(sc, g_afterL); SC_KEEP(sc, g_frame);
+  SC_KEEP(sc, g_post); SC_KEEP(sc, g_sliceMs); SC_KEEP(sc, g_fallbackMs); SC_KEEP(sc, g_firstSliceMs); SC_KEEP(sc, g_modelWrite);
+  SC_KEEP(sc, g_isMain); SC_KEEP(sc, g_splitBudgetMs); SC_KEEP(sc, g_rSomPP); SC_KEEP(sc, g_rCamPP); SC_KEEP(sc, g_viewOk); SC_KEEP(sc, g_viewF);
+  SC_KEEP(sc, g_drawF); SC_KEEP(sc, g_drawP); SC_KEEP(sc, g_noBlack); SC_KEEP(sc, g_holdMain); SC_KEEP(sc, g_uhScene); SC_KEEP(sc, g_viewCatch);
+  SC_KEEP(sc, g_rPre); SC_KEEP(sc, g_rPreLive); SC_KEEP(sc, g_inView); SC_KEEP(sc, g_damaged); SC_KEEP(sc, g_job); SC_KEEP(sc, g_hold);
+  SC_KEEP(sc, g_kitRelease); SC_KEEP(sc, g_proveBypass); SC_KEEP(sc, g_stubsMapped); SC_KEEP(sc, g_seaTestWm); SC_KEEP(sc, g_elemFix);
+  SC_KEEP(sc, g_flood); SC_KEEP(sc, g_closedInit); SC_KEEP(sc, g_fpClear); SC_KEEP(sc, g_eaRebuild); SC_KEEP(sc, g_pondFix);
+  
+  SC_KEEP(sc, g_ev); SC_KEEP(sc, g_holdKick); SC_KEEP(sc, g_holdIn); SC_KEEP(sc, g_seamTaken);
+  SC_KEEP(sc, g_seamRestored); SC_KEEP(sc, g_seamDropped); SC_KEEP(sc, g_seamUndone); SC_KEEP(sc, g_snap); SC_KEEP(sc, g_nSnap);
+  SC_KEEP(sc, g_capSnap); SC_KEEP(sc, g_siW); SC_KEEP(sc, g_siN); SC_KEEP(sc, g_siCap); SC_KEEP(sc, g_siDom);
+  SC_DRIVEN(sc, g_camX); SC_DRIVEN(sc, g_camZ); SC_DRIVEN(sc, g_dCalls); SC_DRIVEN(sc, g_dSt); SC_DRIVEN(sc, g_dUn); SC_DRIVEN(sc, g_execCode);
+  SC_DRIVEN(sc, g_gkBack); SC_DRIVEN(sc, g_gkErased); SC_DRIVEN(sc, g_gsHeldN); SC_DRIVEN(sc, g_gsHeldPathRefused); SC_DRIVEN(sc, g_gsLooseMoved);
+  SC_DRIVEN(sc, g_gsPaths); SC_DRIVEN(sc, g_gsQuietN); SC_DRIVEN(sc, g_gsR9Bad); SC_DRIVEN(sc, g_gsR9Direct); SC_DRIVEN(sc, g_gsR9Refused);
+  SC_DRIVEN(sc, g_gsRoutes); SC_DRIVEN(sc, g_holdMs); SC_DRIVEN(sc, g_holdRuns); SC_DRIVEN(sc, g_holdT0); SC_DRIVEN(sc, g_holdTid);
+  SC_DRIVEN(sc, g_modelWin); SC_DRIVEN(sc, g_parRedo); SC_DRIVEN(sc, g_parSnap); SC_DRIVEN(sc, g_parVerify); SC_DRIVEN(sc, g_parkIds);
+  SC_DRIVEN(sc, g_parkLoad); SC_DRIVEN(sc, g_parkLoadRec); SC_DRIVEN(sc, g_pf); SC_DRIVEN(sc, g_pfId); SC_DRIVEN(sc, g_pfRealm);
+  SC_DRIVEN(sc, g_pondFixed); SC_DRIVEN(sc, g_proveBypassed); SC_DRIVEN(sc, g_psD); SC_DRIVEN(sc, g_r7Calls); SC_DRIVEN(sc, g_r7Grown);
+  SC_DRIVEN(sc, g_r7Held); SC_DRIVEN(sc, g_r7HoldThreads); SC_DRIVEN(sc, g_r7HoldTries); SC_DRIVEN(sc, g_r7Shifted); SC_DRIVEN(sc, g_r7Src);
+  SC_DRIVEN(sc, g_r7Stale); SC_DRIVEN(sc, g_r7Tab); SC_DRIVEN(sc, g_r9); SC_DRIVEN(sc, g_r9Added); SC_DRIVEN(sc, g_r9Calls); SC_DRIVEN(sc, g_r9Freed);
+  SC_DRIVEN(sc, g_r9NCalls); SC_DRIVEN(sc, g_r9NFreed); SC_DRIVEN(sc, g_r9PoolN); SC_DRIVEN(sc, g_r9Removed); SC_DRIVEN(sc, g_r9g);
+  SC_DRIVEN(sc, g_r); SC_DRIVEN(sc, g_rDamaged); SC_DRIVEN(sc, g_rDone); SC_DRIVEN(sc, g_rRetried); SC_DRIVEN(sc, g_rc); SC_DRIVEN(sc, g_rebuilds);
+  SC_DRIVEN(sc, g_redoSkips); SC_DRIVEN(sc, g_rtCap); SC_DRIVEN(sc, g_rtOld); SC_DRIVEN(sc, g_sbDx); SC_DRIVEN(sc, g_sbFx); SC_DRIVEN(sc, g_sbNext);
+  SC_DRIVEN(sc, g_sbTiles); SC_DRIVEN(sc, g_sbc); SC_DRIVEN(sc, g_sc); SC_DRIVEN(sc, g_shGot); SC_DRIVEN(sc, g_shLive); SC_DRIVEN(sc, g_shN);
+  SC_DRIVEN(sc, g_shPx); SC_DRIVEN(sc, g_shPz); SC_DRIVEN(sc, g_shReady); SC_DRIVEN(sc, g_shRows); SC_DRIVEN(sc, g_shSelfMainTid);
+  SC_DRIVEN(sc, g_shSelfRel); SC_DRIVEN(sc, g_shSelfTd); SC_DRIVEN(sc, g_shTd); SC_DRIVEN(sc, g_shWaitMs); SC_DRIVEN(sc, g_shWaits);
+  SC_DRIVEN(sc, g_sliceWorst); SC_DRIVEN(sc, g_spFkT); SC_DRIVEN(sc, g_spFrameMax); SC_DRIVEN(sc, g_spList); SC_DRIVEN(sc, g_ttApplied);
+  SC_DRIVEN(sc, g_ttRefused); SC_DRIVEN(sc, g_ttRuns); SC_DRIVEN(sc, g_ttUndone); SC_DRIVEN(sc, g_uhChanged); SC_DRIVEN(sc, g_uhEntries);
+  SC_DRIVEN(sc, g_uhFog); SC_DRIVEN(sc, g_uhFps); SC_DRIVEN(sc, g_uhFpCap); SC_DRIVEN(sc, g_uhFpSet); SC_DRIVEN(sc, g_uhFxBackSkipped);
+  SC_DRIVEN(sc, g_uhFxParts); SC_DRIVEN(sc, g_uhFxRestart); SC_DRIVEN(sc, g_uhFxRibbon); SC_DRIVEN(sc, g_uhFxVe); SC_DRIVEN(sc, g_uhKeys);
+  SC_DRIVEN(sc, g_uhLooseFps); SC_DRIVEN(sc, g_uhLotLike); SC_DRIVEN(sc, g_uhPortals); SC_DRIVEN(sc, g_uhPts); SC_DRIVEN(sc, g_uhRefused);
+  SC_DRIVEN(sc, g_uhRoutePts); SC_DRIVEN(sc, g_uhRoutes); SC_DRIVEN(sc, g_uhRuns); SC_DRIVEN(sc, g_uhTrees); SC_DRIVEN(sc, g_uhWhy);
+  SC_DRIVEN(sc, g_walks); SC_DRIVEN(sc, g_wrIdPlace); SC_DRIVEN(sc, g_wrIdTicks); SC_DRIVEN(sc, g_wrIdWitness); SC_DRIVEN(sc, g_wrRePonds);
+  SC_DRIVEN(sc, g_wrReRoads); SC_DRIVEN(sc, g_wrReUndone);
+  SC_DRIVEN(sc, g_pSt); SC_DRIVEN(sc, g_pCalls); SC_DRIVEN(sc, g_pInline); SC_DRIVEN(sc, g_dLastF); SC_DRIVEN(sc, g_dLastK); SC_DRIVEN(sc, g_dArm); SC_DRIVEN(sc, g_dBusy); SC_DRIVEN(sc, g_dFault);
+  SC_DRIVEN(sc, g_slowT); SC_DRIVEN(sc, g_shCols); SC_DRIVEN(sc, g_shDesc); SC_DRIVEN(sc, g_shPend); SC_DRIVEN(sc, g_shTab); SC_DRIVEN(sc, g_sbPrepped); SC_DRIVEN(sc, g_det); SC_DRIVEN(sc, g_detN); SC_DRIVEN(sc, g_detCap);
+  SC_DRIVEN(sc, g_detOut); SC_DRIVEN(sc, g_detBack); SC_DRIVEN(sc, g_detOom); SC_DRIVEN(sc, g_finishOnSim); SC_DRIVEN(sc, g_uhRtIn); SC_DRIVEN(sc, g_uhRtOut); SC_DRIVEN(sc, g_r9d10); SC_DRIVEN(sc, g_r9d14);
+}

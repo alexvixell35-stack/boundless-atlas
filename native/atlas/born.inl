@@ -540,6 +540,9 @@ static int __cdecl IcBornQuit() { GUARDED("BornQuit", BornQuitImpl()) }
 // ---- self-check and start ----
 
 static int BornSelfCheck() {
+  SelfCheckScope sc("born");   // the set, skip list and test hooks are live state (selfscope.h); g_set / g_skip bodies are dead past their counts
+  SC_KEEP(sc, g_setN); SC_KEEP(sc, g_skipN); SC_KEEP(sc, g_bornReq); SC_KEEP(sc, g_bornHeldN); SC_KEEP(sc, g_bornFail); SC_KEEP(sc, g_bornFailLot); SC_KEEP(sc, g_bornSrcSize); SC_KEEP(sc, g_bornSrcTime); SC_KEEP(sc, bc);
+  SC_DRIVEN(sc, g_skipFor); SC_DRIVEN(sc, g_bornSrc);   // path buffers: cleared by [0], the tail bytes differ
   int c0 = g_checks, f0 = g_fails; g_firstFail = NULL;
   BornLot l[4];
   const char* txt = "# x\n00000000004f3a21 214 0a0b0c0d 5120\r\nzz\n0000000000000007 3\n\n";
@@ -608,6 +611,7 @@ static int BornSelfCheck() {
     g_bornReq = 0; Chk(AtlasLotBornEmpty(0x52) && !AtlasBornBusy(), "born: no page-in: every set lot is a shell, not busy");
     g_setN = n0; g_bornReq = r0; }
   const char* fl = "0000000000000009 4 0000000a 7 1\n"; Chk(BornParseList(fl, strlen(fl), l, 4) == 1 && l[0].flags == kBornForeign && l[0].worth == 7, "born: foreign flag read");
+  { const int lk = sc.Finish(); Chk(!lk, sc.first ? sc.first : "born self-check leaves live state as the ini set it"); }
   int checks = g_checks - c0, fails = g_fails - f0;
   Log("atlas:born self-check: %s (%d checks, %d failed)", fails ? "FAIL" : "PASS", checks, fails);
   return !fails;

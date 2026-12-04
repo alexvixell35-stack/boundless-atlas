@@ -493,6 +493,8 @@ static void FakeTick(DWORD H) {                // as 0xD80BC0 + 0xD7FE80: 0 -> i
 }
 
 static int LaSelfCheck() {
+  SelfCheckScope sc("loadA");   // la is live state: the checks drive its list counters and the foreign node, then put them back (selfscope.h)
+  SC_KEEP(sc, la);
   int c0 = g_checks, f0 = g_fails; g_firstFail = NULL;
   BYTE* mem = (BYTE*)calloc(1, 0x1800); DWORD H = (DWORD)(DWORD_PTR)mem, s = H + kListNext;
   RD(s) = s; RD(s + 4) = s;
@@ -530,11 +532,13 @@ static int LaSelfCheck() {
   RD(s) = f;
   FakeUnlink(f); free((void*)(DWORD_PTR)f);
   free(la.nodes); free(la.byAddr); la.nodes = NULL; la.byAddr = NULL; la.count = la.next = la.released = la.lost = 0;
+  la.foreign = 0; la.foreignIdLo = la.foreignIdHi = 0;   // ParkNew counts the foreign append of the fake page (the scope found it left set)
   free(mem);
   Chk(NextPerTick(4, 10, 3) == 2 && NextPerTick(1, 10, 3) == 1 && NextPerTick(4, 0.5, 3) == 8 && NextPerTick(4, 1.2, 3) == 5 && NextPerTick(4, 2, 3) == 4 && NextPerTick(kMaxPerTick, 0, 3) == kMaxPerTick, "loadA: batch size control");
   Chk(DcBudget(7, 3, 1, 0) == 7 && DcBudget(7, 3, 0, 0) == 3 && DcBudget(7, 3, 1, 1) == 3 && DcBudget(7, 3, -1, 0) == 3 && DcBudget(7, 3, 1, -1) == 3 && DcBudget(0, 3, 1, 0) == 3, "loadA: clouded budget only for a clouded lot with no Sim (unknown = visible / occupied, 0 = off)");
   Chk(HasId(kPage, 5, 6) && !HasId(kPage, 5, 9) && !HasId(kPage, 0, 2), "loadA: id lookup");
   Chk(Bytes((DWORD)(DWORD_PTR)"\x8B\x43\x20", "8B 43 20") && !Bytes((DWORD)(DWORD_PTR)"\x8B\x43\x21", "8B 43 20"), "loadA: byte shape compare");
+  { const int lk = sc.Finish(); Chk(!lk, sc.first ? sc.first : "loadA self-check leaves live state as the ini set it"); }
   int checks = g_checks - c0, fails = g_fails - f0;
   Log("atlas:loadA self-check %s (%d checks, %d failed)", fails ? "FAIL" : "PASS", checks, fails);
   return !fails;

@@ -386,10 +386,16 @@ static bool UhSeenAdd(UhSeen& s, DWORD x) {   // false = already in (linear: a f
   if (s.n >= s.cap) { int c = s.cap ? s.cap * 2 : 64; DWORD* q = (DWORD*)realloc(s.p, (size_t)c * 4); if (!q) return false; s.p = q; s.cap = c; }
   s.p[s.n++] = x; return true;
 }
-static int g_uhRtIn, g_uhRtOut;   // points of the route being planned inside / outside the window
+static int g_uhRtIn, g_uhRtOut;   // points of the route being planned inside / outside the window (own position)
+// §8.8.44 one-way: the owner's anchor decides for every point of a route or footprint: 0 own point, 1 all shift, 2 none
+static int g_uhForce;
+static long g_uhStraddle;   // routes and footprints whose points straddle the window edge, decided by their owner
+static int UhForceOf(u64 owner, int oneWay) { const BYTE a = oneWay ? OwnAnchor(owner) : 0; return !a ? 0 : (a & RT_OWN_IN) ? 1 : 2; }
 static bool UhRtPt(DWORD a, const Win& win, float dx, float dz) {   // one world point (x +0, z +8)
-  if (!In(win, RF(a), RF(a + 8))) { g_uhRtOut++; return true; }
-  g_uhRtIn++; g_uhRoutePts++;
+  const bool pin = In(win, RF(a), RF(a + 8));
+  if (pin) g_uhRtIn++; else g_uhRtOut++;
+  if (g_uhForce ? g_uhForce != 1 : !pin) return true;
+  g_uhRoutePts++;
   return UhPushF(a, dx, 5) && UhPushF(a + 8, dz, 5);
 }
 static DWORD g_uhRouteSum; static int g_uhRouteN;   // the list at the gate (count + order-free hash)
@@ -403,6 +409,7 @@ static bool GsPathTypeHasPoint(DWORD ty);   // rebase-gaps.inl: [Rebase] PathTyp
 static int UhRoute1(DWORD r, const Win& win, float dx, float dz, int oneWay, UhSeen& cs, UhSeen& ps, UhSeen& is) {
   int rc = 0;
   g_uhRtIn = g_uhRtOut = 0; bool ok = true;
+  g_uhForce = UhForceOf(RD(r + 0x40) | (u64)RD(r + 0x44) << 32, oneWay);   // route +0x40 / +0x44: the routing Sim's id (ctor 0x75D4B0)
   if (*(const BYTE*)(DWORD_PTR)(r + 0x61)) ok &= UhRtPt(r + 0x70, win, dx, dz);
   if (RD(r + 0x80) || RD(r + 0x88)) ok &= UhRtPt(r + 0x80, win, dx, dz);
   if (*(const BYTE*)(DWORD_PTR)(r + 0x141)) ok &= UhRtPt(r + 0x130, win, dx, dz);
@@ -439,7 +446,9 @@ static int UhRoute1(DWORD r, const Win& win, float dx, float dz, int oneWay, UhS
     }
   }
   if (!ok && rc >= 0) rc = -1;   // g_uhWhy set by UhPushF
-  if (rc >= 0 && oneWay && g_uhRtIn && g_uhRtOut) { g_uhWhy = "uh7-route-straddles"; rc = -1; }
+  // straddling: the owner's anchor decided (§8.8.44); an owner not in the object list keeps the refusal (safety net)
+  if (rc >= 0 && oneWay && g_uhRtIn && g_uhRtOut) { if (g_uhForce) g_uhStraddle++; else { g_uhWhy = "uh7-route-straddles"; rc = -1; } }
+  g_uhForce = 0;
   g_uhRoutes++;
   return rc;
 }
@@ -520,7 +529,8 @@ static int UhLoose(const Win& win, float dx, float dz, int oneWay) {
     DWORD lv = g_fpLevels ? g_fpLevels(fp) : 1, cache = RD(fp + 0x38);
     if (!cache) continue;
     if (lv > 64) { g_uhWhy = "uh8-fp-shape"; rc = -1; break; }
-    int in = 0, out = 0, k0 = g_uh.n;
+    int in = 0, out = 0, k0 = g_uh.n, pushed = 0;
+    const int force = UhForceOf(RD(fp + 0x14) | (u64)RD(fp + 0x18) << 32, oneWay);   // fp +0x14 / +0x18: owner id (ctor 0x80C780, getter 0x806FE0)
     for (DWORD l = 0; l < lv && rc >= 0; l++) {
       DWORD lc = cache + 0x24 * l;
       if (!*(const BYTE*)(DWORD_PTR)(lc + 0x20)) continue;
@@ -530,14 +540,16 @@ static int UhLoose(const Win& win, float dx, float dz, int oneWay) {
         DWORD a = RD(r), z = RD(r + 4);
         if (z < a || (z - a) % 8 || (z - a) / 8 > 100000) { g_uhWhy = "uh8-fp-shape"; rc = -1; break; }
         for (DWORD p = a; p < z; p += 8) {
-          if (!In(win, RF(p), RF(p + 4))) { out++; continue; }
-          in++; if (!UhPushF(p, dx, 6) || !UhPushF(p + 4, dz, 6)) { rc = -1; break; }
+          const bool pin = In(win, RF(p), RF(p + 4)); if (pin) in++; else out++;
+          if (force ? force != 1 : !pin) continue;
+          pushed++; if (!UhPushF(p, dx, 6) || !UhPushF(p + 4, dz, 6)) { rc = -1; break; }
         }
       }
-      if (rc >= 0 && in && !(UhPushF(lc + 0x10, dx, 6) && UhPushF(lc + 0x14, dz, 6) && UhPushF(lc + 0x18, dx, 6) && UhPushF(lc + 0x1C, dz, 6))) rc = -1;
+      if (rc >= 0 && pushed && !(UhPushF(lc + 0x10, dx, 6) && UhPushF(lc + 0x14, dz, 6) && UhPushF(lc + 0x18, dx, 6) && UhPushF(lc + 0x1C, dz, 6))) rc = -1;
     }
-    if (rc >= 0 && in && out) { if (oneWay) { g_uhWhy = "uh8-fp-straddles"; rc = -1; } else g_uh.n = k0; }   // round trip: left whole
-    if (rc >= 0 && in && !(out && !oneWay)) { plan[np++] = fp; g_uhLooseFps++; }
+    // straddling: one-way follows the owner's anchor (§8.8.44; owner not listed: refused, safety net); round trip: left whole
+    if (rc >= 0 && in && out) { if (!oneWay) g_uh.n = k0; else if (force) g_uhStraddle++; else { g_uhWhy = "uh8-fp-straddles"; rc = -1; } }
+    if (rc >= 0 && pushed && !(out && !oneWay)) { plan[np++] = fp; g_uhLooseFps++; }
   }
   ReleaseSRWLockShared(&g_uhFpLock);
   qsort(plan, np, 4, UhCmp);

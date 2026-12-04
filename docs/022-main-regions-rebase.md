@@ -1408,7 +1408,8 @@ Claims:
 - I-022-42 R-7: an I-patch at the two key builds with a per-slot side table keeps terrain resource keys valid after S on
   the cell x / z. Not built; terrain tables stay in `kUnmapped`.
 - I-022-43 statics of types with a type initializer can hold positions; the walk never reads them (it would run the
-  initializer), so they count as unread and refuse a one-way slide until each is classified by name.
+  initializer), so they count as unread and refuse a one-way slide until each is classified by name. Closed by §8.8.45
+  (skip by type, native init bit, watch until the slide).
 
 Still unmapped (`kUnmapped`, one-way slides refused live): terrain tables (R-7 built in §8.8.13 for the cell x / z and their keys; heights, paint, type map and grids not); routing world-lot
 tree, footprint polygons, portals, finished paths, lot planner matrices; FrameDatabase queued frames; unparented effects
@@ -3941,6 +3942,58 @@ the family rule).
 - I-022-149 A camera target saved by CameraController.GetTarget() is never exactly (0, 0, 0), so an all-zero
   mPrevPosition (CareerSelectionModel, MapTagPickerDialog, OpportunityDialog) is the never-written default.
 
+### 8.8.45 Rd: statics behind type initializers, the last known refusal (2026-12-04, branch `bugfix/rd-unread-statics-1204`; built, self-checked offline, no game run)
+
+The pond-set census still counted `statics read 2143 in 9829 types, unread 18787 in 9193 types`: every non-primitive
+static of a type with a `.cctor` was unread, because reading it through reflection runs the initializer, and unread
+statics refuse a one-way slide. Now:
+
+1. **Skip by type.** A static of such a type whose declared type cannot reach a Vector3 / Matrix44 (`CanReach`, the
+   registry's metadata proof, §8.8.29: fields, array elements, listed subtypes; `object`, delegates, open generics
+   conservative) needs no read: counted `skipped by type`. Metadata only, nothing initialised [verified offline: the
+   self-check's position-free class keeps its initializer unrun]. `RegistryStatics` keeps a type only for a reaching
+   static now (an initializer alone no longer keeps it).
+2. **Native init bit** (`RebaseNative.StaticInit`, rebase 19). The static path of `MonoField.SetValueInternal`
+   `0xE7B320` [verified, Steam 1.67 disassembly]: the field object `+8` is the MonoClassField, its `+0x14` the class, the
+   field object's vtable `+8` the domain; `mono_class_vtable` `0xEA2AD0` fast path reads class `+0xB8` (runtime info:
+   u16 max domain id, vtables from `+4` by the domain id at domain `+0x58`); `mono_runtime_class_init` `0xEA3370` exits
+   on vtable `+0x18 & 2` [verified]. The icall reads the same words and never calls the slow paths: no runtime info, no
+   vtable for the domain or the bit clear = not run. Faults answer unknown. The script half trusts the reader only
+   after its live check, once per process: `RebaseInitProbe` (touched by nothing else) reads 0 before its initializer
+   and 1 after (`Rd statics: native init reader PASS|FAIL`); FAIL or rebase < 19 = no reader, the old refusal.
+   - **ran**: read as any static (the reflection read takes Mono's fast exit, nothing runs).
+   - **not run**: the static data is still the zero the vtable was allocated with (a write from outside the class runs
+     its initializer first), so nothing in it can be shifted: counted `uninitialized`. Whatever the initializer later
+     computes from world state it computes in the frame it runs in, after the slide [inferred, I-022-156]. A world
+     constant written in an initializer is a constant in code, the same gap as any `new Vector3(...)` literal in a
+     method body, which no heap walk moves.
+   - **unknown**: unread, refuses (as before).
+3. **Initializers that run after the census.** The census is sliced over ticks; an initializer can run in between (its
+   first use on the sim thread) and fill its statics in the old frame. `Watch` hands every uninitialized type to the
+   native watch (one class pointer each; freed at the next census, at world quit and by the self-check); in the slide
+   tick, right before the native slide, `Inits` asks one native scan which watched classes have run since and walks
+   only those statics (recorded like census hits, Block checked again). **Race:** only the sim thread runs script
+   during the slide: the ts3native `[MonoThread]` worker runs only jobs the sim thread hands it and the gate refuses
+   while it is in one (rebase.cpp `MonoBusy`) [verified, ts3native source], finalizers run on demand on the sim thread
+   only (s3 docs/130 §2) [verified there], the route worker proxies managed calls back to the caller (s3 docs/29),
+   and the sim thread sits in the `Slide` icall during the native passes. EA native code calling script from inside a
+   pass is not ruled out [inferred none]: `InitsLate` scans the watch again right after Apply; a type initialised inside
+   the slide is walked in the new frame and any shift / unclassified / refuse / unread hit makes the slide a MISMATCH
+   (session damaged, as every post-native mismatch); none logs `Rd statics: type initializers run inside the slide 0`.
+
+Census line: `statics read N in M types, unread U in V types, skipped by type S, uninitialized I in J types[, initialized
+after the census L types]`. Expected live: unread 0 with the reader PASS; the counts per part come from the known-cases
+rerun (no game run here).
+
+Self-checks: `tools/selftest/rebasewalk` 90 (new 12: metadata skip without running the initializer, no reader = unread
+and refused, census unread 0 on a synthetic heap with skipped / ran / not-run classes, the census runs no initializer,
+watch, an initializer run after the census read in the slide tick and moved, read once, one run inside the slide listed
+once, unknown state and a failed watch refuse); native `AtlasRebaseSelfCheck` 903 (new 7: the init bit on fake Mono
+shapes before and after, no runtime info / domain slot / vtable, other bits, bad field object, watch scan, growth, clear).
+
+- I-022-156 A type initializer that has not run leaves its statics at zero, and what it later computes from world state
+  is in the frame it runs in; a world-absolute constant in an initializer is a code constant, outside the walk's scope.
+
 ### 8.8.43 One-way slides at the world edge: written, not refused (2026-12-04, branch `bugfix/oneway-binade-1204`; built, self-checked offline, no game run)
 
 **Cases.** One-way slides kept the binade rule after §8.8.40. Live: pond re-entry (s3 `atlas-kc-pond-reentry`, AtlasPondSet,
@@ -3989,6 +4042,51 @@ rollback re-adds it, an EA-unlinked shape stays out; a caught item stays; UH rou
 refuses `uh-binade` on a round trip. Rebase self-check 910/910; a mutation (shape path, precheck rounding and UH one-way
 off) fails 6. `tools/asi-selfcheck.ts` now fails a run whose rundll32 crashed (a crash left only the first log line and
 passed before).
+
+### 8.8.44 Objects and lots straddling the window edge: one decision per owner (2026-12-04, branch `bugfix/straddle-objects-1204`; built, self-checked offline, no game run)
+
+**Case (I-022-153).** §8.8.43 decided per holder: an object whose parts lie on both sides of the window edge or of the
+dropped column's line would split (object key kept, a shape or footprint point dropped or left, or the reverse). UH-7 and
+UH-8 refused such routes and footprints (`uh7-route-straddles`, `uh8-fp-straddles`).
+
+**Rule (one-way only).** Every holder of an object follows the object's anchor (object +0x20 / +0x28): KEEP (in the
+window, stays in it: every holder shifts, also parts outside the window or in the dropped column), DROP (in the dropped
+column: every holder is counted dropped, or leaves with the step when the object is parked, §8.8.37), OUT (outside the
+window: every holder stays, moves with the window). `OwnerMarks` marks the holders before the snapshot (`RT_OWN`,
+`RT_OWN_IN`, `RT_OWN_DROP` in `Item::rt`); `Precheck`, the snapshot's wanted value, `Apply`, `RootOut`, the model writer and
+the SplitRender model passes read the mark (`HeldIn`). Round trips clear the marks (every holder comes back to its gate bits).
+A holder whose owner is not in the object list keeps its own key.
+
+**Owner mapping.**
+- Physics shape: owner id +0x40 / +0x44 [verified, §8.8.37: hit record copy `0x6870FA`, compare `0xCCF4D2`].
+- Scene model: SOM key +0x10 / +0x14 [inferred I-022-127].
+- Routing footprint (UH-8): owner id fp +0x14 / +0x18 [verified, Steam 1.67: object footprint ctor `0x80C780` copies
+  object +8 / +0xC there at `0x80C7E2..0x80C7EF`, every footprint vtable's slot +0x7C `0x806FE0` returns it; base ctor
+  `0x807A20` zeroes it]. Lot footprints (vtable `0xFEBD10`) carry a made-up id and no object: no owner, own points.
+  That nothing clears the id after construction is [inferred I-022-154].
+- Route (UH-7): route +0x40 / +0x44 [verified: `Route_ctor 0x75D4B0` stores its id arguments at `0x75D530` / `0x75D533`,
+  passed by `0x75DA40`]; that it is the routing Sim's `ObjectGuid` is [inferred I-022-155]. Route +0x70 is the last route
+  event's position (only `0x7521B0` writes it), not a plan-time start [verified].
+- Terrain cells and their shapes stay with R-7 / R-9 (cell owner `[[0x11ECBC4]+0x58]`, §8.8.35): a cell is its own anchor.
+UH-7 / UH-8: a route or footprint whose owner is listed shifts all its points when the anchor is in the window and none
+when it is outside; the straddle refusal stays only for an owner not in the object list (safety net).
+
+**Lots.** A lot is one item (origin, corners, bounds, matrix move together) and G-661 drops it whole when any footprint
+corner leaves. A lot that must stay loaded (a household-scope Sim on it or living there; unknown scope counts as
+household) is never cut by the step: `LotFootprint.HeldPoints` (the four corners of its box clipped to the window) join
+the hub's household points, so the hub takes the largest whole-chunk step that keeps the lot whole, or waits (§8.8.31).
+Other lots page out whole (R-9 `LeavingLots`, P1) as before; a lot over the window's far edge is clipped and holds
+nothing beyond the window.
+
+**Log.** `precheck slide owners: straddling objects N (holders on the other side H): kept with the window K, dropped with
+the column D, outside the window O; routes and footprints over the window edge U; every holder follows its object's anchor`.
+Regex: `precheck slide owners: straddling objects (\d+) \(holders on the other side (\d+)\): kept with the window (\d+), dropped with the column (\d+), outside the window (\d+); routes and footprints over the window edge (\d+);`.
+
+**Checks.** `RB_VERSION` 18. Rebase self-check: keep (shape in the dropped column of a kept object not dropped, snapshot
+wants it shifted, both shift exactly), drop (kept-side shape dropped with its object), out (shape stays with an object
+outside), unknown owner (own key), round trip (no marks, +d / -d gives the gate bits); UH-7 route and UH-8 footprint follow
+their owner both ways, unlisted owner still refuses. lotseam: household lot over x 256 gets step -192, the first-chunk lot
+waits, a lot over the far edge is clipped, a lot outside holds nothing.
 
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
@@ -4767,10 +4865,10 @@ after it, delta, RoundTrip: every other holder back bit for bit, the inexact one
 Queue: s3 `atlas-slide-bounds-1204` SV job requires the `Rd tick` line and `pass Rd tick (round trip): ... mismatches 0`
 on both identity runs (round trips that the binade refuses log no tick line) [not run].
 
-### 8.8.44 Rd dirty pages: GetWriteWatch union (native) (branch `feature/rd-dirty-native-1204`, 2026-12-04; built, self-checked offline, no game run)
+### 8.8.46 Rd dirty pages: GetWriteWatch union (native) (branch `feature/rd-dirty-native-1204`, 2026-12-04; built, self-checked offline, no game run)
 
 Native half of Rd gaps 1 and 3 (handoff `docs/handoff/rd-late-holders-lazy-shift-1204.md`). `native/atlas/rebase-rddirty.inl`,
-`RB_VERSION` 18 (the script half gates the new calls on `RebaseNative.Version() >= 18`).
+`RB_VERSION` 20 (the script half gates the new calls on `RebaseNative.Version() >= 20`).
 
 Switches (atlas.ini `[Rebase]`, default 0, one startup line each): `RdDirty` (acts only with `RdDelta=1`, else logged
 off), `RdLazy` (gap 2), `RdIdle` (gap 3). Read-backs: `RebaseNative.Window(25)` = RdDirty (effective), `Window(26)` =
@@ -4841,15 +4939,15 @@ Build: `native/atlas/out/atlas.asi` sha256 3936ab712aec226a95cca2064c6f5aab5fa33
 
 Unproven: game run (hook live, region pass cost on a 1-2 GB heap, regions found), Boehm uncollectable static blocks in
 write-watched sections [inferred], ts3native_simframe (export being added on s3 `bugfix/simframe-export-1204`).
-### 8.8.45 Rd late holders (dirty pages) and idle slack (managed) (branch `feature/rd-gaps-1204`, 2026-12-04; offline only, no game run)
+### 8.8.47 Rd late holders (dirty pages) and idle slack (managed) (branch `feature/rd-gaps-1204`, 2026-12-04; offline only, no game run)
 
 Gaps 1 and 3 of docs/handoff/rd-late-holders-lazy-shift-1204.md, script half. The native half (icalls on
-`Atlas.RebaseNative`, group `kIcGroupRebase`, `RB_VERSION` 18) is built on `feature/rd-dirty-native-1204`; this half
-calls them only when `RebaseNative.Version() >= 18` (`Rebase.kDirtyVersion`), after `Has(kRebase)`.
+`Atlas.RebaseNative`, group `kIcGroupRebase`, `RB_VERSION` 20) is built on `feature/rd-dirty-native-1204`; this half
+calls them only when `RebaseNative.Version() >= 20` (`Rebase.kDirtyVersion`), after `Has(kRebase)`.
 
 **Gap 1, `[Rebase] RdDirty`** (read-back `Window(25)`, default 0, needs RdDelta=1). `Rebase.DirtyArm` arms the native
 write-watch union (`DirtyArm(1)`) at the census start of a one-way slide and of a round trip / identity run; the slide's
-`finally` disarms it (`DirtyArm(0)`) on every exit. Not armed (RdDelta=0, native older than 18, `DirtyArm` < 0): one line
+`finally` disarms it (`DirtyArm(0)`) on every exit. Not armed (RdDelta=0, native older than 20, `DirtyArm` < 0): one line
 `Rd dirty: off (<why>): the tick is the root check and refresh only` and the §8.8.39 Delta as before (not a refusal).
 Armed, the census (`RebaseWalk`, delegates `Span`, `StaticSpanOf`, `DirtyPages`; no native type in RebaseWalk) indexes each
 visited object (its work item: label, household, keyed, parked, depth) under every page of `ObjSpan` and each static type
@@ -4880,7 +4978,7 @@ object or type is re-visited at every Delta (counted as `unknown-span`). Refresh
   object, ~14 MB on SV's ~700k objects; not measured].
 
 **Gap 3, `[Rebase] RdIdle`** (read-back `Window(27)`, default 0; Rodney decision 12-04: background census work only in a
-light tick's slack). With RdIdle=1, native 18+ and `SimFrame(0) >= 1` (s3 `ts3native_simframe` present) the slice budget
+light tick's slack). With RdIdle=1, native 20+ and `SimFrame(0) >= 1` (s3 `ts3native_simframe` present) the slice budget
 comes from `RebaseWalk.IdleGate` instead of the fixed `kTickTargetMs` 33 ms: at each yield it sleeps one tick
 (`Simulator.Sleep(0)`), reads the frame counter (`SimFrame(1)`) and the limiter's idle of the last iteration
 (`SimFrame(3)`); slack = idle + the walk's own time in that iteration (added back only when the counter advanced by one
@@ -4902,16 +5000,16 @@ one tick.
 
 Self-check `tools/selftest/rebasewalk` (`late` argument runs only these): 10 new checks PASS. Mutation proofs (each
 reverted): no re-visit (4 FAIL), no record drop (duplicates, 5 FAIL), no idle floor (3 FAIL). The two timing checks of
-§8.8.39 (5 ms shift, 12 ms slice) are machine-load sensitive. Package built with a build-only stub of the five icall
-registrations (tools/icall-guard-check.ts refuses externs no native table registers until the native branch merges).
+§8.8.39 (5 ms shift, 12 ms slice) are machine-load sensitive. Before the merge the package was built with a build-only
+stub of the five icall registrations; since the native half merged (rebase 20, after main's rebase 19 StaticInit) it builds with no stub and tools/icall-guard-check.ts passes.
 
-### 8.8.46 Rd lazy shift (managed) (branch `feature/rd-gaps-1204`, 2026-12-04; offline only, no game run)
+### 8.8.48 Rd lazy shift (managed) (branch `feature/rd-gaps-1204`, 2026-12-04; offline only, no game run)
 
 Gap 2 of docs/handoff/rd-late-holders-lazy-shift-1204.md. Switch `[Rebase] RdLazy` (read-back `RebaseNative.Window(26)`,
-native `feature/rd-dirty-native-1204`, default 0). Used only when native rebase >= 18 (`kDirtyVersion`), RdDelta=1, the
-RdDirty watch is armed (§8.8.45) and all four CrossGate route hooks are in (`Fog.AllHooked`, needs `[Rings] CrossGate=1`);
+native `feature/rd-dirty-native-1204`, default 0). Used only when native rebase >= 20 (`kDirtyVersion`), RdDelta=1, the
+RdDirty watch is armed (§8.8.47) and all four CrossGate route hooks are in (`Fog.AllHooked`, needs `[Rings] CrossGate=1`);
 otherwise one line `Rd lazy: off (<why>): every holder shifts in the tick` and today's atomic Apply. Round trips and
-identity runs never go lazy. RdLazy=0: the census, the tick and Apply are exactly §8.8.45; only the cost line text changes.
+identity runs never go lazy. RdLazy=0: the census, the tick and Apply are exactly §8.8.47; only the cost line text changes.
 
 **Census.** With RdLazy the census (`RebaseWalk.Lazy`) walks the household-scope roots (RootScope) first and drains them
 before the other roots, so every object a household, selected or unknown-scope Sim reaches is attributed to it (first sight
@@ -4972,8 +5070,8 @@ under the 500 us floor) shifts nothing; slack order visible first then nearest; 
 a reader through them see the shifted value (an edge pulls the reached root along); a written page shifts its root with no
 slack; already-new and rewritten values are left. Mutation proofs (each reverted): skip the gate-entry shift (1 FAIL), reverse the order (1 FAIL), household root in LATER
 (5 FAIL), ignore the idle floor (3 FAIL). Full run 99 checks PASS; the §8.8.39 5 ms atomic-shift timing check is load
-sensitive (one run during the mutation work read 5.7 ms and failed; the rerun passed). Package built with the same
-build-only stub of the five rebase 18 icall registrations as §8.8.45 (not committed).
+sensitive (one run during the mutation work read 5.7 ms and failed; the rerun passed). Built with no stub since the
+native half merged (rebase 20; real icall guard passes).
 
 ### 8.8.41 R-9 strip built ahead, bounded per frame (branch `feature/strip-prebuild-1204`, 2026-12-04; built, offline only, no game run)
 
@@ -5059,7 +5157,9 @@ Claims:
   while referenced); unproven live.
 - I-022-151 Main-thread `R9GridLoad` and `GetResource` between frames are EA's own context (the stream step loads
 - I-022-152 A one-way write that leaves a parked shape out of the physics tree (link 0, listed) is harmless until restore: no ray test or physics step needs a hidden object's shape (§8.8.43).
-- I-022-153 No owner has holders on both sides of the window edge at a one-way gate (§8.8.43 rule 3); not counted yet.
+- I-022-153 Closed by §8.8.44: holders follow their owner's anchor, straddling objects counted on the `precheck slide owners:` line.
+- I-022-154 An object footprint's owner id fp +0x14 / +0x18 is not cleared after its ctor (§8.8.44); live check: the owners line on a slide with a straddling world-lot object.
+- I-022-155 Route +0x40 / +0x44 is the routing Sim's ObjectGuid (§8.8.44); live check: a straddling route counted, no `uh7-route-straddles`.
   resources from the main thread every frame); unproven live. Unproven live overall: hit rate, the real unit costs
   against StripFrameMs=2 (a region load is one indivisible EA call and may exceed it), the file-cache gain of the worker,
   and the pick thresholds (512 m, 20 s are constants).
