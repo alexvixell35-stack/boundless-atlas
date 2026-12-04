@@ -390,9 +390,12 @@ int main(int argc, char** argv) {
   CHECK(!Guard(world, NULL, list, 0, (DWORD)(DWORD_PTR)v, 0, 0, 0, 0, 0, 7, 5) && c_unrouted == 3);                     // NaN is far
   vec(0, 0, v);
   CHECK(Guard(world, NULL, list, 0, (DWORD)(DWORD_PTR)v, 0, 0, 0, 0, 0, 0, 0) && g_planCalls == 3);                     // no goal: EA's own early-out
-  {  // G-654: the script half's NpcSet (a Mono ulong[]: max_length at +12, data at +16); a set older than 2 s counts as none
-    struct { void* vt; void* sync; void* bounds; uint32_t max; uint64_t d[2]; } arr = {0, 0, 0, 2, {0x0000000500000007ull, 0x42ull}};
+  {  // G-654: the script half's NpcSet (EA's Mono ulong[]: bounds +4, max_length +8, pad, data +16; G-720); a set older than 2 s counts as none
+    struct { void* vt; void* bounds; uint32_t max; uint32_t pad; uint64_t d[2]; } arr = {0, 0, 2, 0, {0x0000000500000007ull, 0x42ull}};
     CHECK(IcLrNpcSet((const BYTE*)&arr, 3) == -1 && IcLrNpcSet((const BYTE*)&arr, -1) == -1 && IcLrNpcSet(NULL, 0) == -1);  // over max_length, bad
+    arr.pad = 0xFFFFFFFF;                                              // the pad word is never the bound (the +12 read took it for one)
+    CHECK(IcLrNpcSet((const BYTE*)&arr, 3) == -1 && !Npc(0x42ull));
+    arr.pad = 0;                                                       // as Mono leaves it: a real set must still go in
     CHECK(IcLrNpcSet((const BYTE*)&arr, 2) == 2 && Npc(0x42ull) && Npc(0x0000000500000007ull) && !Npc(0x43ull));
     InterlockedExchange(&g_npcAt, (LONG)(GetTickCount() - 3000));
     vec(0, 1, v);  // one far goal (slot 0, 0 not live), follower named NPC above

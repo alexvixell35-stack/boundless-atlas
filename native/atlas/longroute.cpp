@@ -366,7 +366,8 @@ static bool Npc(uint64_t id) {
 }
 
 // Internal calls of the script half (group 13, only with Guard=1): GuardOn() -> 1; NpcSet(ulong[] ids, int n) -> n, -1
-// refused. Mono 2.x array on x86: max_length (uint32) at +12, data at +16 [inferred, as fardesc.cpp]; length and memory
+// refused. EA Mono 1.2.3.1 array on x86: bounds at +4, max_length (uint32) at +8, data at +16 [verified, as fardesc.cpp;
+// read at +12 until 2026-12-04, G-720: the pad word, so a set of one or more ids was always refused]; length and memory
 // are checked before the copy.
 static bool LrReadable(const void* p, SIZE_T n) {
   MEMORY_BASIC_INFORMATION m;
@@ -376,7 +377,7 @@ static bool LrReadable(const void* p, SIZE_T n) {
 }
 static int __cdecl IcLrGuardOn() { return g_guard; }
 static int __cdecl IcLrNpcSet(const BYTE* arr, int n) {
-  if (n < 0 || n > 65536 || !LrReadable(arr, 16) || *(const uint32_t*)(arr + 12) < (uint32_t)n || (n && !LrReadable(arr + 16, (SIZE_T)n * 8))) return -1;
+  if (n < 0 || n > 65536 || !LrReadable(arr, 16) || *(const uint32_t*)(arr + 8) < (uint32_t)n || (n && !LrReadable(arr + 16, (SIZE_T)n * 8))) return -1;
   AtlasLrNpcSet((const uint64_t*)(arr + 16), n);
   return n;
 }

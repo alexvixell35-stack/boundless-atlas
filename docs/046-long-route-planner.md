@@ -650,6 +650,12 @@ file, a changed file and a missing file refused, Drop all deletes, no folder ref
 `NpcSet` length and pointer checks, a stale set passes every follower, an empty push clears); x64 `atlas-oop` unit PASS
 112 (a Put leaves the file under `lr\host-1234\`, world quit deletes it); `atlas.asi` `/W4 /WX` and `build-mod.ts` build.
 
+- **G-720, the NPC set's array bound (2026-12-04, fixed offline).** `IcLrNpcSet` read the `ulong[]` length at `+12`
+  (Mono 2.x layout, inferred); EA's Mono 1.2.3.1 keeps max_length at `+8` and `+12` is padding (docs/045 §8.5
+  [verified]). With the pad at 0 every push of one or more ids answered -1, so the guard never had an NPC set and
+  refused nobody (`lrUnrouted` 0, every follower `lrFarPassed`): fail-safe, but `Guard=1` did nothing. Now `+8`;
+  `test-longroute` builds EA's layout and checks that the pad word is never the bound: PASS 103; the old read fails 3.
+
 Checks (F5 / F20): `native/atlas/test-longroute/build.cmd` PASS 81 checks (13 new: unknown and unnamed followers pass, a named NPC
 is refused, world quit clears the set and the records; read-back whole, never sent, short buffer, another epoch, host
 lost, no pack after a loss, tile dropped by the host). `atlas.asi` builds clean (`/W4 /WX`).
