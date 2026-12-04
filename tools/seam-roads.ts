@@ -230,8 +230,8 @@ export function carve(g: Grid, keep: Uint8Array, c: Corr, half: number): number 
 // --- the plan ---------------------------------------------------------------------------------------------------------
 export type Seam = { name: string; axis: 'x' | 'z'; at: number; from: number; to: number; sea?: boolean; slots: [V2, V2] }; // sea: a side is a sea slot; slots: [c, r] of side A, side B
 // grid.json of a carry folder (world-stitch.ts carry); world null = a sea slot; pieces[list] = [first, end) of the slot's
-// pieces in the merged list
-export type GridInfo = { cols: number; rows: number; slotM: number; slots: { c: number; r: number; world: string | null; pieces: number[][] | null }[] };
+// pieces in the merged list; layoutHash: world-stitch.ts layoutHash of the slots (carried into the report and the job note)
+export type GridInfo = { cols: number; rows: number; slotM: number; layoutHash?: string; slots: { c: number; r: number; world: string | null; pieces: number[][] | null }[] };
 export const grid2 = (n: number): GridInfo => ({ cols: 2, rows: 2, slotM: n / 2, slots: [[0, 0], [1, 0], [0, 1], [1, 1]].map(([c, r]) => ({ c, r, world: '?', pieces: null })) });
 // x lines row by row, then z lines (the 2 x 2 order: x = S over rows 0 and 1, then z = S over columns 0 and 1)
 export const seamsOf = (G: GridInfo): Seam[] => {
@@ -556,6 +556,7 @@ function main() {
   for (let i = 0; i < g.h.length; i++) if (g.h[i] !== before[i]) { moved++; if (keep[i]) under++; }
   assert.equal(under, 0, 'terrain under a lot changed');
   mkdirSync(o.out, { recursive: true });
+  if (gj?.layoutHash) r.report.push(`layout hash ${gj.layoutHash} (grid.json)`);
   if (r.splits.length && !o['allow-split']) { // T1 fails closed: no heightmap, no job
     writeFileSync(join(o.out, 'seam-roads-report.txt'), r.report.join('\n') + '\n'); console.log(r.report.join('\n'));
     throw new Error(`T1: ${r.splits.length} travel problem(s), only ${join(o.out, 'seam-roads-report.txt')} written (--allow-split writes the heightmap and job anyway): ${r.splits.slice(0, 3).join('; ')}`);
@@ -567,7 +568,7 @@ function main() {
   if (o.template) {
     const job = JSON.parse(readFileSync(o.template, 'utf8'));
     job.id = o.id ?? `${job.id}-roads`;
-    job.note = `${job.note ?? ''} Roads: tools/seam-roads.ts (re-laid network + seam connectors), carved heightmap ${outPng}.`;
+    job.note = `${job.note ?? ''} Roads: tools/seam-roads.ts (re-laid network + seam connectors), carved heightmap ${outPng}${gj?.layoutHash ? `, layout hash ${gj.layoutHash}` : ''}.`;
     const newStep = job.runs[0].steps.find((s: { op: string }) => s.op === 'new'); if (!newStep) throw new Error('template run 1 has no new step');
     newStep.image = outPng.replace(/\\/g, '/');
     const info = job.runs[0].steps.find((s: { op: string; expect?: Record<string, number> }) => s.op === 'info' && s.expect);
@@ -681,11 +682,11 @@ function selfCheck() {
   try {
     mkdirSync(join(tmp, 'res'));
     writeFileSync(join(tmp, 'stitched-1024.png'), png16(toPx({ n, h: new Float32Array(n * n).fill(20), maxH: 300 }), n, n)); writeFileSync(join(tmp, 'res', '9063660E.bin'), writeRoads(sp)); writeFileSync(join(tmp, 'lots.csv'), '"a"\n');
-    writeFileSync(join(tmp, 'grid.json'), JSON.stringify({ cols: 2, rows: 2, slotM: 512, sideM: 1024, slots: [[0, 0, 'A', 3], [1, 0, 'B', 3], [0, 1, 'C', 3], [1, 1, 'D', 3]].map(([c, r, world, a], k) => ({ c, r, world, pieces: [[k ? 3 : 0, a], [0, 0]] })) }));
+    writeFileSync(join(tmp, 'grid.json'), JSON.stringify({ cols: 2, rows: 2, slotM: 512, sideM: 1024, layoutHash: '0123456789abcdef', slots: [[0, 0, 'A', 3], [1, 0, 'B', 3], [0, 1, 'C', 3], [1, 1, 'D', 3]].map(([c, r, world, a], k) => ({ c, r, world, pieces: [[k ? 3 : 0, a], [0, 0]] })) }));
     const r1 = cli();
     assert.ok(r1.status === 1 && /T1: 1 travel problem.*A \(0,0\): road network in 2 parts where it was one; left out: chain at 200,100 \(past its world's edge\)/.test(r1.stderr) && !existsSync(join(tmp, 'out', 'stitched-1024-roads.png')), r1.stderr);
     const r2 = cli('--allow-split'), rep = readFileSync(join(tmp, 'out', 'seam-roads-report.txt'), 'utf8');
-    assert.ok(r2.status === 0 && existsSync(join(tmp, 'out', 'stitched-1024-roads.png')) && /T1: 1 travel problem\(s\) allowed by --allow-split/.test(rep), r2.stderr + rep);
+    assert.ok(r2.status === 0 && existsSync(join(tmp, 'out', 'stitched-1024-roads.png')) && /T1: 1 travel problem\(s\) allowed by --allow-split/.test(rep) && rep.includes('layout hash 0123456789abcdef (grid.json)'), r2.stderr + rep);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
   console.log(`seam-roads self-check: PASS (chains, PNG, corridor ${cc.len.toFixed(0)} m over the saddle at z ${crest[1].toFixed(0)}, grade ${(100 * cc.maxGrade).toFixed(1)}%, cut ${cc.maxCut.toFixed(1)} m, ${ch} samples carved, lot kept; wall refused: ${steep}; walk fill ${(wf30 as Corr).maxFill.toFixed(1)} m: 20 m refuses, 30 m takes it; gate at ${ea}; bridge chain laid; T1 pairs road / walk / boat-only, split exits 1, --allow-split writes)`);
 }
