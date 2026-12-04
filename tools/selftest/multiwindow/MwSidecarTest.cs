@@ -109,6 +109,14 @@ static partial class MwTest
         r = MwSidecarCore.Rebuild(MwSidecarCore.Line(nest), kKey, tk, new MwSidecarCore.SimAt[] { At(11, 10, 10), At(90, 450, 450) }, 2, 4096, 4096);
         Chk(r.State == MwSidecarCore.kOk && r.Members[1].Count == 2 && r.Members[100].Count == 0, "sidecar: an unlisted Sim inside a pocket and a location joins the location");
 
+        // ---- MW-2: the offsets stand on the R-1 window of the same save (docs/049 §7) ----
+        string l3 = MwSidecarCore.Line(three);
+        MwSidecarCore.SimAt[] none = new MwSidecarCore.SimAt[0];
+        MwSidecarCore.Rebuilt m0 = MwSidecarCore.Rebuild(l3, kKey, three.Ticks, none, 0, 8192, 8192, false), m1 = MwSidecarCore.Rebuild(l3, kKey, three.Ticks, none, 0, 8192, 8192, true);
+        Chk(l3 != null && m0.State == MwSidecarCore.kMissing && m0.Why.Contains("R-1") && m0.File == null && m1.State == MwSidecarCore.kOk, "sidecar: moved slots without the R-1 window of this save count as missing: " + m0.Why + " / " + m1.Why);
+        Chk(MwSidecarCore.Rebuild(MwSidecarCore.Line(nest), kKey, tk, new MwSidecarCore.SimAt[] { At(11, 10, 10), At(90, 450, 450) }, 2, 4096, 4096, false).State == MwSidecarCore.kOk,
+            "sidecar: a line that moved nothing needs nothing from R-1 (the single window)");
+
         // ---- fuzz: random files round trip; Sims at their slot centres rebuild ok ----
         Random rnd = new Random(574);
         int bad = 0;

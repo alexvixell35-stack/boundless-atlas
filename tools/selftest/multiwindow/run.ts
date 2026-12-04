@@ -62,6 +62,8 @@ const mutants: [string, string, string, string][] = [
   ['MwBudgetCore.cs', 'float charge = Math.Max(0f, Live() - HighWaterMB);\n                bool ok', 'float charge = Live() - CostMB(oldTier, w != null && w.Camera, Rate);\n                bool ok', 'regrowth under the mark charged again'],
   ['MwSidecarCore.cs', 'if (f.Key != key) { r.Why = "another save\'s key"; return r; }', '', 'another save\'s sidecar accepted'],
   ['MwSidecarCore.cs', 'if (f.Ticks != ticks) {', 'if (f.Ticks != ticks && ticks < 0) {', 'a stale sidecar accepted'],
+  ['MwSidecarCore.cs', 'if (f.Moved && !r1Window) {', 'if (f.Moved && !r1Window && ticks < 0) {', 'MW-2: moved slots placed without the R-1 window'],
+  ['MwSidecarCore.cs', 'if (f.Moved && !r1Window) {', 'if (!r1Window) {', 'MW-2: a line that moved nothing refused without R-1'],
   ['MwSidecarCore.cs', 'if (!t.Has(sims[i].X, sims[i].Z))\n                    {', 'if (!t.Has(sims[i].X, sims[i].Z) && s == 0)\n                    {', 'a listed Sim outside its slot not damage'],
   ['MwSidecarCore.cs', 'if (!sims[i].Placed) { r.Unplaced++; continue; }', '', 'an unplaced listed Sim counted as damage'],
   ['MwSidecarCore.cs', 'if (t.Ax != 0 || t.Az != 0) return "slot " + t.Id + " has an offset but nothing moved"; continue;', 'continue;', 'offset without a move accepted'],

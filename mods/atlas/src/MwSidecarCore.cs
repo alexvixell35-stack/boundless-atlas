@@ -8,6 +8,13 @@
 //     kMissing, the caller clusters the household Sims in EA coordinates as without a sidecar and counts
 //     mwSidecarMissing. A line of this very save that names a Sim which now stands outside its slot: kDamaged (the
 //     R-1 WindowCheck rule: the saved positions cannot be placed in the Atlas world). Else kOk with each slot's members.
+// The R-1 line and this one (settled 2026-12-04, docs/049 §7): two files of one save, <key>.rebase.jsonl and
+//   <key>.slots.jsonl, joined by the key and the clock. The R-1 line keeps its format ({"atlasRebase":2,..}): its file
+//   already has a key "slots" (the atlasWindow line's string of region per terrain cell) and its readers find fields by
+//   name anywhere in a line, so an array of slots there could be taken for another field. `off` is a slot's extra shift
+//   in cells on top of the R-1 line's shift (the per-cell site H table of the slide). So a line that moved nothing
+//   needs nothing from R-1, and a moved line can be placed only on the R-1 window of the same save: without it the line
+//   counts as missing.
 // Household rule: only a Sim the line itself lists can prove damage. A household-scope Sim the line does not list joins
 // the slot it stands in, or is a stray (its own location in EA coordinates); a listed Sim that is gone or has no
 // position proves nothing. Unknown scope counts as household on both sides (the caller's list).
@@ -166,7 +173,9 @@ namespace Atlas
         }
 
         // line: the sidecar's text or null. key / ticks: the loaded save's. sims: every household-scope Sim now.
-        public static Rebuilt Rebuild(string line, string key, long ticks, SimAt[] sims, int n, float worldX, float worldZ)
+        // r1Window: the R-1 window of this save is in place (its restore is on and the session is not damaged).
+        public static Rebuilt Rebuild(string line, string key, long ticks, SimAt[] sims, int n, float worldX, float worldZ) { return Rebuild(line, key, ticks, sims, n, worldX, worldZ, true); }
+        public static Rebuilt Rebuild(string line, string key, long ticks, SimAt[] sims, int n, float worldX, float worldZ, bool r1Window)
         {
             Rebuilt r = new Rebuilt();
             if (string.IsNullOrEmpty(line)) { r.Why = "no sidecar"; return r; }
@@ -177,6 +186,7 @@ namespace Atlas
             if (f.Ticks != ticks) { r.Why = "stale (clock " + f.Ticks + ", save " + ticks + ")"; return r; }
             why = Check(f, worldX, worldZ);
             if (why != null) { r.Why = why; return r; }
+            if (f.Moved && !r1Window) { r.Why = "moved slots without the R-1 window of this save"; return r; }
             r.File = f;
             Dictionary<ulong, int> at = new Dictionary<ulong, int>();
             for (int i = 0; i < n; i++) at[sims[i].Id] = i;

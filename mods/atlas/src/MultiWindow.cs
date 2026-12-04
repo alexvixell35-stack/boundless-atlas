@@ -398,7 +398,9 @@ namespace Atlas
             MwSidecarCore.SimAt[] at = new MwSidecarCore.SimAt[n];
             int k = 0;
             for (int i = 0; i < n; i++) if (mDesc[i] != 0) at[k++] = new MwSidecarCore.SimAt { Id = mDesc[i], X = mBuf[i].X, Z = mBuf[i].Z, Placed = true };
-            MwSidecarCore.Rebuilt r = MwSidecarCore.Rebuild(mLoadLine, mLoadKey, mLoadTicks, at, k, worldX, worldZ);
+            // MW-2: slot offsets stand on the R-1 window of this save (asked only by a line that moved slots: none today)
+            bool r1 = AtlasNative.Has(AtlasNative.kRebase) && RebaseNative.Window(31) != 0f && RebaseNative.Damaged() == 0;
+            MwSidecarCore.Rebuilt r = MwSidecarCore.Rebuild(mLoadLine, mLoadKey, mLoadTicks, at, k, worldX, worldZ, r1);
             mLoadState = r.State == MwSidecarCore.kOk ? "ok" : r.State == MwSidecarCore.kDamaged ? "damaged" : "missing";
             Say("atlas:mw sidecar load key=" + mLoadKey + " status=" + (r.State == MwSidecarCore.kOk ? "ok" : r.State == MwSidecarCore.kDamaged ? "DAMAGED (" + r.Why + ")" : "missing (" + r.Why + "), mwSidecarMissing=1: locations from EA coordinates")
                 + " slots=" + (r.File != null ? r.File.Slots.Count : 0) + " listed=" + r.Listed + " joined=" + r.Joined + " strays=" + r.Strays + " gone=" + r.Gone + " sims=" + k + "; logged only");
