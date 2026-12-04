@@ -341,8 +341,8 @@ Review of 2026-11-27 (`bugfix/atlas-review-main-1127`, offline only): F3 manifes
 
 ## 13. Where a lot shell comes from, and what a late shell needs (2026-12-04, static, G-695)
 
-B1, B2, B3 and most of B4 are settled by a second read and a default-off probe is built: §13.1. The text of this
-section is the first read, kept as written.
+B1, B2, B3 and most of B4 are settled by a second read and a default-off probe is built: §13.1. Lot routing, the five
+items the probe leaves out and the leaving strip: §13.2. The text of this section is the first read, kept as written.
 
 Read for the slide: an entered column needs lot shells for lots of another region file. Capstone on a scratch copy of
 Steam 1.67 `TS3W.exe` (link stamp `0x52DEC247`, image size `0xE5A000` checked), xref scan of direct calls. No game run,
@@ -430,6 +430,8 @@ against the image by `tools/shape-rows-check.ts` (211 rows, 0 off). No game run.
 | B8 (new) | **open** | the leaving strip: the shell is not a "shell" for the R-9 gate or the script half. A slide that would drop it is refused (`r9-lot-in-leaving-strip`) or held |
 | B9 (new) | **open** | page-in of an entered lot: a born entry with the region file as its source and `EnPageRec` (minus the region's origin) as its shift record, which is the form `ShiftRead` already takes from `<page>.shift`. Waits for routing in the entered column (handoff slide-next-1204 §6.3) |
 
+B1b, B4 and B8 moved on in §13.2.
+
 **Built** (`[Rebase] EnteredLots`, default 0; needs `[PagedLots] Probe=1`, Steam 1.67):
 
 - `native/atlas/entercore.h` (pure): region frame, regions under the window, lot record, lot rectangle, the decision,
@@ -452,3 +454,53 @@ against the image by `tools/shape-rows-check.ts` (211 rows, 0 off). No game run.
    where the routing manager's entry of the lot lies against the lot's matrix. No reader is built for that entry: the
    lookup `0x829BC0` is called with different argument counts and its form is unread;
 6. an identity rebase and a quit to the main menu after the shell: no fault, no `MISMATCH`.
+
+### 13.2 Third read: lot routing frame, the run-time create's marks, the leaving strip (2026-12-04, later)
+
+Same image and method as §13.1; 215 shape rows checked. No game run. This closes B1b for lot routing, B4 and B8; B5
+(never run) stays.
+
+**B1b. The seam does not cover lot routing; EA's own from-lot path does.**
+
+| Read | Tag |
+|---|---|
+| `0x82CA10(RW, idLo, idHi, stream context, flag)` runs under the routing lock `RW+0x918`. It reads the front door `0x07CD07EC` (record `0x82C490`, reader `0x662AD0`, version 5: object ids, no position). It reads lot routing `0x046A7235` only while the byte `[0x1166054]`, `RW+0x974` and `RW+0x976` are all set (`0x82CAE8..0x82CAFE`): `0x63C8E0` into the planner `RW+0x95C`, then `0x656150` into `RW+0x960`. `RW+0x977` = lot routing was read | [verified] |
+| `0xAB4920` wraps that call in a scoped message (`0x46C3520` begin, `0x46C3526` end; `0x7D2DB0`, `0x7D2DF0`). The routing world's handler sets `RW+0x977 = 1` at begin. At end (`0x83573E`), when `RW+0x977` is 0 and the planner exists, it makes the lot's entry from the lot: `0x630CF0(planner, lot)` (matrices from the lot's own builders `0xAB2F00` / `0xAB2E30`, which read `lot+0x190` and `+0x1A0`: docs/022 §8.2, rebase-uh.inl), `0x631AA0`, `0x832890(RW, lot)`. Then `RW+0x976 = RW+0x976 and RW+0x977` (`0x83578E..0x8357BA`) | [verified] |
+| `[0x1166054]` is a config byte: setter `0x829460`, one caller, the config read at `0xEC99B3`; image value 1. Its readers: the gate above and a handler case at `0x835C4E` that also needs `RW+0x980`. `RW+0x980` is set in one handler case (`0x8353EC`, which also clears `RW+0x974` and sets `RW+0x976`) and cleared at `0x835AFF` and `0x82FBE3` | [verified]; that the case is the start of a world load and that `RW+0x980` is 0 in play [inferred] |
+| What a file read would bring: the planner entry holds the two matrices, portal points with chunk bits, a chunk anchor and an edge hash (rebase-uh.inl UH-3). All would be in the region's frame | [verified] holders; file layout not decoded |
+
+Built: for the one lot load of the shell the config byte is 0 (through EA's setter) and put back after it, also when
+a fault unwinds. `0x82CA10` then reads no lot routing and EA's handler makes the entry from the lot, whose corner the
+seam has already moved. EA clears `RW+0x976` itself, as for any lot without usable lot routing. Refused while
+`RW+0x980` is set. The refusal `lot-routing-frame` now only stands when a shape does not match; `EnteredLots=3` is the
+same as 2.
+
+**B1b. The point list has no such switch.** `0x0DC1E525` is read by `0xB66220`, called at `0xACAA9F` in `0xACA060`,
+called from `0xACBC90`, the building load of finish-load [verified]. Its entries (`0xB64AD0` each) go into the object
+at `lot+0x2C8`; who reads their x, y, z is unread. A lot whose list is not empty (more than 8 bytes unpacked: u32 1,
+u32 n, n x 76 bytes) is refused, `lot-points-frame`. The list is rare: 35 entries in all EA and MTS worlds (docs/063
+§3). Job J23 counts the refusals on the set.
+
+**B4 / B5. The five items of EA's run-time create that the probe leaves out.** None refuses or skips a lot made after
+the world load; three are marks for the save and two belong to the routing build.
+
+| Item | What it is, who reads it | A shell needs it |
+|---|---|---|
+| `0x835110(RW, lot, 1)` | returns at once when `RW+0x974` is 0. Makes the planner entry when there is none (`0x630CF0`); then, when `0x631AA0` says so, builds the lot's routing from the live lot (`0xAB8DC0`, `0x8350C0`, `0x834240`, ..., `0x82B590`). Callers: the two run-time creates (`0x792E40`, `0xA48E2A`), `0x8361D9`, and the dirty-lot loop of `0xC6BCC0` for a lot without an entry (`0xC6BEC4`) | the entry: made by the load's own handler (above). The build of rooms and portals: with routing in the entered column, later |
+| `0xC645F0(WM, 1, rect)` | `WM+0x46 = 1` and the rectangle on the list `WM+0x48`. One reader, the head of `0xC6BCC0` (`0xC6BCCC`), which runs at the save (`0xC6D529`; docs/022 §8.8.33) and from `World_BuildRoutingDataImpl 0x78AE40`: per dirty lot `0x835110` when it has no entry, then `0x82CC30` and `0x82B810` (rebuild lot) | to have its routing rebuilt at the next save: with saves and column routing, later |
+| `0xAB22B0(lot, 1, 0)` | `lot+0xC8 = 1` and six flags; with the last argument also `lot+0xBA` and one imposter job. 44 callers: the "lot changed" mark of build and buy. `Lot_Load` ends with `+0xC8 = 0` and `+0xBA = 0` | no: a loaded lot is unchanged. With saves, later |
+| `WM+0x40` | set by the run-time create (`0x792D1F`); one reader, `0xC6CCD3` in `0xC6CC40` (one caller, `0x742E96`), which clears it (`0xC6CEB4`); cleared also at `0xC6D433` and `0xC671F8` | no: "world changed since the last save". With saves, later |
+| `node+0x76` | cleared by the node constructor (`0xC71A30`), the layer loads (`0xAA90E5`, `0xAA9FFD`) and the lot loads (`0xACC5FC`, `0xACF898`); set by the bulldoze (`0xB04BB9`) and by the run-time create on the layer; one reader, `0xC6486B`, in the node walk beside the node list code | no: "node changed" for the save [reader's role inferred]. With saves, later |
+
+`Lot_Load` and finish-load do not read `WM+0x41`; neither loads the world manager [verified for the two functions;
+their callees are unread]. The gates a late lot meets are `BornThunk`'s own, and `RW+0x974` / `RW+0x976` / the config
+byte above.
+
+**B8. Leaving strip: built.** The probe's shell is an empty shell for the R-9 gate (`EaR9Shell` asks
+`AtlasLotEnteredShell`) and for the script half (`Rebase.LeavingLots` asks `BornMark` op 7 and hands the answer to
+`SlideParkCore.LeavingLot` as a born-empty lot). It leaves with the step and comes back with it. No re-born and no
+page-in: the shell holds no object and has no born entry.
+
+**Blockers after this read.** B1, B2, B3, B4, B8: settled and built or read. B1b: lot routing built, point list
+refused when not empty. Open: B5 (never run; jobs J22, J23, J11, J24), B6 (a born-skip list per region file), B7
+(saves; brings `WM+0x40`, `node+0x76`, `0xAB22B0` back), B9 (page-in; brings `0x835110`'s build and `0xC645F0` back).
