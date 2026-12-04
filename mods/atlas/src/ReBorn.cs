@@ -87,6 +87,7 @@ namespace Atlas
 
         static void Poll()
         {
+            // shortcut: any time in Edit Town makes every lot dirty for the session, upgrade by reading which lot Edit Town edits
             if (GameStates.IsEditTownState) sSession.Touch(0, ReBornCore.kBuildBuy);
             else if (GameStates.IsBuildBuyLikeState) BuildBuy();
             foreach (IGameObject o in sMoved) TouchObject(o, ReBornCore.kObject);
