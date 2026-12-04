@@ -367,12 +367,13 @@ namespace Atlas
                     {
                         long a0 = ClockUs();
                         int moved = pre.Apply();
+                        string cells = RekeyRouteCells(pre, dx, dz);   // G-689: the 20 m cell keys the walk cannot see
                         int bad; string derived = Derived(null, out bad);   // same tick: the sim never sees the old cache
                         tIn = ClockUs();
                         if (delta) { sTickUs += tIn - a0; sRdLine = RdTickLine(pre); }
                         if (pre.Lazy) LazyStart(pre); else sLazyNow = moved;
-                        tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + derived + ", " + PageInEntered(dx, dz) + ", " + RestoreParked(dx, dz) + ", " + (RestoreParkedObjects(dx, dz) ?? "parked objects: none");
-                        if (moved != pre.Recorded || pre.Errors > 0 || bad > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", errors " + pre.Errors + ", " + derived + " (native side already moved: session damaged)"); }
+                        tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, re-keyed " + pre.Rekeyed + " of " + pre.RekeyRecorded + " keys in " + pre.RekeyCollections + " collections, " + cells + ", " + derived + ", " + PageInEntered(dx, dz) + ", " + RestoreParked(dx, dz) + ", " + (RestoreParkedObjects(dx, dz) ?? "parked objects: none");
+                        if (moved != pre.Recorded || pre.Rekeyed != pre.RekeyRecorded || pre.Errors > 0 || bad > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", re-keyed " + pre.Rekeyed + " of " + pre.RekeyRecorded + ", errors " + pre.Errors + ", " + derived + " (native side already moved: session damaged)"); }
                         if (InitsInSlide(pre, dx, dz) > 0) r = 0;
                     }
                 }
@@ -946,6 +947,19 @@ namespace Atlas
         // before == null (one-way slide): write the native transform into every lot's cache, in the slide's tick.
         // before != null (round trip): compare the native transforms with the ones read before the native pass, write nothing.
         // bad: a lot missing or differing on the round trip, or the cache field gone (safety nets)
+        // G-689: Route.AddDestinationLocationCallbacks (static, 20 m cell keys) re-keyed in the slide tick, in the walk's window
+        // (RebaseWalk.RekeyCells). Null in a vanilla game (no script writes it); a mod can fill it.
+        static string RekeyRouteCells(RebaseWalk w, int dx, int dz)
+        {
+            try
+            {
+                FieldInfo f = typeof(Sims3.SimIFace.Route).GetField("AddDestinationLocationCallbacks", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                if (f == null) return "route cells: field not found";
+                int widened, n = RebaseWalk.RekeyCells(f.GetValue(null) as System.Collections.IDictionary, w.X0, w.X1, w.Z0, w.Z1, dx, dz, out widened);
+                return "route cells re-keyed " + n + " (widened " + widened + ")";
+            }
+            catch (Exception e) { return "route cells: fault " + e.GetType().Name; }
+        }
         internal static string Derived(Dictionary<ulong, Matrix44> before, out int bad)
         {
             bad = 0;
