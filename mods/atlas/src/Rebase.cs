@@ -1001,21 +1001,30 @@ namespace Atlas
             }
             if (refuse != null) return "lot-in-leaving-strip: " + refuse + (refused > 1 ? " (and " + (refused - 1) + " more)" : "");
             Say("hub: R-9 leaving strip: ordinary lots " + pageable.Count + ", paged shells " + shells + (cells ? ", over a 256 m line " + straddle + " (LotCells=1)" : "") + (page ? "" : " (classified only)"));
-            SlideParkCore.LotPlan plan = SlideParkCore.LeavingPlan(pageable.Count, page, sAutoCmd);
+            // P1 version 4 parks a dropped cycle (PagedLots.Park), so several lots can be out; an older atlas.asi holds one page
+            bool many = AtlasNative.Has(AtlasNative.kP1) && Native.Version() >= 4;
+            SlideParkCore.LotPlan plan = SlideParkCore.LeavingPlan(pageable.Count, page, sAutoCmd, many);
             if (plan == SlideParkCore.LotPlan.Go || plan == SlideParkCore.LotPlan.Classified) return null;
-            // G-696: P1 holds one page and it is session data: gate "p1-dropped" refuses every save while a lot is dropped,
+            // G-696: a lot P1 dropped is session data: gate "p1-dropped" refuses every save while a lot is dropped,
             // and a lot the window has left cannot be paged in for the save. The driver holds the window instead
             if (plan == SlideParkCore.LotPlan.Hold)
                 return "leaving-strip-loaded-lot: " + pageable.Count + " loaded ordinary lots (first 0x" + pageable[0].LotId.ToString("X16") + " '" + SafeLot(pageable[0]) + "'): a lot dropped outside the window would refuse every save (p1-dropped); its page must be save data first (G-696)";
             if (plan == SlideParkCore.LotPlan.OverPager) return "leaving-strip-lots-over-pager: " + pageable.Count + " ordinary lots, P1 holds one page";
-            ulong id = pageable[0].LotId;
-            string r = PagedLots.Run(PagedLots.kCmdOut, id);
-            if (r.IndexOf("RESULT PASS") < 0) return "leaving-strip-page-out: lot 0x" + id.ToString("X16") + ": " + r;
-            r = PagedLots.Run(PagedLots.kCmdDrop, 0);
-            // a page written and its drop refused: the lot was never touched, P1 goes back to idle (as re-cloud does)
-            if (r.IndexOf("RESULT PASS") < 0) { PagedLots.AbandonWritten(); return "leaving-strip-drop: lot 0x" + id.ToString("X16") + ": " + r; }
-            Say("hub: R-9 leaving strip: lot 0x" + id.ToString("X16") + " paged out (P1 out + drop); a later refusal leaves it paged out ('p1 in' brings it back)");
-            Say("hub: R-9 leaving strip: saves are refused while that lot is dropped (gate p1-dropped)");
+            // Every loaded lot is paged out and set aside (out, drop, park), then handed to born when it may (docs/071
+            // "Re-born": it is then an empty born lot, a shell the save gate does not see). A refused step refuses the slide
+            // and names its lot; OutDropPark gives a written page up when the drop refuses (the lot was never touched)
+            int left = 0;
+            foreach (Lot lot in pageable)
+            {
+                ulong id = lot.LotId;
+                string r = PagedLots.OutDropPark(id);
+                if (!r.StartsWith("p1: RESULT PASS")) return "leaving-strip-page-out: lot 0x" + id.ToString("X16") + ": " + r;
+                // asked only with the switch on: off, Do would write 'atlas:reborn refused .. switch-off' (the save gate asks On() too)
+                if (ReBorn.On() && ReBorn.Do(id, "slide")) continue;
+                left++;
+                Say("hub: R-9 leaving strip: lot 0x" + id.ToString("X16") + " paged out (P1 out + drop); a later refusal leaves it paged out ('p1 in' brings it back)");
+            }
+            if (left > 0) Say("hub: R-9 leaving strip: saves are refused while that lot is dropped (gate p1-dropped)");
             return null;
         }
         // the lot's integer footprint box from its four corners (LotFootprint.IntBox); throws when the corners are missing

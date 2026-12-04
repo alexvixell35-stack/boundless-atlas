@@ -126,17 +126,19 @@ namespace Atlas
             return p1Refuses ? LotAction.Refuse : LotAction.Page;
         }
 
-        // What the hub does once every leaving lot is classified and none refuses (docs/030 G-696). P1 holds one page and
-        // that page is session data: the gate "p1-dropped" refuses every save while a lot is dropped, and a lot the window
-        // has left cannot be paged in for the save. So the driver never drops a loaded lot (Hold: the window stays);
-        // a test command may drop one (PageOne) and refuses two (OverPager). Classified: a dry look, nothing paged.
-        public enum LotPlan { Go, Hold, Classified, OverPager, PageOne }
-        public static LotPlan LeavingPlan(int loaded, bool page, bool driver)
+        // What the hub does once every leaving lot is classified and none refuses (docs/030 G-696). A lot P1 dropped is
+        // session data: the gate "p1-dropped" refuses every save while a lot is dropped, and a lot the window has left
+        // cannot be paged in for the save. So the driver never drops a loaded lot (Hold: the window stays); a test
+        // command pages every loaded lot out (PageEach). many: P1 parks a dropped cycle (P1 version 4), so several lots
+        // can be out; without it P1 holds one page and two loaded lots refuse (OverPager). Classified: a dry look,
+        // nothing paged.
+        public enum LotPlan { Go, Hold, Classified, OverPager, PageEach }
+        public static LotPlan LeavingPlan(int loaded, bool page, bool driver, bool many)
         {
             if (loaded <= 0) return LotPlan.Go;
             if (driver) return LotPlan.Hold;
             if (!page) return LotPlan.Classified;
-            return loaded > 1 ? LotPlan.OverPager : LotPlan.PageOne;
+            return loaded > 1 && !many ? LotPlan.OverPager : LotPlan.PageEach;
         }
 
         // one entry per id: a second park of the same id (a Sim re-instantiated by EA and dropped again) replaces it
