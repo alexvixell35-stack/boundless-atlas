@@ -154,6 +154,8 @@ location tracker, logging only. Self-tests 65/65 + native 6/6, not run. Next (af
 repro on `AtlasCawStitchedWN_4096` with TestTier=512 (two household Sims 1.5-3 km apart), then MW-6 / MW-4 on the same
 setup (docs/069 §4).
 
+0w. Self-check guard built 2026-12-04 (docs/068, branch `bugfix/selfcheck-scope-1204`): `SelfCheckScope` (native/atlas/selfscope.h) over every self-check that touches live state, meta check `rundll32 atlas.asi,AtlasSelfCheckScope`; the rebase self-check now runs four ini states. Add every new global a self-check can touch to its scope list; run the meta check before committing a self-check change.
+
 0t. One-way binade built 2026-12-04 (docs/022 §8.8.43, branch `bugfix/oneway-binade-1204`, `RB_VERSION` 17, no switch:
 inside `rebase slide` only): one-way slides round instead of refusing (native, UH, page-in), parked shapes outside the
 physics root leave the tree by EA's remove and come back, items outside the window stay. Self-check 910/910, not run.

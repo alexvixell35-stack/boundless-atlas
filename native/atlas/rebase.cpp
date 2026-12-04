@@ -103,6 +103,7 @@
 #include <math.h>
 #include "atlas_mem.h"
 #include "atlas_icall.h"
+#include "selfscope.h"
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
 #include <malloc.h>
 
@@ -1833,7 +1834,12 @@ static void SelfCheckStaticInit() {
   free(m);
 }
 
+static int RbForceFb(int set); static int RbHoldFb(int set);   // set g_forceFb / g_holdFb when set >= 0, return the value they held (declared in rebase-split.inl)
+static void RbEventsSave(HANDLE* h); static void RbEventsClose(const HANDLE* h);   // end of the file (g_ev, g_holdKick, g_holdIn are declared later)
+static void RbScopeKeep(SelfCheckScope& sc);   // the list, at the end of the file (it names globals of every .inl)
 static bool SelfCheck() {
+  SelfCheckScope sc("rebase"); RbScopeKeep(sc);   // snapshot = the live state as the ini left it (selfscope.h)
+  HANDLE ev0[3]; RbEventsSave(ev0);   // events the drive checks create: closed at the end, not leaked into the game
   g_checks = g_fails = 0; g_firstFail = NULL;
   double (*now0)() = g_now; void (*ri)(DWORD, DWORD) = g_reinsert; void (*lm)(DWORD, const float*) = g_lotMoved;
   int (*le)(DWORD) = g_lockEnter; void (*ll)(DWORD) = g_lockLeave; void (*bl)() = g_beforeL; void (*al)() = g_afterL;
@@ -1842,10 +1848,13 @@ static bool SelfCheck() {
   int savedVerbose = g_verbose; g_verbose = 0; g_quiet = 1;
   int savedInferred = g_inferred; g_inferred = 1;   // the fakes carry the inferred slots too
   // the live ini (StripPack, StripProve) is read before the self-check; the checks expect neither (G-683: an ini with both failed r9 gate / r9 unmapped)
-  wchar_t savedPack[MAX_PATH]; wcscpy(savedPack, g_r9Pack); const int savedProven = g_r9Proven; g_r9Pack[0] = 0; g_r9Proven = 0;
+  wchar_t savedPack[MAX_PATH]; memcpy(savedPack, g_r9Pack, sizeof savedPack); const int savedProven = g_r9Proven; g_r9Pack[0] = 0; g_r9Proven = 0;   // whole buffer: the scope compares bytes
   // [Rebase] SplitRender is read before the self-check too; the P2 checks drive Slice serially and expect its bridge
   // recompute after O, which SplitRender=1 skips (the split driver runs T after O): every split job SKIPped rebase (12-04)
   const int savedSplit = g_split; g_split = 0;
+  // [Rebase] HoldFallback / ForceFallback are read before the self-check too: the other checks expect them off (a forced fallback fired inside
+  // "double shift" and stood rebase down in every ForceFallback job); SelfCheckHoldFallback sets its own values
+  const int savedHoldFb = RbHoldFb(0), savedForceFb = RbForceFb(0);
 
   // exactness (§8.1)
   Chk(Exact(4100.5f, 2048.0f), "exact: top binade +2048");
@@ -2235,8 +2244,10 @@ static bool SelfCheck() {
   _aligned_free(R); _aligned_free(tab); _aligned_free(idx);
   ResetRun();
   g_now = now0; g_reinsert = ri; g_lotMoved = lm; g_lockEnter = le; g_lockLeave = ll; g_beforeL = bl; g_afterL = al; g_verbose = savedVerbose; g_quiet = 0; g_inferred = savedInferred;
-  wcscpy(g_r9Pack, savedPack); g_r9Proven = savedProven;
-  g_split = savedSplit;
+  memcpy(g_r9Pack, savedPack, sizeof g_r9Pack); g_r9Proven = savedProven;
+  g_split = savedSplit; RbHoldFb(savedHoldFb); RbForceFb(savedForceFb);
+  RbEventsClose(ev0);
+  { const int leaks = sc.Finish(); Chk(!leaks, sc.first ? sc.first : "self-check leaves live state as the ini set it"); }
   Log("self-check: %s (%d checks, %d failed)", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
   return !g_fails;
 }
@@ -2253,6 +2264,10 @@ extern "C" void CALLBACK AtlasRebaseSelfCheck(HWND, HINSTANCE, LPSTR, int) {
   g_split = 1; Log("self-check run 3: SplitRender=1 (a split job's ini)"); SelfCheck();
   if (g_split != 1) Log("self-check: FAIL the ini SplitRender was not restored");
   g_split = 0;
+  // again as a ForceFallback job's ini leaves it (PR #53: the HoldFallback case 6 wrote its own value over it); the scope names a leak
+  RbHoldFb(1); RbForceFb(3); Log("self-check run 4: HoldFallback=1 ForceFallback=3 (a fallback job's ini)"); SelfCheck();
+  if (RbHoldFb(-1) != 1 || RbForceFb(-1) != 3) Log("self-check: FAIL the ini HoldFallback / ForceFallback were not restored");
+  RbHoldFb(0); RbForceFb(0);
 }
 
 // P2 passes on fakes: scene models (V), rail track table, road elements, bridges, ponds (T), locomotion bodies (M);
@@ -3785,3 +3800,58 @@ static struct RbStarter {
     AtlasPatchRegister("rebase", RbInstall);
   }
 } g_rbStarter;
+
+// ---- SelfCheckScope lists (selfscope.h): every live global the rebase self-check can touch ----
+// Strict: switches, config values, hook and fake pointers, handles, gate state. The check restores them itself; a difference fails
+// the self-check with the name. Driven: counters, caches and tables the checks run through the real code; Finish puts them back.
+// Not listed on purpose: EA entry pointers the checks leave at EA's own functions as the install sets them (g_seaTileBuild, g_r9Dtor, g_r9GetRes,
+// g_wrRef, g_wrSurface: no caller runs before the install, so NULL would only turn a harmless pointer into a crash), g_shSelfDtor0 (scratch), test bookkeeping (g_checks, g_fails, g_firstFail) and scratch the checks own (g_fake*, g_fk*, g_*Fk*, statics in the checks).
+static int RbForceFb(int set) { const int was = g_forceFb; if (set >= 0) g_forceFb = set; return was; }
+static int RbHoldFb(int set) { const int was = g_holdFb; if (set >= 0) g_holdFb = set; return was; }
+static void RbEventsSave(HANDLE* h) { h[0] = g_ev; h[1] = g_holdKick; h[2] = g_holdIn; }
+static void RbEventsClose(const HANDLE* h) {
+  if (g_ev != h[0]) { CloseHandle(g_ev); g_ev = h[0]; }
+  if (g_holdKick != h[1]) { CloseHandle(g_holdKick); g_holdKick = h[1]; }
+  if (g_holdIn != h[2]) { CloseHandle(g_holdIn); g_holdIn = h[2]; }
+}
+static void RbScopeKeep(SelfCheckScope& sc) {
+  SC_KEEP(sc, g_split); SC_KEEP(sc, g_holdFb); SC_KEEP(sc, g_forceFb); SC_KEEP(sc, g_r9Pack); SC_KEEP(sc, g_r9Proven); SC_KEEP(sc, g_rFromSim);
+  SC_KEEP(sc, g_rFromSim0); SC_KEEP(sc, g_verbose); SC_KEEP(sc, g_quiet); SC_KEEP(sc, g_inferred); SC_KEEP(sc, g_now); SC_KEEP(sc, g_reinsert);
+  SC_KEEP(sc, g_lotMoved); SC_KEEP(sc, g_lockEnter); SC_KEEP(sc, g_lockLeave); SC_KEEP(sc, g_beforeL); SC_KEEP(sc, g_afterL); SC_KEEP(sc, g_frame);
+  SC_KEEP(sc, g_post); SC_KEEP(sc, g_sliceMs); SC_KEEP(sc, g_fallbackMs); SC_KEEP(sc, g_firstSliceMs); SC_KEEP(sc, g_modelWrite);
+  SC_KEEP(sc, g_isMain); SC_KEEP(sc, g_splitBudgetMs); SC_KEEP(sc, g_rSomPP); SC_KEEP(sc, g_rCamPP); SC_KEEP(sc, g_viewOk); SC_KEEP(sc, g_viewF);
+  SC_KEEP(sc, g_drawF); SC_KEEP(sc, g_drawP); SC_KEEP(sc, g_noBlack); SC_KEEP(sc, g_holdMain); SC_KEEP(sc, g_uhScene); SC_KEEP(sc, g_viewCatch);
+  SC_KEEP(sc, g_rPre); SC_KEEP(sc, g_rPreLive); SC_KEEP(sc, g_inView); SC_KEEP(sc, g_damaged); SC_KEEP(sc, g_job); SC_KEEP(sc, g_hold);
+  SC_KEEP(sc, g_kitRelease); SC_KEEP(sc, g_proveBypass); SC_KEEP(sc, g_stubsMapped); SC_KEEP(sc, g_seaTestWm); SC_KEEP(sc, g_elemFix);
+  SC_KEEP(sc, g_flood); SC_KEEP(sc, g_closedInit); SC_KEEP(sc, g_fpClear); SC_KEEP(sc, g_eaRebuild); SC_KEEP(sc, g_pondFix);
+  
+  SC_KEEP(sc, g_ev); SC_KEEP(sc, g_holdKick); SC_KEEP(sc, g_holdIn); SC_KEEP(sc, g_seamTaken);
+  SC_KEEP(sc, g_seamRestored); SC_KEEP(sc, g_seamDropped); SC_KEEP(sc, g_seamUndone); SC_KEEP(sc, g_snap); SC_KEEP(sc, g_nSnap);
+  SC_KEEP(sc, g_capSnap); SC_KEEP(sc, g_siW); SC_KEEP(sc, g_siN); SC_KEEP(sc, g_siCap); SC_KEEP(sc, g_siDom);
+  SC_DRIVEN(sc, g_camX); SC_DRIVEN(sc, g_camZ); SC_DRIVEN(sc, g_dCalls); SC_DRIVEN(sc, g_dSt); SC_DRIVEN(sc, g_dUn); SC_DRIVEN(sc, g_execCode);
+  SC_DRIVEN(sc, g_gkBack); SC_DRIVEN(sc, g_gkErased); SC_DRIVEN(sc, g_gsHeldN); SC_DRIVEN(sc, g_gsHeldPathRefused); SC_DRIVEN(sc, g_gsLooseMoved);
+  SC_DRIVEN(sc, g_gsPaths); SC_DRIVEN(sc, g_gsQuietN); SC_DRIVEN(sc, g_gsR9Bad); SC_DRIVEN(sc, g_gsR9Direct); SC_DRIVEN(sc, g_gsR9Refused);
+  SC_DRIVEN(sc, g_gsRoutes); SC_DRIVEN(sc, g_holdMs); SC_DRIVEN(sc, g_holdRuns); SC_DRIVEN(sc, g_holdT0); SC_DRIVEN(sc, g_holdTid);
+  SC_DRIVEN(sc, g_modelWin); SC_DRIVEN(sc, g_parRedo); SC_DRIVEN(sc, g_parSnap); SC_DRIVEN(sc, g_parVerify); SC_DRIVEN(sc, g_parkIds);
+  SC_DRIVEN(sc, g_parkLoad); SC_DRIVEN(sc, g_parkLoadRec); SC_DRIVEN(sc, g_pf); SC_DRIVEN(sc, g_pfId); SC_DRIVEN(sc, g_pfRealm);
+  SC_DRIVEN(sc, g_pondFixed); SC_DRIVEN(sc, g_proveBypassed); SC_DRIVEN(sc, g_psD); SC_DRIVEN(sc, g_r7Calls); SC_DRIVEN(sc, g_r7Grown);
+  SC_DRIVEN(sc, g_r7Held); SC_DRIVEN(sc, g_r7HoldThreads); SC_DRIVEN(sc, g_r7HoldTries); SC_DRIVEN(sc, g_r7Shifted); SC_DRIVEN(sc, g_r7Src);
+  SC_DRIVEN(sc, g_r7Stale); SC_DRIVEN(sc, g_r7Tab); SC_DRIVEN(sc, g_r9); SC_DRIVEN(sc, g_r9Added); SC_DRIVEN(sc, g_r9Calls); SC_DRIVEN(sc, g_r9Freed);
+  SC_DRIVEN(sc, g_r9NCalls); SC_DRIVEN(sc, g_r9NFreed); SC_DRIVEN(sc, g_r9PoolN); SC_DRIVEN(sc, g_r9Removed); SC_DRIVEN(sc, g_r9g);
+  SC_DRIVEN(sc, g_r); SC_DRIVEN(sc, g_rDamaged); SC_DRIVEN(sc, g_rDone); SC_DRIVEN(sc, g_rRetried); SC_DRIVEN(sc, g_rc); SC_DRIVEN(sc, g_rebuilds);
+  SC_DRIVEN(sc, g_redoSkips); SC_DRIVEN(sc, g_rtCap); SC_DRIVEN(sc, g_rtOld); SC_DRIVEN(sc, g_sbDx); SC_DRIVEN(sc, g_sbFx); SC_DRIVEN(sc, g_sbNext);
+  SC_DRIVEN(sc, g_sbTiles); SC_DRIVEN(sc, g_sbc); SC_DRIVEN(sc, g_sc); SC_DRIVEN(sc, g_shGot); SC_DRIVEN(sc, g_shLive); SC_DRIVEN(sc, g_shN);
+  SC_DRIVEN(sc, g_shPx); SC_DRIVEN(sc, g_shPz); SC_DRIVEN(sc, g_shReady); SC_DRIVEN(sc, g_shRows); SC_DRIVEN(sc, g_shSelfMainTid);
+  SC_DRIVEN(sc, g_shSelfRel); SC_DRIVEN(sc, g_shSelfTd); SC_DRIVEN(sc, g_shTd); SC_DRIVEN(sc, g_shWaitMs); SC_DRIVEN(sc, g_shWaits);
+  SC_DRIVEN(sc, g_sliceWorst); SC_DRIVEN(sc, g_spFkT); SC_DRIVEN(sc, g_spFrameMax); SC_DRIVEN(sc, g_spList); SC_DRIVEN(sc, g_ttApplied);
+  SC_DRIVEN(sc, g_ttRefused); SC_DRIVEN(sc, g_ttRuns); SC_DRIVEN(sc, g_ttUndone); SC_DRIVEN(sc, g_uhChanged); SC_DRIVEN(sc, g_uhEntries);
+  SC_DRIVEN(sc, g_uhFog); SC_DRIVEN(sc, g_uhFps); SC_DRIVEN(sc, g_uhFpCap); SC_DRIVEN(sc, g_uhFpSet); SC_DRIVEN(sc, g_uhFxBackSkipped);
+  SC_DRIVEN(sc, g_uhFxParts); SC_DRIVEN(sc, g_uhFxRestart); SC_DRIVEN(sc, g_uhFxRibbon); SC_DRIVEN(sc, g_uhFxVe); SC_DRIVEN(sc, g_uhKeys);
+  SC_DRIVEN(sc, g_uhLooseFps); SC_DRIVEN(sc, g_uhLotLike); SC_DRIVEN(sc, g_uhPortals); SC_DRIVEN(sc, g_uhPts); SC_DRIVEN(sc, g_uhRefused);
+  SC_DRIVEN(sc, g_uhRoutePts); SC_DRIVEN(sc, g_uhRoutes); SC_DRIVEN(sc, g_uhRuns); SC_DRIVEN(sc, g_uhTrees); SC_DRIVEN(sc, g_uhWhy);
+  SC_DRIVEN(sc, g_walks); SC_DRIVEN(sc, g_wrIdPlace); SC_DRIVEN(sc, g_wrIdTicks); SC_DRIVEN(sc, g_wrIdWitness); SC_DRIVEN(sc, g_wrRePonds);
+  SC_DRIVEN(sc, g_wrReRoads); SC_DRIVEN(sc, g_wrReUndone);
+  SC_DRIVEN(sc, g_pSt); SC_DRIVEN(sc, g_pCalls); SC_DRIVEN(sc, g_pInline); SC_DRIVEN(sc, g_dLastF); SC_DRIVEN(sc, g_dLastK); SC_DRIVEN(sc, g_dArm); SC_DRIVEN(sc, g_dBusy); SC_DRIVEN(sc, g_dFault);
+  SC_DRIVEN(sc, g_slowT); SC_DRIVEN(sc, g_shCols); SC_DRIVEN(sc, g_shDesc); SC_DRIVEN(sc, g_shPend); SC_DRIVEN(sc, g_shTab); SC_DRIVEN(sc, g_sbPrepped); SC_DRIVEN(sc, g_det); SC_DRIVEN(sc, g_detN); SC_DRIVEN(sc, g_detCap);
+  SC_DRIVEN(sc, g_detOut); SC_DRIVEN(sc, g_detBack); SC_DRIVEN(sc, g_detOom); SC_DRIVEN(sc, g_finishOnSim); SC_DRIVEN(sc, g_uhRtIn); SC_DRIVEN(sc, g_uhRtOut); SC_DRIVEN(sc, g_r9d10); SC_DRIVEN(sc, g_r9d14);
+}

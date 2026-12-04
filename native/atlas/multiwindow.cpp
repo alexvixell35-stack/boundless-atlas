@@ -12,6 +12,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "atlas_mem.h"
+#include "selfscope.h"
 #include "atlas_icall.h"
 
 #define MW_VERSION 1
@@ -82,6 +83,8 @@ static DWORD WINAPI MwBoot(LPVOID) {
 // ---- offline self-check: rundll32 atlas.asi,AtlasSelfCheckMultiWindow ----
 static void MwSelfCheck() {
   int checks = 0, fails = 0;
+  SelfCheckScope sc("multiwindow");   // the checks set the switches to read them back: put back to the ini values (selfscope.h)
+  SC_DRIVEN(sc, g_mwTrack); SC_DRIVEN(sc, g_mwTestTier); SC_DRIVEN(sc, g_mwRelease);
 #define MW_CHECK(c, what) do { checks++; if (!(c)) { fails++; MwLog("atlas:mw self-check FAIL %s", what); } } while (0)
   g_mwTrack = 1; g_mwTestTier = 512; g_mwRelease = 0;
   MW_CHECK(MwSwitchByName("Track") == 1 && MwSwitchByName("TestTier") == 512 && MwSwitchByName("Release") == 0, "switch names map to their values");
@@ -97,6 +100,7 @@ static void MwSelfCheck() {
   }
   char s[32]; MwStr(NULL, s, sizeof s);
   MW_CHECK(s[0] == 0, "null string reads empty");
+  MW_CHECK(!sc.Finish(), "self-check leaves a live switch changed");
 #undef MW_CHECK
   MwLog("atlas:mw self-check %s (%d checks, %d failed)", fails ? "FAIL" : "PASS", checks, fails);
 }

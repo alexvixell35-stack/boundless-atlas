@@ -88,6 +88,7 @@
 #include <string.h>
 #include "atlas_mem.h"
 #include "atlas_icall.h"
+#include "selfscope.h"
 #include <math.h>
 #include "pixelcore.h"
 
@@ -577,6 +578,9 @@ static DWORD __cdecl FakeSave(DWORD, DWORD, DWORD) { g_fakeSaveCalls++; g_seenBA
 
 static void __cdecl IcWorldStart(); static int __cdecl IcRefused();
 static bool SelfCheck() {
+  SelfCheckScope sc("rings");   // live state the checks drive (selfscope.h); the ini is read already
+  SC_KEEP(sc, g_squareM); SC_KEEP(sc, g_d1Rings); SC_KEEP(sc, g_selfTest); SC_KEEP(sc, g_impLive); SC_KEEP(sc, g_guardLive); SC_KEEP(sc, g_impFree); SC_KEEP(sc, g_saveOrig); SC_KEEP(sc, g_hRegen); SC_KEEP(sc, g_hShow); SC_KEEP(sc, g_hSave); SC_KEEP(sc, g_liftWhy); SC_KEEP(sc, g_droppedClear); SC_KEEP(sc, g_viewers); SC_KEEP(sc, g_viewerOverflow); SC_KEEP(sc, g_d0.n); SC_KEEP(sc, g_build.n); SC_KEEP(sc, g_dropped.n); SC_KEEP(sc, g_pagedN); SC_KEEP(sc, g_owedN);
+  SC_DRIVEN(sc, g_lines); SC_DRIVEN(sc, g_quiet); SC_DRIVEN(sc, g_vetoes); SC_DRIVEN(sc, g_drops); SC_DRIVEN(sc, g_shown); SC_DRIVEN(sc, g_skipBuild); SC_DRIVEN(sc, g_skipActive); SC_DRIVEN(sc, g_setChanges); SC_DRIVEN(sc, g_faults); SC_DRIVEN(sc, g_refused); SC_DRIVEN(sc, g_allowed); SC_DRIVEN(sc, g_travel); SC_DRIVEN(sc, g_regenBlocked); SC_DRIVEN(sc, g_dirtyHeld); SC_DRIVEN(sc, g_shapeOk); SC_DRIVEN(sc, g_shapeAll);
   g_checks = g_fails = 0; g_firstFail = NULL; g_selfTest = true;
   int sq = g_squareM, d1 = g_d1Rings; g_squareM = 512; g_d1Rings = 4;
   // fog vectors and the FogParams decode
@@ -684,7 +688,9 @@ static bool SelfCheck() {
   for (int i = 0; i < kKinds; i++) g_lines[i] = 0;
   g_quiet = 0; g_vetoes = g_drops = g_shown = g_skipBuild = g_skipActive = g_setChanges = g_faults = 0;
   g_refused = g_allowed = g_travel = g_regenBlocked = g_dirtyHeld = 0; g_shapeOk = g_shapeAll = 0;
-  SetClear(&g_d0); SetClear(&g_dropped); g_pagedN = g_owedN = 0;
+  SetClear(&g_d0); SetClear(&g_dropped); SetClear(&g_build); g_pagedN = g_owedN = 0;
+  g_liftWhy = -1; g_droppedClear = 0;   // last commit reason and the world-quit flag the driven commits set (found by the scope: they leaked into the game)
+  { const int leaks = sc.Finish(); Chk(!leaks, sc.first ? sc.first : "self-check leaves live state as the ini set it"); }
   Log("atlas:rings self-check %s (%d checks, %d failed)", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
   return !g_fails;
 }
