@@ -1014,7 +1014,8 @@ namespace Atlas
             r = PagedLots.Run(PagedLots.kCmdDrop, 0);
             // a page written and its drop refused: the lot was never touched, P1 goes back to idle (as re-cloud does)
             if (r.IndexOf("RESULT PASS") < 0) { PagedLots.AbandonWritten(); return "leaving-strip-drop: lot 0x" + id.ToString("X16") + ": " + r; }
-            Say("hub: R-9 leaving strip: lot 0x" + id.ToString("X16") + " paged out (P1 out + drop); a later refusal leaves it paged out ('p1 in' brings it back); saves are refused while it is dropped (gate p1-dropped)");
+            Say("hub: R-9 leaving strip: lot 0x" + id.ToString("X16") + " paged out (P1 out + drop); a later refusal leaves it paged out ('p1 in' brings it back)");
+            Say("hub: R-9 leaving strip: saves are refused while that lot is dropped (gate p1-dropped)");
             return null;
         }
         // the lot's integer footprint box from its four corners (LotFootprint.IntBox); throws when the corners are missing
