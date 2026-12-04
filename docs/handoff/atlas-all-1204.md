@@ -180,6 +180,12 @@ bytes past the 64-byte block in `FakeElemFix` [verified]. One report in the 16 e
 - Limit of the method: stack and static fakes have ASan's small compile-time redzones, so a read far past one of them
   can land in a neighbour and stay unseen.
 
+### 5.8 The tiles test's fake vanilla builder read past its block (found by the same sweep, fixed here)
+The nine native test exes (`native/atlas/test-*`, `selftest/readable`, `selftest/decodeahead`) under ASan: one report.
+`test-tiles/tiles.cpp:95` ran `topt::build` on the 2 x 2 map of step 9 (k = 0, N = 2); the core reads row z + 1 of an
+odd row (`terrainopt.h:68`), 0 bytes past the 16-byte block. The fake asks `topt::shape_ok` now, as the three other
+callers do. Test only. Not run under ASan: `native/atlas-oop` and its tests, `native/caw-b7`, the terrainopt oracle.
+
 ### 5.6 Looked for and not found
 - G-720 again (a Mono array bounded by the pad word at `+12`): the six internal calls that take an array read
   max_length at `+8` or take the length from the script with the right value: `FarDesc.Put`, `FarDesc.GetCopy`,

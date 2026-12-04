@@ -92,7 +92,11 @@ static void __fastcall V1(Opt* o, void*, const uint16_t* src, uint32_t stride, u
     uint32_t* block = (uint32_t*)malloc((size_t)n * n * 4);
     for (uint32_t i = 0; i < n; i++) o->rows[i] = (uint32_t)(DWORD_PTR)(block + (size_t)i * n);
   }
-  topt::build((uint32_t*)(DWORD_PTR)o->rows[0], k, n, src, stride, arg3 + 1, g_tpTestFlag != 0);
+  // outside shape_ok the core reads past the N x N block (k = 0, N = 2: row z + 1 of the last row): such a map gets an
+  // empty block, the checks of the vanilla path only ask whose block it is
+  uint32_t* slots = (uint32_t*)(DWORD_PTR)o->rows[0];
+  if (topt::shape_ok(k, n, arg3 + 1)) topt::build(slots, k, n, src, stride, arg3 + 1, g_tpTestFlag != 0);
+  else memset(slots, 0, (size_t)n * n * 4);
 }
 static float __fastcall V9(Opt* o, void*, uint32_t budget, uint32_t cs, uint32_t cap) {
   topt::Fields f{}; f.chunk = o->chunk, f.x0 = o->x0, f.z0 = o->z0;
