@@ -59,6 +59,9 @@ static int g_fkFogPend, g_fkFogDone, g_fkFogTile; static void FkFogMark(int tx, 
 static void StripBgArm(int dx, int dz); static void StripPendingTile(DWORD tileId, bool pending);
 static int ShSelfRun(DWORD td, int x, int z, int* notReady); static void ShSelfSites();   // rebase-strip-bg.inl: pending-cell height queries
 bool AtlasStripTilePending(float x, float z); int AtlasRebaseStripWait(const char* who);
+// [Rebase] StripPrebuild (rebase-strip-pre.inl): the hit path on this fake world
+void AtlasStripViewers(const int* x, const int* z, int n, ULONGLONG nowMs); static void StripPreWork(); static int SpReady(int dx, int dz); static void StripPreQuit();
+static int FkSpGrid(int* c, int* r) { *c = kFc; *r = kFr; return 1; }
 static void SelfCheckR9() {
   const int savedSb = g_stripBuild, savedTs = g_terrainSlide, savedOk = g_r9ShapeOk, savedInf = g_inferred, sq = g_quiet;
   void (*savedMw)(DWORD, const float*) = g_modelWrite;
@@ -195,6 +198,37 @@ static void SelfCheckR9() {
     Chk(g_sbFails == 0 && g_sbBuilt == 1, "strip bg: built, nothing marked damaged");
     Chk(g_fkFogPend == 1 && g_fkFogDone == 1, "strip bg: the last slice marks the fog tile done, once"); g_fogMark = NULL;
     g_snap = (Snap*)ss; g_nSnap = sn; g_r.items[PS_P] = sp; g_r.n[PS_P] = np; g_stripBg = sb; g_sbBuilt = 0; }
+  // [Rebase] StripPrebuild (docs/022 §8.8.41): the same slide on a third fresh world; a viewer at the +x edge picks the
+  // -256 step, its strip is built ahead (cell resources held), the gate takes it (hit), the install runs in budgeted units
+  // (budget 0: one unit per slice) and equals the in-gate build
+  R9Free(); R7Reset("self-check"); g_ttShift[0] = g_ttShift[1] = 0;
+  { TtFake c3; memset(&c3, 0, sizeof c3); TtFakeBuild(c3, 256);
+    RD(A32(c3.owner) + 0x14) = A32(flags); RD(A32(c3.td) + 0x34) = 10;
+    Item ci3[kFc * kFr], sh3[kFc * kFr];
+    for (int i = 0; i < n; i++) {
+      ci3[i].p = RD(A32(c3.vec) + 4 * i); ci3[i].a = 0; ci3[i].id = i; ci3[i].holder = H_CELL;
+      sh3[i].p = R9Alloc(0x20); sh3[i].a = 0; sh3[i].id = 100 + i; sh3[i].holder = H_SHAPE; RD(ci3[i].p + 0x70) = sh3[i].p;
+    }
+    const int sp0 = g_stripPre, sb0 = g_stripBg; int (*gr0)(int*, int*) = g_spGrid; const LONG h0 = g_spHit, m0 = g_spMiss;
+    g_stripPre = 1; g_stripBg = 1; g_spGrid = FkSpGrid;
+    const int vx[1] = { 1000 }, vz[1] = { 500 };
+    AtlasStripViewers(vx, vz, 1, 0);
+    for (int k = 0; k < 64 && !SpReady(-256, 0); k++) StripPreWork();
+    Chk(SpReady(-256, 0) && g_spN == 1, "strip pre: a viewer 24 m from the +x edge: the -256 step's strip built ahead (the +256 z step has no source: not planned)");
+    Chk(TtGateW(c3, -256, 0, w, sh3, n) == 0 && R9Gate(&li, 1, -256, 0, 1) == 1 && g_spHit == h0 + 1 && g_spMiss == m0 && g_spN == 0, "strip pre: the gate takes the strip built ahead (hit)");
+    for (int i = 0; i < n; i++) R7Add(ci3[i].p, (int)RD(ci3[i].p + 4), (int)RD(ci3[i].p + 8));
+    for (int i = 0; i < n; i++) Apply(ci3[i], w, -256.0f, 0.0f);
+    Chk(TtTables(-256.0f, 0.0f) && TtGrid(A32(c3.G), 32, -256.0f, 0.0f), "strip pre: R-8 applied");
+    const Snap* ss = g_snap; const int sn = g_nSnap; Item* sp = g_r.items[PS_P]; const int np = g_r.n[PS_P];
+    g_snap = NULL; g_nSnap = 0; g_r.items[PS_P] = NULL; g_r.n[PS_P] = 0;
+    StripBgDetach(); StripBgArm(-256, 0);
+    int notReady = 1; const int slices = StripBgSelfRun(g_r9.c[kFr - 1].x, g_r9.c[kFr - 1].z, &notReady);
+    Chk(slices == kFr + 2 && notReady && g_sbPending == 0 && !g_sbRun && g_sbFails == 0, "strip pre: sliced install, one unit per slice at budget 0 (StripPrep, 4 cells, the finish), tiles not ready until the end");
+    Chk(R9Print(A32(c3.vec), A32(c3.desc), n) == printGate, "strip pre: the install from the strip built ahead equals the in-gate build bit for bit");
+    g_snap = (Snap*)ss; g_nSnap = sn; g_r.items[PS_P] = sp; g_r.n[PS_P] = np;
+    StripPreQuit(); g_sbBuilt = 0;
+    g_stripPre = sp0; g_stripBg = sb0; g_spGrid = gr0;
+    TtFakeFree(c3); }
   // the pending set and the hold: a tile set pending answers, a waiter on a done strip does not wait
   ShSelfSites();
   StripPendingTile(512u << 16 | 256u, true);

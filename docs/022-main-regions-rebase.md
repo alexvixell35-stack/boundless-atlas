@@ -4554,3 +4554,90 @@ Unproven / gaps: game Mono speed (SV ~5.7k in-window values; shift holders are a
 measured]; the root check is O(roots in the window), not O(heap); a holder attached after the census under an object
 the census already visited is not seen (same gap as the old sliced census) [inferred]; lazy shifting of far/idle
 holders by visibility (Rodney's priority order) is not built: every recorded holder shifts atomically.
+
+### 8.8.41 R-9 strip built ahead, bounded per frame (branch `feature/strip-prebuild-1204`, 2026-12-04; built, offline only, no game run)
+
+Risk 2 of the slide speedups (handoff `docs/handoff/slide-speedups-1204.md` step 8): with StripBackground=1 the entered
+column is built after every slide under a cloud, timed but not bounded. Switches (atlas.ini `[Rebase]`, all read back on
+the startup line `StripBackground=.. (...) StripPrebuild=0 StripPrebuildMax=2 StripFrameMs=2 (§8.8.41)`, `RebaseNative.Window(18)`
+= StripPrebuild, `Window(19)` = strips held now):
+- `StripPrebuild=0` (default off; needs StripBackground=1, else off with `R-9 prebuild off: StripPrebuild=1 needs
+  StripBackground=1`). Off: every entry point returns at once and the strip build is exactly §8.8.38 (the cost line, the
+  slices and SliceMs unchanged; the Rings tick does not set bit 2048, so the script half does what it did).
+- `StripPrebuildMax=2` (1..4): strips built ahead and held at most.
+- `StripFrameMs=2` (1..50): main-thread budget per frame for strip work with StripPrebuild=1 (prebuild units and the
+  install's units after the commit).
+
+**Direction pick** (rebase-strip-pre.inl `StripPick`, pure). Input: the Rings pager's viewer points (`Rings.Viewers`:
+camera target first, then the selected Sim, household Sims and unknown-scope Sims), sent each pager update through the
+new internal call `RingsNative.StripView` (rings.cpp keeps them in whole metres; the Rings tick sets live bit 2048 when
+StripPrebuild is on so the pager update runs even with the imposter pager and pixel rings off; with 2048 alone it sends
+the points and commits nothing). Household heading: the centroid of the non-camera points between two updates 0.2..10 s
+apart with the same count, else 0. Read only: no Sim is moved, delayed or asked anything. Per edge, the nearest point's
+distance (a point past the edge counts 0) less 20 s of heading toward that edge; an edge within 512 m is a candidate;
+nearest first, equal scores in the fixed order -x, +x, -z, +z edge; at most StripPrebuildMax. A step moves content by
+(dx, dz): the -x edge gives +256 on x (the entered strip is at x 0), the +x edge -256. No viewer point (no household,
+not live mode): no pick.
+
+**Prebuild** (main thread, the frame-begin hook, only when no slide runs and no strip is pending). For each pick the
+plan R9Gate would make (`R9Plan`, now with an output state; a step whose sources fall outside the frame is not planned).
+Off the main thread, a worker reads the source regions' world files once through the OS (plain ReadFile, no EA call, no
+EA memory: it only warms the file cache for EA's reader). On the main thread, one unit at a time under StripFrameMs:
+each source region into a scratch TerrainData (`R9GridLoad`, EA's readers, the part §8.8.38 kept on the main thread,
+I-022-144), then each entered cell's resource held (`g_r9GetRes`, the call the gate makes). What cannot run before the
+commit stays in the install: teardown, ctor, descriptor and kd-tree build, physics clone and add, stream step and scene
+model, the R-7 entry and the grid half's moves all write the live window, which still shows the column that leaves.
+A strip is freed: stale (terrain shift, strip pack or cell grid changed, checked every tick and again at the gate),
+evicted (a new pick needs a slot: one not picked now goes), at world quit (`R-9 prebuild counters at world quit: made N,
+hits N, misses N, stale N, evicted N, failed N; freed K strips, live bytes 0`), or failed (a region or resource did not
+load: logged, not retried at that shift; the slide builds it under the cloud). Bytes counted: our own block per strip
+plus each loaded region's world file size, the stand-in for its scratch TerrainData on EA's heap; the held cell
+resources are EA's and not counted.
+
+**At the slide** (R9Gate, sim thread): `StripPreTake` looks for a ready strip of that step at the current shift, pack
+and grid with the same cells and sources. Hit: the gate takes its held resources instead of loading them and its regions
+go to `g_r9g` (R9GridPrep loads only what is missing; R9Free releases them with the run). Miss: the gate holds them as
+before and the install loads the regions. Either way the strip's tiles are clouded from the commit to the last unit
+(StripBgArm, unchanged), so on a hit the cloud covers only the install units; no slide is refused for a strip not built
+ahead.
+
+**Install** (main thread, after the commit): with StripPrebuild=1 `StripRun` runs units through the same slicer: each
+missing region load, StripPrep (the grid half's moves and §8.8.38's scratch height records), one cell (with ShDone) (`R9One`), the finish (`R9Finish`, held roads, ponds, sea). The
+slicer runs the first unit of a frame always and a later one only when the time so far plus the largest cost seen for
+that unit's kind fits StripFrameMs. So a frame goes over the budget only when one indivisible EA unit costs more than
+the budget or more than any earlier unit of its kind; `frame ms max` shows it. A reader that waits on the main thread
+(`AtlasRebaseStripWait`) runs the rest unbudgeted, as before.
+
+**Cost line.** Appended to `Strip cost:` only with StripPrebuild=1 (old regexes still match, the line is unchanged when
+off): `, strip prebuilt hit N miss M, frame ms max X, build total ms T, prebuilt K (B bytes)`. hit / miss: gate takes
+since boot; frame ms max: the longest main-thread strip slice (prebuild or install) since the previous cost line; build
+total ms: this strip's main-thread work (prebuild ms of the taken strip + install ms); prebuilt: strips held now and
+their live bytes. Example: `Strip cost: column x 3840, terrain cells 1.20 ms, meshes 3.10 ms, kd-trees 0.80 ms, keys
+0.05 ms, roads and sea 0.40 ms, total 5.55 ms over 9 slices, cloud up 140.00 ms, height queries answered while pending 0
+(background 1, 16 cells, ok), strip prebuilt hit 1 miss 0, frame ms max 1.96, build total ms 31.20, prebuilt 1 (2457600 bytes)`. Other lines: `R-9 prebuild:
+step (dx, dz) planned | strip ready | strip freed (why) | hit | miss`.
+
+**Self-check** (`AtlasRebaseSelfCheck`, PASS 897 on the rebased branch): slicer (12 units, budget 2 ms: no slice over 2 ms, all done,
+same result and total as unsliced; a 3 ms unit runs alone); pick (middle: none; no viewer: none; camera alone; a
+household Sim at the edge with the camera in the middle; corner with equal distances: both in the fixed order, max 1:
+the first; heading toward -z reorders the corner; 600 m out picked only when heading toward the edge; past the edge =
+0); heading from two updates, none under 0.2 s or with another count; on a 16 x 16 window: two strips built ahead with
+32 resources held and bytes counted, the viewer moved to the other corner evicts both (released, at most 2 held at any
+tick), a shift change drops both as stale, the gate's take hands every cell's resource over (hit), another step or
+shift misses, quit leaves 0 strips, 0 live bytes and 0 held resources; the worker reads a 3 MB file to the byte; and on
+the §8.8.38 fake world a viewer 24 m from the +x edge gets the -256 strip built ahead, the gate takes it, the sliced
+install (one unit per slice at budget 0: StripPrep, 4 cells and the finish) equals the in-gate build bit for bit.
+
+Claims:
+- V-022-165 With StripPrebuild off no new code runs: StripRun, StripTick, StripCostLine, SplitTick and the Rings tick
+  take their old paths [verified in code].
+- V-022-166 Prebuild work touches no live window state before the commit: it reads files (worker), loads scratch
+  TerrainData and holds resources; every live write stays in the install after the commit [verified in code].
+- V-022-167 Every strip built ahead is freed on stale, evict, failure, gate refusal and world quit; live bytes return to
+  their start [verified offline, self-check].
+- I-022-150 A held cell resource answers the gate's later use as a fresh GetResource would (the same object EA keeps
+  while referenced); unproven live.
+- I-022-151 Main-thread `R9GridLoad` and `GetResource` between frames are EA's own context (the stream step loads
+  resources from the main thread every frame); unproven live. Unproven live overall: hit rate, the real unit costs
+  against StripFrameMs=2 (a region load is one indivisible EA call and may exceed it), the file-cache gain of the worker,
+  and the pick thresholds (512 m, 20 s are constants).

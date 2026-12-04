@@ -1381,6 +1381,7 @@ static const char* g_firstFail;  // the first failed check of the last self-chec
 static void Chk(bool ok, const char* what) { g_checks++; if (!ok) { g_fails++; if (!g_firstFail) g_firstFail = what; Log("self-check: FAIL %s", what); } }
 #include "rebase-tt-check.inl"
 #include "rebase-strip-check.inl"
+static void SelfCheckStripPre();   // rebase-strip-pre.inl
 #include "rebase-strip-grid-check.inl"
 #include "rebase-uh-check.inl"
 static void SelfCheckWr();   // rebase-wr-check.inl (included with rebase-wr.inl before Session)
@@ -1912,6 +1913,7 @@ static bool SelfCheck() {
     SelfCheckR7();
     SelfCheckTt();
     SelfCheckR9();
+    SelfCheckStripPre();
     SelfCheckR9Grid();
     SelfCheckUh();
     SelfCheckWr();
@@ -2622,6 +2624,7 @@ static void FreeRun() {
 static int R9SplitShapes(RunState& r, const Win& win, float dx, float dz);   // G-621, below
 #include "rebase-split.inl"
 #include "rebase-strip-bg.inl"   // [Rebase] StripBackground: the R-9 strip after the commit, on the frame-begin hook
+#include "rebase-strip-pre.inl"  // [Rebase] StripPrebuild: the strip of the next likely slide built ahead, installs under StripFrameMs
 #include "rebase-wr.inl"
 #include "rebase-wr-check.inl"
 #include "rebase-sea.inl"
@@ -3229,6 +3232,8 @@ static float __cdecl IcWindow(int i) {
   if (i == 13) return g_split && !g_holdMain ? 1.0f : 0.0f;   // the normal path: the black layer is the HoldMain path's only   // [Rebase] LotCells (docs/058 option C): the script half tests lot footprints
   if (i == 16) return (float)g_stripBg;      // [Rebase] StripBackground read-back
   if (i == 17) return (float)g_sbTileN;      // strip cells not terrain-ready right now (0 = none)
+  if (i == 18) return (float)g_stripPre;     // [Rebase] StripPrebuild read-back
+  if (i == 19) return (float)g_spN;          // strips built ahead and held now
   if (!wm || !rw || i < 0 || i > 3) return 0.0f;
   int w = (int)RD(rw + 0x54), h = (int)RD(rw + 0x58);
   float ox = RF(wm + 0xB4), oz = RF(wm + 0xB8);
@@ -3307,6 +3312,9 @@ static DWORD WINAPI Boot(LPVOID) {
   g_terrainSlide = (int)GetPrivateProfileIntW(L"Rebase", L"TerrainSlide", 0, ini) == 1;
   g_stripBuild = (int)GetPrivateProfileIntW(L"Rebase", L"StripBuild", 0, ini) == 1;
   g_stripBg = (int)GetPrivateProfileIntW(L"Rebase", L"StripBackground", 0, ini) == 1;
+  g_stripPre = (int)GetPrivateProfileIntW(L"Rebase", L"StripPrebuild", 0, ini) == 1;
+  g_spMax = (int)GetPrivateProfileIntW(L"Rebase", L"StripPrebuildMax", 2, ini); if (g_spMax < 1 || g_spMax > kSpCap) g_spMax = 2;
+  g_spFrameMs = (int)GetPrivateProfileIntW(L"Rebase", L"StripFrameMs", 2, ini); if (g_spFrameMs < 1 || g_spFrameMs > 50) g_spFrameMs = 2;
   g_lotCells = (int)GetPrivateProfileIntW(L"Rebase", L"LotCells", 0, ini) == 1;
   g_rdRegistry = (int)GetPrivateProfileIntW(L"Rebase", L"RdRegistry", 0, ini); if (g_rdRegistry < 0 || g_rdRegistry > 2) g_rdRegistry = 0;
   g_blackSkipMs = (int)GetPrivateProfileIntW(L"Rebase", L"BlackLayerSkipMs", 0, ini); if (g_blackSkipMs < 0 || g_blackSkipMs > 1000) g_blackSkipMs = 0;
@@ -3401,7 +3409,10 @@ static DWORD WINAPI Boot(LPVOID) {
   if (g_stripBg && !frameHook) { g_stripBg = 0; Log("ERROR StripBackground: frame-begin site 0x%08lX not as expected: StripBackground off (strip built in the gate)", kFrameSite); }
   // §8.8.38: EA height queries at pending strip cells answer from scratch records (call-site hooks; one compare when idle)
   if (g_stripBg && !ShInstall()) { g_stripBg = 0; Log("ERROR StripBackground: height-query call sites not hooked: StripBackground off (strip built in the gate)"); }
-  Log("StripBackground=%d (docs/022 §8.8.38: R-9 strip built after the commit in SliceMs=%d slices on the frame-begin hook; its tiles not terrain-ready until the last slice)", g_stripBg, g_sliceMs);
+  if (g_stripPre && !g_stripBg) { Log("R-9 prebuild off: StripPrebuild=1 needs StripBackground=1"); g_stripPre = 0; }
+  g_spGrid = EaSpGrid;
+  Log("StripBackground=%d (docs/022 §8.8.38: R-9 strip built after the commit in SliceMs=%d slices on the frame-begin hook; its tiles not terrain-ready until the last slice) StripPrebuild=%d StripPrebuildMax=%d StripFrameMs=%d (§8.8.41)",
+      g_stripBg, g_sliceMs, g_stripPre, g_spMax, g_spFrameMs);
   if (g_split && !frameHook) { g_split = 0; Log("ERROR SplitRender: frame-begin site 0x%08lX not as expected: SplitRender off", kFrameSite); }
   else if (g_split) Log("SplitRender: frame-begin hook at 0x%08lX, R-set budget %d ms per frame", kFrameSite, g_splitBudgetMs);
   Log("shape: %d/%d, entries behind a ts3native detour:%s", ok, kShapeN + 1, g_detoured[0] ? g_detoured : " none");

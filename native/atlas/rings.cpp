@@ -245,6 +245,7 @@ static void SetClear(IdSet* s) { if (s->keys) memset(s->keys, 0, s->cap * sizeof
 static const int kMaxViewers = 64;
 static int g_vx[kMaxViewers], g_vz[kMaxViewers], g_viewers; static bool g_viewerOverflow;
 static int g_vpx[kMaxViewers], g_vpz[kMaxViewers];  // the same viewer points as 64 m pixels (docs/066 PX-2)
+static int g_vmx[kMaxViewers], g_vmz[kMaxViewers];  // and in whole metres, for [Rebase] StripPrebuild's direction pick
 static int Sq(float v) { return (int)floorf(v / (float)g_squareM); }
 static int RingOf(int sx, int sz) {
   int best = 0x7FFFFFFF;
@@ -798,6 +799,7 @@ static void Reread() {  // runtime switch-off (and back on) of Fog and ImposterP
   if (g_fogOk && !g_fogFaulted && (fog == 1) != g_fogLive) { g_fogLive = fog == 1; Log("atlas:fog switch Fog=%d", fog); if (!g_fogLive) FogRestore("switch-off"); }
   if (g_impHooked && !g_impFaulted && (imp == 1) != g_impLive) { g_impLive = imp == 1; Log("atlas:imp switch ImposterPager=%d", imp); if (!g_impLive) Commit(6); }
 }
+void AtlasStripViewers(const int* x, const int* z, int n, ULONGLONG nowMs); int AtlasStripPrebuildOn();   // rebase-strip-pre.inl ([Rebase] StripPrebuild)
 static int __cdecl IcTick() {
   __try {
     if (++g_ticks % 200 == 0) Reread();
@@ -808,7 +810,7 @@ static int __cdecl IcTick() {
   } __except (Fault("fog", "tick", GetExceptionInformation())) { g_fogLive = false; g_fogFaulted = true; Log("atlas:fog FAULT fog writes off for the session"); }
   return (g_fogLive ? 1 : 0) | (g_impLive ? 2 : 0) | (g_guardLive ? 4 : 0) | (g_cloudsLive ? 8 : 0) | (g_pxLive ? 16 : 0) | (g_pxLive && (g_pxRingsOn == 1 || g_pxCloudsOn == 1 || g_pxFillOn == 1) ? 32 : 0)
        | (g_pxLive && (g_pxHoldOn == 1 || g_pxFillOn == 1) ? 64 : 0) | (g_pxLive && g_pxCloudsOn == 1 ? 128 : 0)
-       | (g_fsLive ? 256 : 0) | (g_cgLive ? 512 : 0) | (g_pfLive ? 1024 : 0);
+       | (g_fsLive ? 256 : 0) | (g_cgLive ? 512 : 0) | (g_pfLive ? 1024 : 0) | (AtlasStripPrebuildOn() ? 2048 : 0);   // 2048: StripView wanted
 }
 // PX-3: a fill starts when the map view closes and ends when every ring is in, after FillMaxS or when the map opens
 static void PxFillBegin() {
@@ -939,8 +941,11 @@ static void __cdecl IcBegin() { SetClear(&g_build); g_viewers = 0; g_viewerOverf
 static void __cdecl IcViewer(int x, int z) {
   if (g_viewers >= kMaxViewers) { g_viewerOverflow = true; return; }
   g_vx[g_viewers] = Sq((float)x); g_vz[g_viewers] = Sq((float)z);
-  g_vpx[g_viewers] = PxFloor((float)x); g_vpz[g_viewers] = PxFloor((float)z); g_viewers++;
+  g_vpx[g_viewers] = PxFloor((float)x); g_vpz[g_viewers] = PxFloor((float)z); g_vmx[g_viewers] = x; g_vmz[g_viewers] = z; g_viewers++;
 }
+// [Rebase] StripPrebuild (rebase-strip-pre.inl): this update's viewer points (camera target first, then household,
+// selected and unknown-scope Sims) for the strip direction pick; read only
+static void __cdecl IcStripView() { AtlasStripViewers(g_vmx, g_vmz, g_viewers, GetTickCount64()); }
 static int __cdecl IcLot(DWORD lo, DWORD hi, int x, int z, int exempt) {
   int d0 = LotIsD0((float)x, (float)z, exempt);
   if (d0) SetAdd(&g_build, lo | (u64)hi << 32);
@@ -1102,7 +1107,7 @@ static DWORD WINAPI Boot(LPVOID) {
     { "Atlas.RingsNative::FogBegin", (const void*)IcFogBegin }, { "Atlas.RingsNative::FogLot", (const void*)IcFogLot },
     { "Atlas.RingsNative::FogCommit", (const void*)IcFogCommit }, { "Atlas.RingsNative::FogMark", (const void*)IcFogMark },
     { "Atlas.RingsNative::FogTiles", (const void*)IcFogTiles }, { "Atlas.RingsNative::FogTileAt", (const void*)IcFogTileAt },
-    { "Atlas.RingsNative::FogNext", (const void*)IcFogNext } };
+    { "Atlas.RingsNative::FogNext", (const void*)IcFogNext }, { "Atlas.RingsNative::StripView", (const void*)IcStripView } };
   if (!AtlasIcallsAdd(kIcGroupRings, "rings", kIcs, (int)(sizeof kIcs / sizeof kIcs[0]))) { Log("atlas:rings FAULT step=icalls not registered (script half idle; hooks stay inert)"); return 0; }
   Log("atlas:rings icalls %d registered", (int)(sizeof kIcs / sizeof kIcs[0]));
   return 0;

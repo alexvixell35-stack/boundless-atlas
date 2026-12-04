@@ -257,8 +257,10 @@ static int StripBgReattach() {
   return 1;
 }
 // gate, sim thread, after the commit: the build is handed to the frame-begin hook; the strip's tiles are clouded
+static int g_sbPrepped;   // StripPrebuild's sliced build: the grid half is moved (rebase-strip-pre.inl)
+static int StripRunSliced(double budgetMs); static void StripPreFrame(double ms); static void StripPreQuit();   // rebase-strip-pre.inl
 static void StripBgArm(int dx, int dz) {
-  g_sbRun = 1; g_sbNext = 0; g_sbNoShape = 0; g_sbDx = dx; g_sbFx = (float)dx; g_sbFz = (float)dz; g_sbc.tUp = g_now();
+  g_sbRun = 1; g_sbNext = 0; g_sbPrepped = 0; g_sbNoShape = 0; g_sbDx = dx; g_sbFx = (float)dx; g_sbFz = (float)dz; g_sbc.tUp = g_now();
   for (int i = 0; i < g_r9.n; i++) StripPendingTile((DWORD)g_r9.c[i].z << 16 | (DWORD)g_r9.c[i].x, true);
   StripFogMark(1, -1);
   ShArm();   // EA height queries at the strip's slots read scratch records until each cell is built
@@ -276,6 +278,7 @@ static void StripBgEnd(int ok) {
 }
 // one slice: cells until the budget ends, then the finish on the last one. 1 = going on or done, 0 = failed.
 static int StripRun(double budgetMs) {
+  if (g_stripPre) return StripRunSliced(budgetMs);   // [Rebase] StripPrebuild: units under StripFrameMs, grid loads one per slice
   g_sbc.slices++;
   if (!g_sbNext && !StripPrep()) { StripBgEnd(0); return 0; }   // grid half + scratch records, before any cell
   const int next = R9BuildSome(g_sbNext, budgetMs, &g_sbNoShape);
@@ -295,8 +298,10 @@ static void StripTick() {
   if (!g_isMain()) { InterlockedIncrement(&g_sbFromSim); return; }
   if (InterlockedCompareExchange(&g_sbPending, 2, 1) != 1) return;
   int ok = 0;
-  __try { ok = StripRun((double)g_sliceMs); }
+  const double t0 = g_now();
+  __try { ok = StripRun(g_stripPre ? (double)g_spFrameMs : (double)g_sliceMs); }
   __except (Fault("strip background", GetExceptionInformation())) { ok = 0; g_sbFails++; Log("RESULT FAIL R-9 background slice fault (damaged; do not save)"); }
+  if (g_stripPre) StripPreFrame(g_now() - t0);
   InterlockedExchange(&g_sbPending, ok && g_sbRun ? 1 : 0);
 }
 // Every Atlas reader of the strip's data, before it reads: hold until the strip is built. 0 ready, -1 the 30 s ceiling
@@ -318,6 +323,7 @@ static void StripBgQuit() {
   g_sbTileN = 0; ShFree();
   if (g_stripBg) Log("R-9 background counters at world quit: built %ld, failed %ld, holds %ld (%.2f ms), off the main thread %ld, height queries answered while pending %ld (waited %ld, %.2f ms)",
                      g_sbBuilt, g_sbFails, g_sbHolds, g_sbHoldMs, g_sbFromSim, g_shServed, g_shWaits, g_shWaitMs);
+  StripPreQuit();   // [Rebase] StripPrebuild: every strip built ahead is freed with the world
 }
 
 // ---- self-check (SelfCheckR9's fake world, rebase-strip-check.inl): background == gate, tiles pending until the end ----

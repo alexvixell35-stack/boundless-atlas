@@ -84,6 +84,7 @@ or replace it with the all-ON queue below once the steps land.
    `Strip cost:` line now carries `height queries answered while pending N` before `(background 1, ...)`; startup must
    show `StripBackground: 17 of 17 EA height-query call sites hooked`. Open [inferred]: bit-equality of EA's real ray on
    the scratch vs the finished record (sample heights at strip points pending vs built on a live slide).
+   **Prebuild 2026-12-04** (docs/022 §8.8.41, `[Rebase] StripPrebuild=0`, StripPrebuildMax=2, StripFrameMs=2): next slide's strip built ahead from camera / household edge distance, install in units under 2 ms per frame; `Strip cost:` appends `strip prebuilt hit N miss M, frame ms max X, build total ms T, prebuilt K (B bytes)`; offline only.
 
 9. **Parking cases 1 and 6: done** (branch `bugfix/park-save-tilelocal-1204`, docs/022 §8.8.29 item 1 "Parked objects in
    saves" / "Models and shapes at the out-of-world move"; native rebase 15; offline only). Case 1: with

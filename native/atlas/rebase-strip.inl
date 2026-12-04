@@ -198,20 +198,20 @@ static R9State g_r9;
 static const char* g_r9Why;
 
 // Slots that hold a wrapped cell after R-8 rotates by (sx, sz) cells: the source column or row left the grid.
-static int R9Plan(int cols, int rows, int dx, int dz, const int shift[2]) {
-  const int sx = dx / 256, sz = dz / 256; g_r9.n = 0;
+static int R9Plan(int cols, int rows, int dx, int dz, const int shift[2], R9State& st = g_r9) {   // st: StripPrebuild plans ahead
+  const int sx = dx / 256, sz = dz / 256; st.n = 0;
   for (int j = 0; j < rows; j++) for (int i = 0; i < cols; i++) {
     const int fi = i - sx, fj = j - sz;
     if (fi >= 0 && fi < cols && fj >= 0 && fj < rows) continue;
-    if (g_r9.n >= kR9Cap) return -1;
-    R9Cell& e = g_r9.c[g_r9.n++]; memset(&e, 0, sizeof e);
+    if (st.n >= kR9Cap) return -1;
+    R9Cell& e = st.c[st.n++]; memset(&e, 0, sizeof e);
     e.slot = j * cols + i; e.x = 256 * i; e.z = 256 * j;
     e.sx = e.x - (shift[0] + dx); e.sz = e.z - (shift[1] + dz);             // R-7 source frame after the step
     const int wi = ((fi % cols) + cols) % cols, wj = ((fj % rows) + rows) % rows;   // the cell that wraps in
     e.ox = 256 * wi + dx; e.oz = 256 * wj + dz;                            // its x / z after R-8's add
     e.osx = 256 * wi - shift[0]; e.osz = 256 * wj - shift[1];              // and its source
   }
-  return g_r9.n;
+  return st.n;
 }
 static bool R9InLeaving(int cols, int rows, int dx, int dz, int x, int z) {
   if (x < 0 || z < 0) return false;
@@ -232,6 +232,14 @@ static void SeaUndo(); static void SeaRunEnd(); static void SeaCounters(const ch
 static bool R9GridLive() { return !g_r9GridTest || g_r9gTest; }   // the grid half runs (live, or the grid self-check)
 
 static const char* GsR9Gate(const R9State& s);   // rebase-gaps.inl: [Rebase] StripReaders (G-627)
+// [Rebase] StripPrebuild (rebase-strip-pre.inl, docs/022 §8.8.41): the gate takes the strip built ahead for its step
+static int g_stripPre, g_spMax = 2, g_spFrameMs = 2;   // StripPrebuild, StripPrebuildMax, StripFrameMs
+static LONG g_spHit, g_spMiss; static volatile LONG g_spN;   // gate hits and misses, strips held now
+static int (*g_spGrid)(int* cols, int* rows);   // the live terrain cell grid (a fake in the self-check)
+struct StripPre;
+static StripPre* StripPreTake(int dx, int dz, const R9State& s);   // NULL: none ready for this step (a miss)
+static DWORD StripPreRes(StripPre* p, int i);                       // cell i's held resource, handed over
+static void StripPreDone(StripPre* p, int adopt);                   // adopt: its regions into g_r9g; then freed
 static int R9Gate(const Item* L, int nL, int dx, int dz, int oneWay) {
   g_r9.n = 0; g_r9.built = 0; g_r9Why = NULL;
   if (!g_stripBuild || !oneWay || !g_ttActive) return 0;
@@ -270,11 +278,13 @@ static int R9Gate(const Item* L, int nL, int dx, int dz, int oneWay) {
       if (!R9RegionPath(s.c[i].sx / (s.cols * 256), s.c[i].sz / (s.cols * 256), f) || GetFileAttributesW(f) == INVALID_FILE_ATTRIBUTES) R9_NO("r9-grid-source");
     }
   }
+  StripPre* pre = g_stripPre ? StripPreTake(dx, dz, s) : NULL;   // [Rebase] StripPrebuild: this step's strip, held ahead
   for (int i = 0; i < s.n; i++) {   // held before the first write, so no step after it can miss a resource
-    s.c[i].res = g_r9GetRes(s.c[i].sx, s.c[i].sz); s.c[i].ores = g_r9GetRes(s.c[i].osx, s.c[i].osz);
-    if (!s.c[i].res || !s.c[i].ores) { for (int k = 0; k <= i; k++) { g_r9Release(s.c[k].res); g_r9Release(s.c[k].ores); s.c[k].res = s.c[k].ores = 0; } R9_NO("r9-resource-load"); }
+    s.c[i].res = pre ? StripPreRes(pre, i) : g_r9GetRes(s.c[i].sx, s.c[i].sz); s.c[i].ores = g_r9GetRes(s.c[i].osx, s.c[i].osz);
+    if (!s.c[i].res || !s.c[i].ores) { for (int k = 0; k <= i; k++) { g_r9Release(s.c[k].res); g_r9Release(s.c[k].ores); s.c[k].res = s.c[k].ores = 0; } StripPreDone(pre, 0); R9_NO("r9-resource-load"); }
   }
-  { const char* gw = GsR9Gate(s); if (gw) { for (int k = 0; k < s.n; k++) { g_r9Release(s.c[k].res); g_r9Release(s.c[k].ores); s.c[k].res = s.c[k].ores = 0; } R9_NO(gw); } }   // G-627 (rebase-gaps.inl)
+  { const char* gw = GsR9Gate(s); if (gw) { for (int k = 0; k < s.n; k++) { g_r9Release(s.c[k].res); g_r9Release(s.c[k].ores); s.c[k].res = s.c[k].ores = 0; } StripPreDone(pre, 0); R9_NO(gw); } }   // G-627 (rebase-gaps.inl)
+  StripPreDone(pre, 1);   // its scratch TerrainData regions go to g_r9g (R9GridPrep loads only what is missing)
   g_r9Ready++;
   Log("R-9 plan: step (%d, %d), entered %d cells, sources %d/%d, lots in the leaving strip 0 (paged shells %d): ready", dx, dz, s.n, s.found, s.need, s.shells);
   return 1;

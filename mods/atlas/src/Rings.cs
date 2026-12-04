@@ -82,6 +82,8 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int FogTiles();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int FogTileAt(int i, int what);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void FogNext(int ok, int tx, int tz);
+        // [Rebase] StripPrebuild (docs/022 §8.8.41): this update's viewer points go to the strip direction pick (read only)
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void StripView();
     }
 
     public class RingsTask : Task
@@ -139,7 +141,7 @@ namespace Atlas
                 if ((live & 64) != 0) Rings.MapViewEdge();   // docs/066 PX-4: the hold follows the map view at once
                 if (++n % kPagerEvery == 0)
                 {
-                    if ((live & (2 | 32)) != 0) Rings.PagerUpdate(live);   // 32: docs/066 PX-2 / PX-4 read the same viewer points
+                    if ((live & (2 | 32 | 2048)) != 0) Rings.PagerUpdate(live);   // 32: docs/066 PX-2 / PX-4 read the same viewer points; 2048: StripPrebuild
                     Rings.CloudsUpdate(live);
                     Fog.Update(live);          // docs/022 §8.8.29 item 5: stages, clouded table, prefetch plan
                     Fog.CloudsUpdate(live);
@@ -292,7 +294,8 @@ namespace Atlas
                         RingsNative.Lot(lot.LotId, (int)Math.Floor(c.x), (int)Math.Floor(c.z), exempt.ContainsKey(lot.LotId) ? 1 : 0);
                     }
                 }
-                RingsNative.Commit(why);
+                if ((live & (2 | 32)) != 0) RingsNative.Commit(why);   // 2048 alone ([Rebase] StripPrebuild): viewer points only, no pager commit
+                if ((live & 2048) != 0) RingsNative.StripView();
             }
             catch (Exception e)
             {
