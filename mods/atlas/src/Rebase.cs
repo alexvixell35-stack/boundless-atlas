@@ -119,7 +119,7 @@ namespace Atlas
         {
             while (mRunning)
             {
-                try { Rebase.RunQueued(); Rebase.CensusTick(); }
+                try { Rebase.RunQueued(); Rebase.RegistryTick(); }
                 catch (Exception e) { Rebase.Say("RESULT FAIL command threw " + e.GetType().Name + ": " + e.Message); }
                 Simulator.Sleep(10);
             }
@@ -248,10 +248,14 @@ namespace Atlas
                 string why = SlideRefusal(dx, dz, true);
                 if (why != null) return Refuse(why);
             }
-            // §8.8.29 BlackLayerSkipMs: no black layer when the previous in-window part was under N ms (first slide: black)
+            // §8.8.29 NoBlackLayer: no black layer on the normal path (SplitRender on, HoldMain off: the camera and the
+            // in-view models move with the S commit; native logs 'Rd view:' for any in-view model that does not). The HoldMain
+            // path keeps it, with BlackLayerSkipMs (none when the previous in-window part was under N ms; first slide: black)
             int skipMs = (int)RebaseNative.Window(11);
-            bool useBlack = !(skipMs > 0 && sLastInWindowMs >= 0 && sLastInWindowMs < skipMs);
-            Say("hub: '" + text + "' black layer " + (useBlack ? "on" : "skipped (last in-window part " + sLastInWindowMs + " ms < " + skipMs + ")") + ", draining the route worker");
+            bool noBlack = (int)RebaseNative.Window(12) == 1, splitPath = (int)RebaseNative.Window(13) == 1;
+            bool useBlack = RebaseWalk.UseBlackLayer(noBlack, splitPath, skipMs, sLastInWindowMs);
+            sBlackNow = useBlack;
+            Say("hub: '" + text + "' black layer " + (useBlack ? "on" + (noBlack ? " (NoBlackLayer: HoldMain path)" : "") : noBlack && splitPath ? "off (NoBlackLayer, normal path)" : "skipped (last in-window part " + sLastInWindowMs + " ms < " + skipMs + ")") + ", draining the route worker");
             bool black = false;
             int r = -1;
             string tail = "";
@@ -270,7 +274,7 @@ namespace Atlas
                     // the native dry run first: its refusal names every unmapped holder; nothing is written
                     int c = RebaseNative.Slide(dx, dz, 1);
                     if (c != -11) return Refuse("native precheck (code " + c + ")");
-                    // Rd census in slices under the black layer: unclassified, refuse-class, unread statics, truncation or a
+                    // Rd census in slices (under the black layer when it is shown): unclassified, refuse-class, unread statics, truncation or a
                     // shift position in the dropped column keep the slide refused. The heap can change between slices, so the
                     // recorded shift holders and the set of live objects are checked again in this tick, right before the
                     // slide (no yield between here and the native call); a change restarts the census, three tries.
@@ -325,8 +329,9 @@ namespace Atlas
                 long t1 = ClockUs();
                 if (tIn >= 0) sLastInWindowMs = (int)((tIn - t0) / 1000);
                 // cost (§8.8.29): the in-window part (drain + native gate + in-window Rd), the black layer as shown
-                Say("Rd cost: in-window " + (tIn >= 0 ? ((tIn - t0) / 1000).ToString() : "-") + " ms, black layer " + (black ? ((t1 - t0) / 1000) + " ms" : "skipped")
-                    + ", registry " + (sCensus == null ? "none" : sCensus.HitRoots.Count + " root types, depth " + sCensus.HitDepth + ", census " + sCensusAgeLine()) + ", pending at commit 0 (LazyOutside not built)");
+                Say("Rd cost: in-window " + (tIn >= 0 ? ((tIn - t0) / 1000).ToString() : "-") + " ms, black layer " + (black ? ((t1 - t0) / 1000) + " ms" : useBlack ? "0 ms" : "0 ms (" + (noBlack && splitPath ? "NoBlackLayer" : "skipped") + ")")
+                    + ", registry " + (sRegLine ?? "none") + ", pending at commit 0 (LazyOutside not built)");
+                sBlackNow = true;
             }
             // -5: the binade or physics-root precheck (nothing written; allowed for a round trip on a 2048 m world)
             string line = r == 1 ? "RESULT PASS " + text + tail : r == 0 ? "RESULT FAIL " + text + tail : r == -99 ? "RESULT FAIL fault (damaged)"
@@ -393,6 +398,23 @@ namespace Atlas
                 catch (Exception) { }   // unreadable: left in place, the native precheck refuses if it is in the column
             }
             return SlideParkCore.Choose(b, pts, dx, dz);
+        }
+
+        // the Rd precheck (§8.8.29): would ParkSims or ParkObjects park this root in this slide? Mirrors their tests; an
+        // entity they then fail to park stays in the column and the native slide refuses it (safety net)
+        static bool WillPark(object r, float[] b, int dx, int dz)
+        {
+            Sim s = r as Sim;
+            if (s != null)
+            {
+                if (HouseholdScope(s)) return false;
+                Vector3 p = s.Position;
+                return SlideParkCore.Dropped(b, p.x, p.z, dx, dz) && s.Parent == null && !HouseboatGuard.Any(s, delegate(float x, float z) { return true; });
+            }
+            GameObject o = r as GameObject;
+            if (o == null || !ParkedCall()) return false;
+            Vector3 q = o.Position;
+            return SlideParkCore.Dropped(b, q.x, q.z, dx, dz) && ObjectAction(o) == SlideParkCore.ObjAction.Park;
         }
 
         // park every non-household Sim in the dropped column of (dx, dz); returns how many
@@ -789,64 +811,55 @@ namespace Atlas
         // spent two thirds of its 20 s cap in 758 yields of 8 ms slices and stopped at 236k objects (12-04).
         const int kSliceMs = 8, kBlackSliceMs = 50;
 
-        // ---- registry (§8.8.29, [Rebase] RdRegistry): a background census (world running, small slices) finds the root
-        // types and depth where non-leave script positions live; a slide walks only those (plus root types the census never
-        // saw). RdRegistry=2 also runs the full walk and compares (debug). No census yet: the full walk, which then serves
-        // as the census.
-        static RebaseWalk sCensus;
-        static long sCensusAtUs = -1;
+        // ---- registry (§8.8.29, [Rebase] RdRegistry): type metadata decides which roots, statics, fields and arrays can
+        // lead to a script position (RebaseWalk.CanReach); the registry walk skips the rest, so it equals the full walk on
+        // any heap, holders created at any time included. The subtype index is built in the background after a world
+        // loads (one assembly per tick) and again when an assembly loads. RdRegistry=2 also runs the full walk and compares.
         static int sLastInWindowMs = -1;
-        const int kCensusSliceMs = 4, kCensusEveryMs = 300000;
-        static string sCensusAgeLine() { return sCensusAtUs < 0 ? "-" : ((ClockUs() - sCensusAtUs) / 1000000) + " s old"; }
-        internal static void ForgetRegistry() { sCensus = null; sCensusAtUs = -1; sLastInWindowMs = -1; }
+        static bool sBlackNow = true;     // the walk slices: 50 ms under the black layer, 8 ms with the world on screen
+        static string sRegLine;           // the last registry walk, for the cost line
+        internal static void ForgetRegistry() { sLastInWindowMs = -1; sRegLine = null; sIndexedAsm = -1; }
 
-        internal static void CensusTick()
+        internal static void RegistryTick()
         {
             if (sQueued != null || !AtlasNative.Has(AtlasNative.kRebase)) return;
-            if ((int)RebaseNative.Window(10) == 0) return;
-            if (sCensus != null && ClockUs() - sCensusAtUs < (long)kCensusEveryMs * 1000) return;
-            float[] b = Box();
-            RebaseWalk w = new RebaseWalk();
-            w.X0 = b[0]; w.X1 = b[1]; w.Z0 = b[2]; w.Z1 = b[3]; w.Mode = 0;
-            w.BudgetMs = kCensusSliceMs; w.MaxTotalMs = 600000; w.NowUs = ClockUs;
-            // a queued command ends the census at its next slice (truncated: the old registry stays)
-            w.Yield = delegate { Simulator.Sleep(0); if (sQueued != null) w.MaxTotalMs = 0; };
-            w.Run(Roots(), RootScope, StaticTypes());
-            if (w.Truncated) { Say("Rd registry census: cut short (" + w.Ms + " ms), registry kept"); sCensusAtUs = ClockUs(); return; }
-            sCensus = w; sCensusAtUs = ClockUs();
-            Say("Rd registry census: " + w.HitRoots.Count + " root types with positions, depth " + w.HitDepth + ", root types seen " + w.RootTypes.Count + ", " + w.Line());
+            if (sIndexedAsm >= 0 || (int)RebaseNative.Window(10) == 0) return;   // later assembly loads: Index at the walk
+            long t = ClockUs();
+            RebaseWalk.Index(delegate { Simulator.Sleep(0); });
+            sIndexedAsm = AppDomain.CurrentDomain.GetAssemblies().Length;
+            Say("Rd registry: type index " + RebaseWalk.IndexedTypes + " types in " + ((ClockUs() - t) / 1000) + " ms (" + sIndexedAsm + " assemblies)");
         }
+        static int sIndexedAsm = -1;
 
-        // the slide's Rd: the registry walk when RdRegistry >= 1 and a census exists, else the full walk
+        // the slide's Rd: the registry walk when RdRegistry >= 1, else the full walk
         static RebaseWalk RdWalk(int dx, int dz, int mode, string what, bool record)
         {
             int reg = AtlasNative.Has(AtlasNative.kRebase) ? (int)RebaseNative.Window(10) : 0;
-            if (reg == 0 || sCensus == null)
-            {
-                RebaseWalk f = Walk(dx, dz, mode, what, record);
-                if (reg != 0 && !f.Truncated) { sCensus = f; sCensusAtUs = ClockUs(); }
-                return f;
-            }
-            RebaseWalk w = Walk(dx, dz, mode, what + " (registry)", record, RebaseWalk.RegistryRoots(Roots(), sCensus), RebaseWalk.RegistryStatics(StaticTypes(), sCensus), sCensus.HitDepth);
+            if (reg == 0) return Walk(dx, dz, mode, what, record);
+            List<object> all = Roots(); List<Type> st = StaticTypes();
+            List<object> roots = RebaseWalk.RegistryRoots(all); List<Type> statics = RebaseWalk.RegistryStatics(st);
+            RebaseWalk w = Walk(dx, dz, mode, what + " (registry)", record, roots, statics, true);
+            sRegLine = roots.Count + " of " + all.Count + " roots, " + statics.Count + " of " + st.Count + " static types, " + w.Objects + " objects";
             if (reg == 2)
             {
                 RebaseWalk full = Walk(dx, dz, mode, what + " (full, registry check)", record);
                 string d = RebaseWalk.Diff(full, w);
-                Say("Rd registry check: " + (d == null ? "equal" : "DIFF " + d));
-                if (d != null) { sCensus = full; sCensusAtUs = ClockUs(); return full; }   // the full walk is the authority
+                Say("Rd registry check: " + (d == null ? "equal" : "DIFF " + d) + " (registry " + w.Objects + " objects, full " + full.Objects + ")");
+                if (d != null) return full;   // the full walk is the authority
             }
             return w;
         }
         static RebaseWalk Walk(int dx, int dz, int mode, string what) { return Walk(dx, dz, mode, what, false); }
-        static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record) { return Walk(dx, dz, mode, what, record, Roots(), StaticTypes(), int.MaxValue); }
-        static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record, List<object> roots, List<Type> statics, int maxDepth)
+        static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record) { return Walk(dx, dz, mode, what, record, Roots(), StaticTypes(), false); }
+        static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record, List<object> roots, List<Type> statics, bool prune)
         {
             float[] b = Box();
             RebaseWalk w = new RebaseWalk();
             bool dry = what == "dry run";
             w.X0 = b[0]; w.X1 = b[1]; w.Z0 = b[2]; w.Z1 = b[3]; w.Dx = dx; w.Dz = dz; w.Mode = mode;
-            w.Record = record; w.BudgetMs = dry ? kSliceMs : kBlackSliceMs; w.MaxTotalMs = dry ? 120000 : 60000;
-            w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); }; w.MaxDepth = maxDepth;
+            w.Record = record; w.BudgetMs = dry || !sBlackNow ? kSliceMs : kBlackSliceMs; w.MaxTotalMs = dry ? 120000 : 60000;
+            w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); }; w.Prune = prune;
+            if (record) w.Parking = delegate(object r) { return WillPark(r, b, dx, dz); };   // the one-way precheck: entities parked right before the slide
             w.Run(roots, RootScope, statics);
             Say("pass Rd " + what + " (script half): " + w.Line());
             int n = 0;
@@ -854,7 +867,7 @@ namespace Atlas
             {
                 if (++n > 200) { Say("Rd row: and " + (w.Rows.Count - 200) + " more keys"); break; }   // every key the census saw (25 on SV 12-04)
                 Say("Rd row: " + r.Kind.ToString().ToLowerInvariant() + " " + r.Key + " hits " + r.Hits + " (household scope " + r.Household + ", dropped column " + r.Dropped
-                    + ", inexact " + r.Inexact + ") first (" + r.X + ", " + r.Z + ")");
+                    + (r.Parked > 0 ? ", parked " + r.Parked : "") + ", inexact " + r.Inexact + ") first (" + r.X + ", " + r.Z + ")");
             }
             return w;
         }

@@ -19,7 +19,10 @@ static LONG g_rFromSim;                  // R-set code entered on a thread other
 static LONG g_rDone, g_rRetried, g_rDamaged;
 static bool RealIsMain() { return GetCurrentThreadId() == RD(kMainIdP); }
 static bool (*g_isMain)() = RealIsMain;
-struct SplitCost { double sSimMs, sMainMs, rMs, rFirstMs, holdMs, uhMs; int rFrames, rChunks, rModels, rMis, rInView, rFrustum; LONG f0; };
+struct SplitCost { double sSimMs, sMainMs, rMs, rFirstMs, holdMs, uhMs; int rFrames, rChunks, rModels, rMis, rInView, rFrustum; LONG f0;
+  LONG camFrame; int viewLate; float viewNear; };   // §8.8.29 'Rd view': the S main job's frame, in-view models written later
+// §8.8.29 item 5 (NoBlackLayer): without a frustum (view test off), "in view" = within this many metres of the camera point
+static const float kViewM = 150.0f;
 static SplitCost g_sc;
 static float g_camX, g_camZ;             // the camera point the R-set sorts by (slot +0x650 of the first controller [inferred])
 static int g_rRes;
@@ -106,6 +109,9 @@ static void SplitEnd(const char* why) {
   Log("split R done: %s, models %d (in view %d, frustum %s), chunks %d over %d frames, %.2f ms (first %.2f ms, effects + fog %.2f ms), retried %ld, mismatches %d, R from sim %ld",
       why ? why : "ok", g_sc.rModels, g_sc.rInView, g_sc.rFrustum ? "yes" : "no", g_sc.rChunks, g_sc.rFrames, g_sc.rMs, g_sc.rFirstMs, g_sc.uhMs, g_rRetried, g_sc.rMis, g_rFromSim);
   g_rDone++;
+  if (g_r.nDirs == 1)
+    Log("Rd view: %d in-view models not moved in the commit frame (camera in the S job of frame %ld, first R chunk at frame %ld, nearest %.0f m; in view = %s)",
+        g_sc.viewLate, g_sc.camFrame, g_sc.f0, g_sc.viewNear < 0 ? 0.0f : g_sc.viewNear, g_sc.rFrustum ? "frustum" : "within 150 m of the camera");
   if (g_rWait) SplitKeepList();   // the waiting gate prints the cost line and frees the run
   else { CostLine(g_rRes); free(g_r.items[PS_V]); FreeRun(); }
   g_passMask = (1 << PS_N) - 1;
@@ -152,6 +158,10 @@ static void SplitStep() {
     g_camX = g_camZ = 0;   // the camera slid with the S-set: its point now is the new frame's
     { const DWORD cs = RD(g_rCamPP), glue = cs ? RD(cs + 0x14) : 0, c = glue ? RD(glue + 0x94) : 0;
       if (c && RD(c) == kCamVt) { g_camX = RF(c + 0x650); g_camZ = RF(c + 0x658); } }
+    // the models' ox / oz are gate (old-frame) values: compare them with the camera in the same frame (a one-way slide's
+    // camera already moved by the step, unless the run left it unshifted)
+    if (r.nDirs == 1 && !r.camSkip) { g_camX -= r.d[0][0]; g_camZ -= r.d[0][1]; }
+    g_sc.rChunks = 0; g_sc.rMis = 0; g_sc.viewLate = 0; g_sc.viewNear = -1;
     g_sc.rInView = SplitOrder(v, nV);
     r.items[PS_V] = v; r.n[PS_V] = nV; g_sc.rModels = nV;
     r.dir = r.step = r.cursor = 0; r.done = 0; r.abortWhy = NULL;
@@ -173,6 +183,17 @@ static void SplitStep() {
     if (hi > covered) covered = hi;
   }
   if (g_sc.rChunks == 1) g_sc.rFirstMs = g_now() - t;
+  // §8.8.29: every R chunk runs at a frame-begin after the S main job's frame (the remote-call job runs at frame step 4,
+  // before Renderer_BeginFrame; the hook is the loop's first call), so a one-way slide's in-view models are counted here
+  if (r.nDirs == 1 && d0 == 0)
+    for (int i = c0; i < (r.dir == 0 ? r.cursor : r.n[PS_V]); i++) {
+      const Item& it = r.items[PS_V][i];
+      if (!In(r.win[0], Flt(it.ox), Flt(it.oz))) continue;
+      const float ax = Flt(it.ox) - g_camX, az = Flt(it.oz) - g_camZ, dd = sqrtf(ax * ax + az * az);
+      if (g_sc.rFrustum ? i >= g_sc.rInView : dd >= kViewM) continue;   // SplitOrder put the frustum's models first
+      g_sc.viewLate++;
+      if (g_sc.viewNear < 0 || dd < g_sc.viewNear) g_sc.viewNear = dd;
+    }
   if (r.abortWhy) { SplitEnd(r.abortWhy); return; }   // UH-6 / UH-5 shapes changed under us: unknown state, damaged
   if (g_rWait) {   // HoldFallback: triggers 1, 2, 4 after every chunk, 3 at the end
     int f = g_sc.rMis || FbForced(1) ? 1 : g_rFromSim != g_rFromSim0 || FbForced(2) ? 2 : (g_park && !g_park->idle) || MonoBusy() || FbForced(4) ? 4 : 0;
@@ -230,6 +251,7 @@ static int SplitDriveS() {
     r.dir = r.step = r.cursor = 0; InterlockedExchange(&r.done, 0);
     g_passMask = kSplitMainPasses; g_sliceMs = 0;
     t = g_now(); d = Drive(); g_sc.sMainMs = g_now() - t;
+    g_sc.camFrame = g_lastFrame;   // the main thread's frame when it took the S job (pass L: the camera)
     g_sliceMs = sliceMs;
   }
   g_passMask = (1 << PS_N) - 1;
