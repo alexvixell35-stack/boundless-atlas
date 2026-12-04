@@ -37,6 +37,14 @@ const mutants: [string, string, string][] = [
   ['if (!Valid(r, cols, rows) || dx % 256 || dz % 256) return -2;', 'if (!Valid(r, cols, rows + 8) || dx % 256 || dz % 256) return -2;', 'strip plan: a rectangle past the last row planned'],
   ['return Has(r, i, j) && !Has(r, i + dx / 256, j + dz / 256);', 'return Has(r, i, j) && !Has(r, i - dx / 256, j - dz / 256);', 'leaving strip: the entered side taken for the leaving side'],
   ['return Has(r, i, j) && !Has(r, i + dx / 256, j + dz / 256);', 'return !Has(r, i + dx / 256, j + dz / 256);', 'leaving strip: cells of other slots leave'],
+  ['return i < cols && j < rows ? tab[2 * (j * cols + i) + axis] : 0;', 'return i < cols && j < rows ? tab[2 * (j * cols + i)] + 0 * axis : 0;', 'site H: the x extra given for z'],
+  ['return i < cols && j < rows ? tab[2 * (j * cols + i) + axis] : 0;', 'return i < cols && j < rows + 1 ? tab[2 * (j * cols + i) + axis] : 0;', 'site H: a row past the grid read'],
+  ['return i < cols && j < rows ? tab[2 * (j * cols + i) + axis] : 0;', 'return i < cols + 1 && j < rows ? tab[2 * (j * cols + i) + axis] : 0;', 'site H: a column past the grid read (the next row\'s first cell)'],
+  ['const int i = x >> 8, j = z >> 8;\n  return i < cols', 'const int i = x >> 8, j = z >> 9;\n  return i < cols', 'site H: 512 m rows'],
+  ['{ tab[2 * (j * cols + i)] += dx; tab[2 * (j * cols + i) + 1] += dz; }', '{ tab[2 * (j * cols + i)] = dx; tab[2 * (j * cols + i) + 1] += dz; }', 'slot extra: a second step replaces the first'],
+  ['{ tab[2 * (j * cols + i)] += dx; tab[2 * (j * cols + i) + 1] += dz; }', '{ tab[2 * (j * cols + i)] += dx; tab[2 * (j * cols + i) + 1] += dx + 0 * dz; }', 'slot extra: the x step added to z'],
+  ['if (tab[2 * (j * cols + i)] != *ex || tab[2 * (j * cols + i) + 1] != *ez) return false;', 'if (tab[2 * (j * cols + i)] != *ex) return false;', 'slot extra: a rectangle mixed on z passes as one slot'],
+  ['*ez = tab[2 * (r.j0 * cols + r.i0) + 1];', '*ez = tab[2 * (r.j0 * cols + r.i0)];', 'slot extra: the x extra taken for z'],
 ];
 
 const out = join(dir, 'out');

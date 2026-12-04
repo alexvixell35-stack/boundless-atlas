@@ -72,4 +72,28 @@ inline bool InLeaving(const Rect& r, int dx, int dz, int x, int z) {
   return Has(r, i, j) && !Has(r, i + dx / 256, j + dz / 256);
 }
 
+// ---- site H per cell (blocker 4) ----
+// R-8's site H subtracts one terrain shift for every cell. Once a slot slides alone, the content of its cells stands
+// shifted by the whole grid's shift plus an extra of that slot. tab: 2 ints per cell (extra x, extra z, metres), row
+// by row; NULL until a slot first moves alone, so a single window never reads it and site H is as before.
+// (x, z): a point of the cell in metres (site H has the cell's centre). 0 without a table or outside the grid.
+inline int ShiftAt(const int* tab, int cols, int rows, int x, int z, int axis) {
+  if (!tab || x < 0 || z < 0) return 0;
+  const int i = x >> 8, j = z >> 8;
+  return i < cols && j < rows ? tab[2 * (j * cols + i) + axis] : 0;
+}
+// a masked step of (dx, dz) metres: every cell of the slot's rectangle, and only those
+inline void ShiftAdd(int* tab, int cols, const Rect& r, int dx, int dz) {
+  for (int j = r.j0; j < r.j1; j++) for (int i = r.i0; i < r.i1; i++) { tab[2 * (j * cols + i)] += dx; tab[2 * (j * cols + i) + 1] += dz; }
+}
+// One slot, one extra: true and (*ex, *ez) when every cell of r holds the same extra. A rectangle that mixes two is
+// not one slot (the strip plan's shift would be wrong for part of it): the gate refuses it.
+inline bool ShiftOf(const int* tab, int cols, const Rect& r, int* ex, int* ez) {
+  *ex = *ez = 0;
+  if (!tab) return true;
+  *ex = tab[2 * (r.j0 * cols + r.i0)]; *ez = tab[2 * (r.j0 * cols + r.i0) + 1];
+  for (int j = r.j0; j < r.j1; j++) for (int i = r.i0; i < r.i1; i++) if (tab[2 * (j * cols + i)] != *ex || tab[2 * (j * cols + i) + 1] != *ez) return false;
+  return true;
+}
+
 }   // namespace mwm

@@ -148,7 +148,9 @@ static void __stdcall R7Site(DWORD* img, int site) {
   if (s.sum == 2) {   // H: the stack copies of the centre minus the terrain shift (esp of the site = pushad image + 4)
     const DWORD sp = img[RI_ESP] + 4;
     if (g_ttShift[0] || g_ttShift[1]) g_r7Src++;
-    img[RI_ECX] = RD(sp + 0x24) - (DWORD)g_ttShift[1]; img[RI_EDX] = RD(sp + 0x2C) - (DWORD)g_ttShift[0];
+    // MW-2: minus the extra of the cell's slot, looked up by the centre (0 for every cell until a slot slides alone)
+    const int cz = (int)RD(sp + 0x24), cx = (int)RD(sp + 0x2C);
+    img[RI_ECX] = (DWORD)cz - (DWORD)g_ttShift[1] - (DWORD)MkExtra(cx, cz, 1); img[RI_EDX] = (DWORD)cx - (DWORD)g_ttShift[0] - (DWORD)MkExtra(cx, cz, 0);
     return;
   }
   if (s.owner != RI_NONE && img[s.owner] != g_r7Owner) { g_r7Owner = img[s.owner]; g_r7OwnerSeen++; }

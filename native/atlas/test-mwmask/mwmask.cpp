@@ -158,9 +158,47 @@ static void StripTests() {
       "strip plan: no step enters nothing, a step past the width enters every cell; a negative point never leaves");
 }
 
+static void ShiftTests() {
+  const int cols = 6, rows = 5;
+  int tab[2 * 6 * 7];   // two rows past the grid, filled with a marker a read past the grid would return
+  for (int i = 0; i < 2 * 6 * 7; i++) tab[i] = i < 2 * cols * rows ? 0 : 777;
+  Chk(mwm::ShiftAt(NULL, cols, rows, 300, 300, 0) == 0 && mwm::ShiftAt(NULL, cols, rows, 300, 300, 1) == 0, "site H: no table (a single window) = no extra");
+  mwm::Rect r = { 1, 2, 4, 4 }, other = { 4, 0, 6, 2 };
+  mwm::ShiftAdd(tab, cols, r, 256, -512);
+  bool in = true, out = true;
+  for (int j = 0; j < rows; j++) for (int i = 0; i < cols; i++) {
+    const int x = 256 * i + 128, z = 256 * j + 128, ex = mwm::ShiftAt(tab, cols, rows, x, z, 0), ez = mwm::ShiftAt(tab, cols, rows, x, z, 1);
+    if (mwm::Has(r, i, j)) in &= ex == 256 && ez == -512 && mwm::ShiftAt(tab, cols, rows, 256 * i, 256 * j + 255, 0) == 256; else out &= ex == 0 && ez == 0;
+  }
+  Chk(in, "site H: every cell of the slot's rectangle gives the slot's extra, x and z apart, at any point of the cell");
+  Chk(out, "site H: no cell outside the rectangle gets an extra");
+  Chk(mwm::ShiftAt(tab, cols, rows, -1, 600, 0) == 0 && mwm::ShiftAt(tab, cols, rows, 600, -1, 1) == 0 && mwm::ShiftAt(tab, cols, rows, 256 * cols, 600, 0) == 0
+      && mwm::ShiftAt(tab, cols, rows, 300, 256 * rows + 10, 0) == 0 && mwm::ShiftAt(tab, cols, rows, 300, 256 * rows + 10, 1) == 0, "site H: a centre outside the grid (negative or past it) gets no extra");
+  // the key site: centre - whole-grid shift - the cell's extra
+  const int shift[2] = { 512, 0 }, cx = 256 * 2 + 128, cz = 256 * 3 + 128;
+  Chk(cx - shift[0] - mwm::ShiftAt(tab, cols, rows, cx, cz, 0) == 256 * 2 + 128 - 768 && cz - shift[1] - mwm::ShiftAt(tab, cols, rows, cx, cz, 1) == 256 * 3 + 128 + 512, "site H: centre - grid shift - the cell's extra");
+  int ex = 9, ez = 9;
+  Chk(mwm::ShiftOf(tab, cols, r, &ex, &ez) && ex == 256 && ez == -512 && mwm::ShiftOf(tab, cols, other, &ex, &ez) && ex == 0 && ez == 0, "slot extra: one value over the slot's rectangle");
+  mwm::Rect mixed = { 0, 2, 2, 3 }, mixedZ = { 1, 1, 2, 3 };
+  Chk(!mwm::ShiftOf(tab, cols, mixed, &ex, &ez) && !mwm::ShiftOf(tab, cols, mixedZ, &ex, &ez), "slot extra: a rectangle over two slots is refused");
+  ex = ez = 9;
+  Chk(mwm::ShiftOf(NULL, cols, mixed, &ex, &ez) && ex == 0 && ez == 0, "slot extra: no table = 0");
+  mwm::ShiftAdd(tab, cols, r, 256, 256); mwm::ShiftAdd(tab, cols, other, -256, 0);
+  Chk(mwm::ShiftOf(tab, cols, r, &ex, &ez) && ex == 512 && ez == -256 && mwm::ShiftOf(tab, cols, other, &ex, &ez) && ex == -256 && ez == 0, "slot extra: steps add up, each slot its own");
+  mwm::ShiftAdd(tab, cols, r, -512, 256); mwm::ShiftAdd(tab, cols, other, 256, 0);
+  bool zero = true; for (int i = 0; i < 2 * cols * rows; i++) zero &= tab[i] == 0;
+  Chk(zero, "slot extra: the steps back leave an empty table");
+  mwm::Rect left = { 0, 1, 2, 3 }; mwm::ShiftAdd(tab, cols, left, 256, 256);
+  Chk(mwm::ShiftAt(tab, cols, rows, 256 * cols + 5, 10, 0) == 0 && mwm::ShiftAt(tab, cols, rows, 256 * cols + 5, 10, 1) == 0 && mwm::ShiftAt(tab, cols, rows, 5, 256 + 10, 0) == 256,
+      "site H: a centre one column past the grid does not read the next row's first cell");
+  mwm::Rect one = { 0, 1, 1, 2 }, pair = { 0, 1, 2, 2 }; mwm::ShiftAdd(tab, cols, one, 0, 256);
+  Chk(!mwm::ShiftOf(tab, cols, pair, &ex, &ez) && mwm::ShiftOf(tab, cols, one, &ex, &ez) && ex == 256 && ez == 512, "slot extra: two cells that differ on z only are not one slot");
+}
+
 int main() {
   RotTests();
   StripTests();
+  ShiftTests();
   printf("mwmask self-check: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
   return g_fails ? 1 : 0;
 }

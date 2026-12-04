@@ -822,6 +822,27 @@ static bool ShapeOneWay(DWORD realm, DWORD s) { if (!g_r.oneWay) return false; S
 
 static int PassAt(int dir, int step) { return dir == 0 ? step : PS_N - 1 - step; }
 
+// MW-2 (docs/049 §6.1, mwmaskcore.h): the extra terrain shift of slots that slid alone, per terrain cell. NULL in a
+// single window (no masked slide has run): site H then subtracts the one whole-grid shift, as before. MkHReset (with
+// the terrain shift, TtReset) only hides the table: a key site on another thread may still hold the pointer, so the
+// buffer is freed by the next MkHMake, a world later.
+static int* volatile g_mkH; static int* g_mkHBuf; static int g_mkHCols, g_mkHRows;
+static int MkExtra(int cx, int cz, int axis) { const int* t = g_mkH; return mwm::ShiftAt(t, g_mkHCols, g_mkHRows, cx, cz, axis); }
+static void MkHReset() { g_mkH = NULL; }
+// 1: the table of this grid is live (made or kept); 0: no memory, or a live table of another grid (reset first)
+static int MkHMake(int cols, int rows) {
+  if (g_mkH) return g_mkHCols == cols && g_mkHRows == rows;
+  if (cols <= 0 || rows <= 0) return 0;
+  int* t = (int*)calloc((size_t)cols * rows * 2, sizeof(int)); if (!t) return 0;
+  free(g_mkHBuf); g_mkHBuf = t; g_mkHCols = cols; g_mkHRows = rows; g_mkH = t;
+  return 1;
+}
+// the table half of a masked step: the slot's cells stand (dx, dz) metres further. 0 = no table (nothing added)
+static int MkShiftStep(int cols, int rows, const mwm::Rect& r, int dx, int dz) {
+  if (!mwm::Valid(r, cols, rows) || !MkHMake(cols, rows)) return 0;
+  mwm::ShiftAdd(g_mkHBuf, cols, r, dx, dz);
+  return 1;
+}
 #include "rebase-r7.inl"
 // §8.8.37: objects outside lots parked by the script half (GameObject.RemoveFromWorld: InWorld off and hidden flags only,
 // the object, its scene model and its physics shape stay in EA's lists and are shifted as usual). Their items leave the
@@ -4052,6 +4073,7 @@ static void RbScopeKeep(SelfCheckScope& sc) {
   SC_KEEP(sc, g_tlOn); SC_KEEP(sc, g_tlComplete); SC_KEEP(sc, g_tlSet); SC_KEEP(sc, g_tlId); SC_KEEP(sc, g_tlCap); SC_KEEP(sc, g_tlN); SC_KEEP(sc, g_tlDel); SC_KEEP(sc, g_tlFull);   // G-690
   SC_DRIVEN(sc, g_tlAdds); SC_DRIVEN(sc, g_tlDels); SC_DRIVEN(sc, g_tlScans); SC_DRIVEN(sc, g_tlHit); SC_DRIVEN(sc, g_tlHitN); SC_DRIVEN(sc, g_tlTasks); SC_DRIVEN(sc, g_tlFrames); SC_DRIVEN(sc, g_tlBad); SC_DRIVEN(sc, g_tlYielded);
   SC_DRIVEN(sc, g_tlSl); SC_DRIVEN(sc, g_tlSlN); SC_DRIVEN(sc, g_tlSlCap); SC_DRIVEN(sc, g_tlSlK); SC_DRIVEN(sc, g_tlSlTasks); SC_DRIVEN(sc, g_tlLook); SC_DRIVEN(sc, g_tlUnkHits); SC_DRIVEN(sc, g_tlBack);
+  SC_KEEP(sc, g_mkH); SC_KEEP(sc, g_mkHBuf); SC_KEEP(sc, g_mkHCols); SC_KEEP(sc, g_mkHRows);   // MW-2
   SC_KEEP(sc, g_split); SC_KEEP(sc, g_holdFb); SC_KEEP(sc, g_forceFb); SC_KEEP(sc, g_r9Pack); SC_KEEP(sc, g_r9Proven); SC_KEEP(sc, g_r9NoWorld); SC_KEEP(sc, g_wrBridgesSeen); SC_KEEP(sc, g_rFromSim);
   SC_KEEP(sc, g_rFromSim0); SC_KEEP(sc, g_verbose); SC_KEEP(sc, g_quiet); SC_KEEP(sc, g_inferred); SC_KEEP(sc, g_now); SC_KEEP(sc, g_reinsert);
   SC_KEEP(sc, g_lotMoved); SC_KEEP(sc, g_lockEnter); SC_KEEP(sc, g_lockLeave); SC_KEEP(sc, g_beforeL); SC_KEEP(sc, g_afterL); SC_KEEP(sc, g_frame);

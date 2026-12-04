@@ -57,4 +57,34 @@ static void SelfCheckMask() {
     Chk(bound, "mask: every entered place lies inside the slot's rectangle (EA's builders are asked by the slot's place only)");
     Chk(lv, "mask: the leaving strip of the whole grid = R9InLeaving");
     free(st); free(c); }
+  // ---- blocker 4: site H per cell, through the site's own body (R7Site, entry 7) ----
+  { int* const h0 = g_mkH; int* const b0 = g_mkHBuf; const int c0 = g_mkHCols, r0 = g_mkHRows, s0 = g_ttShift[0], s1 = g_ttShift[1];
+    const LONG src0 = g_r7Src, calls0 = g_r7Calls[7];
+    g_mkH = NULL; g_mkHBuf = NULL; g_ttShift[0] = 512; g_ttShift[1] = -256;
+    DWORD stack[16] = { 0 }, img[8] = { 0 };
+    auto H = [&](int cx, int cz, int* x, int* z) {   // the stack copies of the centre, as the site finds them
+      stack[0x24 / 4] = (DWORD)cz; stack[0x2C / 4] = (DWORD)cx; img[RI_ESP] = (DWORD)(DWORD_PTR)stack - 4;
+      R7Site(img, 7); *x = (int)img[RI_EDX]; *z = (int)img[RI_ECX]; };
+    int x, z; bool plain = true, in = true, out = true;
+    for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) { H(256 * i + 128, 256 * j + 128, &x, &z); plain &= x == 256 * i + 128 - 512 && z == 256 * j + 128 + 256; }
+    Chk(plain && !g_mkH, "mask: site H without a slot table subtracts the one terrain shift, as before");
+    const mwm::Rect r = { 1, 1, 3, 3 }, big = { 0, 0, 5, 4 };
+    Chk(!MkShiftStep(4, 4, big, 256, 0) && !g_mkH, "mask: a rectangle outside the grid makes no table");
+    Chk(MkShiftStep(4, 4, r, 256, -512) == 1 && g_mkH && MkShiftStep(4, 4, r, 256, 0) == 1, "mask: a slot's steps make the table and add up");
+    for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) {
+      H(256 * i + 128, 256 * j + 128, &x, &z);
+      if (mwm::Has(r, i, j)) in &= x == 256 * i + 128 - 512 - 512 && z == 256 * j + 128 + 256 + 512; else out &= x == 256 * i + 128 - 512 && z == 256 * j + 128 + 256;
+    }
+    Chk(in, "mask: site H in a slot that slid alone subtracts the terrain shift and the slot's extra");
+    Chk(out, "mask: site H outside that slot is unchanged");
+    H(-128, 300, &x, &z); const bool neg = x == -128 - 512 && z == 300 + 256;
+    H(300, 256 * 4 + 128, &x, &z);
+    Chk(neg && x == 300 - 512 && z == 256 * 4 + 128 + 256, "mask: a centre outside the grid gets no extra");
+    int ex = 0, ez = 0; const mwm::Rect two = { 0, 1, 2, 2 };
+    Chk(mwm::ShiftOf(g_mkH, 4, r, &ex, &ez) && ex == 512 && ez == -512 && !mwm::ShiftOf(g_mkH, 4, two, &ex, &ez), "mask: one extra per slot; a rectangle over two slots is not one slot");
+    Chk(!MkShiftStep(8, 8, r, 256, 0), "mask: a live table of another grid is not replaced (reset first)");
+    MkHReset(); H(256 + 128, 256 + 128, &x, &z);
+    Chk(!g_mkH && x == 256 + 128 - 512 && z == 256 + 128 + 256, "mask: the reset (with the terrain shift) hides the table");
+    Chk(MkShiftStep(8, 8, r, 0, 256) == 1 && g_mkHCols == 8 && mwm::ShiftAt(g_mkH, 8, 8, 300, 300, 1) == 256 && mwm::ShiftAt(g_mkH, 8, 8, 300, 300, 0) == 0, "mask: after a reset the next grid gets a new, empty table");
+    free(g_mkHBuf); g_mkH = h0; g_mkHBuf = b0; g_mkHCols = c0; g_mkHRows = r0; g_ttShift[0] = s0; g_ttShift[1] = s1; g_r7Src = src0; g_r7Calls[7] = calls0; }
 }

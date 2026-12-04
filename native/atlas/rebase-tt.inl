@@ -338,6 +338,7 @@ static void TtCounters(const char* when) {
 static void TtReset(const char* why) {
   if (g_ttShift[0] || g_ttShift[1]) Log("R-8: terrain shift (%d, %d) reset at %s", g_ttShift[0], g_ttShift[1], why);
   g_ttShift[0] = g_ttShift[1] = 0; g_ttActive = 0;
+  MkHReset();   // MW-2: the slots' extras go with the shift they add to
   if (g_hmUnloads || g_hmCeil) Log("R-8 heights counters at %s: unloads %ld, commits %ld, parked %ld, freed %ld, ceiling %ld, still parked %d", why, g_hmUnloads, g_hmCommits, g_hmParked, g_hmFreed, g_hmCeil, g_nHmPark);
   TtParkSweep(g_hmWm, why); g_hmWm = 0;   // the script's world quit runs before EA's teardown: shapes still there keep it parked
 }
