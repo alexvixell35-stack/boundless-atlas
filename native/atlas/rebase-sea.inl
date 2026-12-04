@@ -52,6 +52,13 @@ static int SeaBuildSet(const char* when) {
   if (bad) Log("sea %s: %d of %d tiles not rebuilt", when, bad, g_seaN);
   return bad;
 }
+// MW-2: is the ground under a main tile the armed slot's? (the tile's centre in the slot's cells, counted from the
+// world's corner WM+0xB4 / +0xB8). Without a mask for part of the grid every tile's ground moves, as before.
+static bool SeaInSlot(DWORD t, DWORD wm) {
+  if (!MkPart()) return true;
+  const float cx = (RF(t + 0x220) + RF(t + 0x228)) * 0.5f - RF(wm + 0xB4), cz = (RF(t + 0x224) + RF(t + 0x22C)) * 0.5f - RF(wm + 0xB8);
+  return cx >= 256.0f * g_mk.r.i0 && cx < 256.0f * g_mk.r.i1 && cz >= 256.0f * g_mk.r.j0 && cz < 256.0f * g_mk.r.j1;
+}
 // After the R-9 step (terrain, R-8 tables and cells at their new place): d = the terrain shift of this slide.
 // 1 done (or nothing to do), 0 a tile rebuild failed (the step fails; the rollback rebuilds the set again).
 static int SeaStep(float dx, float dz) {
@@ -60,14 +67,17 @@ static int SeaStep(float dx, float dz) {
   DWORD vb = 0; const int n = SeaTiles(&vb); if (n <= 0) return 1;
   const double t0 = g_now();
   int* cnt = (int*)calloc(n, sizeof(int)); if (!cnt) { Log("sea step: out of memory"); return 0; }
-  const DWORD* t = (const DWORD*)(DWORD_PTR)vb; int out = 0;
+  const DWORD* t = (const DWORD*)(DWORD_PTR)vb; int out = 0; const DWORD wm = SeaWm();
   for (int i = 0; i < n; i++) cnt[i] = (int)RD(t[i] + 0x2EC0);   // G+0: the tile's vertex count before the step
   for (int i = 0; i < n; i++) {
     const DWORD a = t[i]; bool need = SEA_HZ(a) || cnt[i] > 0;   // horizon tiles always; a tile with water now
+    // MW-2: one slot slid alone: the ground under another slot's tile did not move, so that tile stays as it is (the
+    // horizon tiles are still rebuilt: a slot may reach the world's edge)
+    if (!SEA_HZ(a) && !SeaInSlot(a, wm)) { out += SeaRectOut(a); continue; }
     if (!need) {
       int src = -1;
       for (int j = 0; j < n && src < 0; j++) {
-        const DWORD s = t[j]; if (SEA_HZ(s)) continue;
+        const DWORD s = t[j]; if (SEA_HZ(s) || !SeaInSlot(s, wm)) continue;   // a source in another slot is no source: the tile is in the slot's entering strip
         bool eq = true; for (int k = 0; k < 4 && eq; k++) { const float e = RF(s + 0x220 + 4 * k) + (k & 1 ? dz : dx) - RF(a + 0x220 + 4 * k); eq = e < 0.01f && e > -0.01f; }
         if (eq) src = j;
       }

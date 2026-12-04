@@ -37,6 +37,21 @@ static void SelfCheckSea() {
   g_seaFkN = 0; Chk(SeaStep(-256, 0) == 1 && SeaFkHas(T[0]) && SeaFkHas(T[1]) && !SeaFkHas(T[2]) && SeaFkHas(T[3]) && SeaFkHas(T[4]) && g_seaN == 4,
       "sea step: a -256 m slide rebuilds the tile water moves into on the other side and the entering tile 3, not tile 2");
   SeaRunEnd();
+  { // MW-2: with a mask for part of the grid only the armed slot's ground moved
+    const MkState m0 = g_mk; const int f0 = g_mkForce; g_mkForce = 0;
+    const mwm::Rect all4 = { 0, 0, 4, 1 }, west = { 0, 0, 2, 1 }, east = { 2, 0, 4, 1 };
+    g_mk.slot = 1; g_mk.cols = 8; g_mk.rows = 8; g_mk.r = all4; g_seaFkN = 0;
+    Chk(SeaStep(256, 0) == 1 && g_seaN == 4 && SeaFkHas(T[0]) && SeaFkHas(T[1]) && SeaFkHas(T[2]) && SeaFkHas(T[4]) && !SeaFkHas(T[3]),
+        "mask sea: a slot that holds every tile rebuilds what the whole window rebuilds");
+    SeaRunEnd(); g_mk.r = west; g_seaFkN = 0;
+    Chk(SeaStep(256, 0) == 1 && g_seaN == 3 && SeaFkHas(T[0]) && SeaFkHas(T[1]) && SeaFkHas(T[4]) && !SeaFkHas(T[2]) && !SeaFkHas(T[3]),
+        "mask sea: the west slot's step rebuilds its entering tile, its tile with water and the horizon; no tile of the other slot");
+    g_seaFkN = 0; SeaUndo();
+    Chk(g_seaFkN == 3 && !SeaFkHas(T[2]), "mask sea: the rollback rebuilds the same three tiles");
+    g_mk.r = east; g_seaFkN = 0;
+    Chk(SeaStep(256, 0) == 1 && g_seaN == 2 && SeaFkHas(T[2]) && SeaFkHas(T[4]) && !SeaFkHas(T[0]) && !SeaFkHas(T[1]) && !SeaFkHas(T[3]),
+        "mask sea: the east slot's step rebuilds its own entering tile only (the water next door is another slot's), and the horizon");
+    SeaRunEnd(); g_mk = m0; g_mkForce = f0; }
   { const LONG b0 = g_seaBad; g_seaFkOk = 0; g_seaFkN = 0;
     Chk(SeaStep(256, 0) == 0 && g_seaBad == b0 + 4, "sea step: a failed tile rebuild fails the step"); g_seaFkOk = 1;
     const LONG sd = g_damaged; g_damaged = 0; g_seaTileBuild = FkSeaFault; SeaUndo();
