@@ -60,37 +60,68 @@ static int g_r7Sites = kR7N;               // sites installed: 8 with TerrainSli
 // ---- side table ----
 
 struct R7Ent { volatile DWORD cell; int sx, sz, nx, nz; };
-static const int kR7Bits = 14, kR7Cap = 1 << kR7Bits;
-static R7Ent* g_r7Tab; static volatile LONG g_r7N;
-static DWORD R7Hash(DWORD c) { return ((c >> 4) * 2654435761u) >> (32 - kR7Bits); }
-static R7Ent* R7Find(DWORD cell) {
-  if (!g_r7Tab || !g_r7N) return NULL;
-  for (DWORD i = R7Hash(cell), k = 0; k < (DWORD)kR7Cap; k++, i = (i + 1) & (kR7Cap - 1)) {
-    DWORD c = g_r7Tab[i].cell;
-    if (c == cell) return &g_r7Tab[i];
+// The table grows (§8.8.27, replaces the r7-table-full refusal): a table twice the size is filled and published with one
+// pointer swap; key-site readers read g_r7Tab once per lookup, and the size travels with the table (entry [-1].sx = bits),
+// so a reader never pairs a pointer with another table's size. The old table is freed at the next growth or reset (no
+// reader holds it that long: key builds finish within their call). kR7MaxBits (4M cells) is the safety net.
+static const int kR7Bits = 14, kR7Cap = 1 << kR7Bits, kR7MaxBits = 22;
+static R7Ent* volatile g_r7Tab; static volatile LONG g_r7N; static R7Ent* g_r7Old; static LONG g_r7Grown;
+static int R7BitsOf(const R7Ent* t) { return t[-1].sx; }
+static DWORD R7Hash(DWORD c, int bits) { return ((c >> 4) * 2654435761u) >> (32 - bits); }
+static R7Ent* R7Alloc(int bits) {
+  R7Ent* m = (R7Ent*)VirtualAlloc(NULL, sizeof(R7Ent) * ((1u << bits) + 1), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  if (!m) return NULL;
+  m[0].sx = bits; return m + 1;
+}
+static void R7Free(R7Ent* t) { if (t) VirtualFree(t - 1, 0, MEM_RELEASE); }
+static R7Ent* R7FindIn(R7Ent* t, DWORD cell) {
+  const int bits = R7BitsOf(t); const DWORD cap = 1u << bits;
+  for (DWORD i = R7Hash(cell, bits), k = 0; k < cap; k++, i = (i + 1) & (cap - 1)) {
+    DWORD c = t[i].cell;
+    if (c == cell) return &t[i];
     if (!c) return NULL;
   }
   return NULL;
 }
-// 1 added or present, 0 full / no memory. Sim thread, before the run writes anything.
-static int R7Add(DWORD cell, int x, int z) {
-  if (!g_r7Tab) { g_r7Tab = (R7Ent*)VirtualAlloc(NULL, sizeof(R7Ent) * kR7Cap, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); if (!g_r7Tab) return 0; }
-  if (R7Find(cell)) return 1;
-  if (g_r7N >= kR7Cap * 3 / 4) return 0;
-  for (DWORD i = R7Hash(cell);; i = (i + 1) & (kR7Cap - 1)) {
-    if (g_r7Tab[i].cell) continue;
-    g_r7Tab[i].sx = g_r7Tab[i].nx = x; g_r7Tab[i].sz = g_r7Tab[i].nz = z;
-    InterlockedExchange((volatile LONG*)&g_r7Tab[i].cell, (LONG)cell);   // published last
-    InterlockedIncrement(&g_r7N);
-    return 1;
+static R7Ent* R7Find(DWORD cell) {
+  R7Ent* t = g_r7Tab;   // once: a swap between two reads would pair a slot with the other table
+  if (!t || !g_r7N) return NULL;
+  return R7FindIn(t, cell);
+}
+static void R7Put(R7Ent* t, const R7Ent& e) {
+  const int bits = R7BitsOf(t); const DWORD cap = 1u << bits;
+  for (DWORD i = R7Hash(e.cell, bits);; i = (i + 1) & (cap - 1)) {
+    if (t[i].cell) continue;
+    t[i].sx = e.sx; t[i].sz = e.sz; t[i].nx = e.nx; t[i].nz = e.nz;
+    InterlockedExchange((volatile LONG*)&t[i].cell, (LONG)e.cell);   // published last
+    return;
   }
+}
+// 1 added or present, 0 no memory (the table cannot grow). Sim thread, before the run writes anything.
+static int R7Add(DWORD cell, int x, int z) {
+  if (!g_r7Tab) { R7Ent* t = R7Alloc(kR7Bits); if (!t) return 0; g_r7Tab = t; }
+  if (R7Find(cell)) return 1;
+  R7Ent* t = g_r7Tab; const int bits = R7BitsOf(t);
+  if (g_r7N >= (1 << bits) * 3 / 4) {
+    if (bits >= kR7MaxBits) return 0;
+    R7Ent* n = R7Alloc(bits + 1); if (!n) return 0;
+    for (int i = 0; i < (1 << bits); i++) if (t[i].cell) R7Put(n, t[i]);
+    R7Free(g_r7Old); g_r7Old = t;
+    InterlockedExchangePointer((PVOID volatile*)&g_r7Tab, n);
+    InterlockedIncrement(&g_r7Grown);
+    t = n;
+  }
+  R7Ent e = { cell, x, z, x, z }; R7Put(t, e);
+  InterlockedIncrement(&g_r7N);
+  return 1;
 }
 // after we wrote the cell's x / z (Apply, rollback)
 static void R7Moved(DWORD cell) { R7Ent* e = R7Find(cell); if (e) { e->nx = (int)RD(cell + 4); e->nz = (int)RD(cell + 8); } }
 static void R7Reset(const char* why) {
   if (g_r7N) Log("R-7: side table cleared at %s (%ld cells)", why, g_r7N);
   InterlockedExchange(&g_r7N, 0);
-  if (g_r7Tab) memset(g_r7Tab, 0, sizeof(R7Ent) * kR7Cap);
+  if (g_r7Tab) memset(g_r7Tab, 0, sizeof(R7Ent) * (1u << R7BitsOf(g_r7Tab)));
+  R7Free(g_r7Old); g_r7Old = NULL;
   g_r7Owner = 0;
 }
 // the x / z a key build uses: the source while the cell holds what we wrote, else the cell's own
@@ -264,7 +295,7 @@ static void R7Install() {
 static int EnumCells(DWORD owner, Item* out, int cap) {
   if (!owner || !Readable(owner, 0xC0) || RD(owner) != kCellOwnerVt) return -1;
   DWORD b = RD(owner + 0xB0), e = RD(owner + 0xB4);
-  if (e < b || (e - b) % 4 || (e - b) / 4 > (DWORD)(kR7Cap * 3 / 4) || (e > b && !Readable(b, e - b))) return -1;
+  if (e < b || (e - b) % 4 || (e - b) / 4 > (DWORD)((1 << kR7MaxBits) * 3 / 4) || (e > b && !Readable(b, e - b))) return -1;
   int n = 0;
   for (DWORD q = b; q < e; q += 4) {
     DWORD c = RD(q);
@@ -338,6 +369,14 @@ static void SelfCheckR7() {
   RD(c + 4) = 7; R7Src(c, &x, &z); Chk(x == 7 && z == 2048, "r7: cell changed by someone else keeps its own (stale)");
   RD(c + 4) = 1024; R7Moved(c); R7Src(c, &x, &z); Chk(x == 1024 && z == 2048, "r7: back home = source");
   Chk(R7Add(c, 5, 5) == 1 && R7Find(c)->sx == 1024, "r7: second add keeps the first source");
+  { // growth: past 3/4 of 16384 the table doubles, every entry (source and moved x / z) kept, lookups find all
+    const int N = kR7Cap; BYTE* many = (BYTE*)calloc(N, 0x10); LONG n0 = g_r7N, g0 = g_r7Grown; bool all = many != NULL;
+    for (int i = 0; all && i < N; i++) all &= R7Add((DWORD)(DWORD_PTR)(many + 0x10 * i), i, -i) == 1;
+    for (int i = 0; all && i < N; i++) { R7Ent* e = R7Find((DWORD)(DWORD_PTR)(many + 0x10 * i)); all &= e && e->sx == i && e->sz == -i && e->nx == i; }
+    Chk(all && g_r7Grown > g0 && R7BitsOf(g_r7Tab) > kR7Bits && g_r7N == n0 + N && R7Find(c) && R7Find(c)->sx == 1024, "r7: table grows past 3/4, every entry kept (no r7-table-full)");
+    R7Reset("self-check growth"); Chk(!g_r7Old && !R7Find(c), "r7: reset frees the old table");
+    Chk(R7Add(c, 1024, 2048) == 1 && R7Add(c, 5, 5) == 1, "r7: entry back after the growth check");
+    free(many); }
   // fake owner and cell vector
   BYTE* own = (BYTE*)_aligned_malloc(0x100, 16); memset(own, 0, 0x100);
   DWORD vec[3] = { c, c, c }; DWORD o = (DWORD)(DWORD_PTR)own;
@@ -395,7 +434,7 @@ static void SelfCheckR7() {
     Chk(R7InstallAt(fk, addr, stubs, &why, &bad, false) == 1, "r7: fake sites patched");
     Chk(*(BYTE*)(DWORD_PTR)addr[0] == 0xE9 && *(BYTE*)(DWORD_PTR)(addr[0] + 5) == 0x90 && *(BYTE*)(DWORD_PTR)(addr[0] + 6) == 0xC3, "r7: jmp, NOP to the site end, the bytes after left");
     Chk(*(BYTE*)(DWORD_PTR)(addr[1] + 8) == 0x03, "r7: site B bytes past the 8-byte write left in place");
-    InterlockedExchange(&g_r7N, 0); memset(g_r7Tab, 0, sizeof(R7Ent) * kR7Cap);
+    InterlockedExchange(&g_r7N, 0); memset(g_r7Tab, 0, sizeof(R7Ent) * (1u << R7BitsOf(g_r7Tab)));
     LONG src0 = g_r7Src;
     for (int pass = 0; pass < 2; pass++) {
       if (pass == 1) { R7Add(c, 1280, 2560); RD(c + 4) = (DWORD)(1280 - 2048); RD(c + 8) = 2560 + 96; R7Moved(c); }
@@ -422,7 +461,7 @@ static void SelfCheckR7() {
     VirtualFree(code, 0, MEM_RELEASE);
   } else Chk(false, "r7: no executable page for the site check");
   memset((void*)g_r7Calls, 0, sizeof g_r7Calls); g_r7Src = g_r7Stale = g_r7OwnerSeen = g_r7Shifted = 0;
-  if (g_r7Tab) VirtualFree(g_r7Tab, 0, MEM_RELEASE);
+  R7Free(g_r7Tab); R7Free(g_r7Old); g_r7Old = NULL;
   g_r7Tab = savedTab; g_r7N = savedN; g_r7On = savedOn; g_r7Owner = savedOwner;
   _aligned_free(cell); _aligned_free(own);
 }

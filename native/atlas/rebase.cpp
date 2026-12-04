@@ -2155,6 +2155,8 @@ static HANDLE g_parkMap; static int g_parkIdleTicks, g_parkOwn;
 
 static int g_monoOn;
 bool AtlasBornBusy();   // pagedlots.cpp: a born page-in is in flight
+static const double kWorkerWaitMs = 2000;
+static bool WorkerTransient(int code) { return code == -4 || code == -8 || code == -9; }   // route busy, mono busy, born page-in
 static const char* Workers(int* code) {
   *code = 0;
   // with ts3native loaded its ini says which workers run; no ini = unknown = not safe
@@ -2210,7 +2212,8 @@ static int DrainImpl(int op) {
   }
   int code; Workers(&code);
   if (code == -3 || code == -2 || code == -7) return code;
-  g_parkIdleTicks = (!g_park || g_park->idle) && !MonoBusy() ? g_parkIdleTicks + 1 : 0;
+  // a born page-in in flight finishes on the ticks the script yields between polls: wait for it here (§8.8.27)
+  g_parkIdleTicks = (!g_park || g_park->idle) && !MonoBusy() && !AtlasBornBusy() ? g_parkIdleTicks + 1 : 0;
   return g_parkIdleTicks >= 5 ? 0 : 1;
 }
 
@@ -2351,7 +2354,7 @@ static int Session(int dx, int dz, int oneWay) {
   // R-7: every listed cell gets its side-table entry (source = its x / z now) before anything is written
   if (nCe) {
     int added = 0;
-    for (int i = 0; i < r.n[PS_T]; i++) if (r.items[PS_T][i].holder == H_CELL) { DWORD cp = r.items[PS_T][i].p; if (!R7Add(cp, (int)RD(cp + 4), (int)RD(cp + 8))) { g_r7Refused++; Log("RESULT REFUSED r7-table-full: %ld entries, cell %d of %d; nothing written", g_r7N, added, nCe); return -1; } added++; }
+    for (int i = 0; i < r.n[PS_T]; i++) if (r.items[PS_T][i].holder == H_CELL) { DWORD cp = r.items[PS_T][i].p; if (!R7Add(cp, (int)RD(cp + 4), (int)RD(cp + 8))) { g_r7Refused++; Log("RESULT REFUSED r7-table-full: %ld entries, cell %d of %d (the side table cannot grow: 4M-cell ceiling or no memory, safety net); nothing written", g_r7N, added, nCe); return -1; } added++; }
     Log("lists R-7: terrain cells %d (owner 0x%08lX), side table %ld entries", nCe, cellOwner, g_r7N);
   }
   // R-8: the terrain tables join this run (whole-cell step, every shape as read), or the run is refused before any write
@@ -2548,7 +2551,12 @@ static int RunImpl(int dx, int dz, int oneWay) {
   if (GetCurrentThreadId() != RD(kSimIdP)) { Log("RESULT REFUSED not-sim-thread"); return -1; }
   if (InterlockedExchange(&g_busy, 1)) { Log("RESULT REFUSED busy"); return -1; }
   int code; const char* w = Workers(&code);
-  if (w) { Log("RESULT REFUSED %s", w); InterlockedExchange(&g_busy, 0); return code; }
+  // a busy route / mono worker or a born page-in is a known, passing state: wait for it (bounded) instead of refusing;
+  // the refusal stays only for a worker that does not go idle (safety net). The park request is held by Drain.
+  double waited = 0;
+  if (w && WorkerTransient(code)) { const double t0 = g_now(); while (w && WorkerTransient(code) && g_now() - t0 < kWorkerWaitMs) { Sleep(1); w = Workers(&code); } waited = g_now() - t0; }
+  if (w) { Log("RESULT REFUSED %s%s", w, waited > 0 ? " (still busy after the bounded wait)" : ""); InterlockedExchange(&g_busy, 0); return code; }
+  if (waited > 0) Log("workers: waited %.2f ms for a busy worker or page-in to finish", waited);
   Log("workers drained: route worker %s, mono worker %s, pagers: none in this build%s", g_park ? "parked (idle)" : "absent", g_monoOn ? "idle" : "off",
       g_park && !g_parkOwn ? " (park request held by another party)" : "");
   g_runs++;
