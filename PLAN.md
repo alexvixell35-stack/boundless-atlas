@@ -84,7 +84,48 @@ Resume point after a context reset. Standards: sims3-modernization (see AGENTS.m
 - **Pixels PX-1..PX-4 built 2026-12-02, offline only, not run (docs/066 §7, branch `feature/pixels-1202` off `feature/seam-roads-1202`).** Section `[Pixels]`, every switch 0: `Table` (PX-1 64 m pixel table at world load, own allocation, bounds read from WM+0xB4..+0xC0), `Rings` (PX-2 Chebyshev rings R0 6 / R1 9 / R2 0 with one pixel of hysteresis, log only), `MapHold` and `MapClouds` (PX-4 map view hold: no camera or speculative page-in, no fill, no pager veto; household-scope work still runs; optional "not seen" clouds), `Fill` with `FillLots=1`, `FillM=0`, `FillMaxS=120`, `FogStepM=64` (PX-3 map-to-live fill of born lots, TTV-0 first then nearest ring, fog end at the loaded radius, rate-limited outward, back at the docs/029 pair). Pure core `native/atlas/pixelcore.h`, checks `native/atlas/test-pixels/build.cmd --lots <lots.csv>` (65 PASS) and the boot self-check; rings version 6, script build `rings-7`. PX-5 (waits for docs/060 FM-6) and PX-6 (needs the far model) blocked.
 - **Grid stitcher built 2026-12-02, offline only (docs/065 §6, branch `feature/stitch-grid-1202` off `feature/pixels-1202`).** `world-stitch.ts --grid CxR` with sea slots (`-`), any number of equal-size worlds, non-square grids padded to a square; `layout` searches (exhaustive up to 8 items, seeded annealing above, named score terms, `--write` for `stitch --layout-file`); the size bound comes from `atlas.ini` (4096 m vanilla, 8192 m with World8192); carry writes `grid.json` and `seam-roads.ts` plans every inner seam from it. Test loop `node tools/stitch-grid-test.ts --count 200 --seed 1` PASS 2387 checks, `--mutants` 8 of 8, `--regress` on `build/carry` and `build/carry-w` byte for byte. Not built: repeats (Q-065-4), unequal sizes (Q-065-5), rotation (GS-3), `world-build.ts` reading a layout. A real 4 x 4 needs 10 more 2048 m worlds and World8192 in the game.
 
+## Release: sliding 4096 (target Thu 2026-12-10)
+
+Decided by Rodney 2026-12-04: the next 4096 release is a **sliding 4096**. A 2048 m loaded window slides over a 4096 m
+set of four 2048 m region world files (docs/022: main world = region (0,0), the rebase / slide moves the window). All
+slide work goes in now; 8192 later is mainly a world upgrade plus minor fixes and performance work.
+
+- **Dates:** slide code complete Mon 12-07; gate Tue 12-08 to Wed 12-09; release Thu 12-10 (Rodney's go; no release before).
+- **Set:** `AtlasSlide4096` (docs/067), split 2 x 2 from the locally built WN2 4096 world (`tools/world-build.ts`), with
+  seam roads, per-region routing and the R-9 strip package. Built locally by each contributor; no world file is committed
+  or shipped.
+- **Gate:** s3 queue `atlas-4096-sliding-release-1204` (s3 branch `feature/atlas-4096-sliding-release-1204`), correctness
+  only: load + config probe; identity rebase; one-way slides in all four directions with a walk across region edges;
+  save -> reload of a slid save -> window restore; P1 page-out -> slide -> page-in (page shift); travel and lot seams;
+  parking of a non-household NPC in the dropped column; a forced HoldMain fallback; Rd outside the window (slide, then
+visit an object from outside the old window and check its position); a 30 min soak with slides. Every slide job also
+needs the Rd walk time in its `cost:` line. Switches:
+  `[Rebase] SplitRender=1, HoldMain=0, HoldFallback=1, Offload=4` plus the slide switches. Every job needs its RESULT PASS,
+  `cost:` and `cost classes:` lines. Pinned to the latest asi / mod set; repinned as the items below land. RUN FIRST: the
+  set build (CAW road + routing jobs, docs/067).
+- **Open slide items** (owner = branch; "unowned" needs a lane before Mon 12-07):
+
+| Item | Refusal / gap | Owner |
+|---|---|---|
+| Parking: non-household Sims and outside-lot objects of the dropped column (docs/022 §8.8.27) | `dropped-column-occupied` (-9) | `feature/slide-known-cases-1204` (built in progress, unmerged) |
+| Grid keys in the dropped column: erase EA's shoreline / blocked-node entries | `grid-keys-in-dropped-column` (-13) | `feature/slide-known-cases-1204` (in progress) |
+| Routing rebuild: EA's whole-graph rebuild before the gate; the entered column has routing count 0 after Rt until it runs | `routing-rebuild-pending` (-12) | unowned (handoff item 4; next for the known-cases lane [inferred]) |
+| Unmapped holders: list `kUnmapped` holders and map each | `one-way-unmapped` (-10) | unowned (handoff item 5) |
+| R-7 cells: read the cell owner in the gate (`EnumCells`) | `r7-no-owner` | unowned (handoff item 6) |
+| Script-half Rd fields, inside the window | Rd pass | done: PR #19 (main ef140f3) |
+| **Blocker:** Rd shift-class values outside the window. The Rd pass moves managed position fields only for objects inside the live window. Values held outside it (lots and parking spots in unloaded regions, far-store data) are not moved by a slide. Design needed: shift on page-in / load from the recorded slide epoch (as PR #18 does for P1 pages), or a world-absolute vs window-relative convention | wrong positions after a one-way slide | Rd follow-up lane, branch `feature/rd-epoch-shift-1204` (not started; needs its agent today) |
+| Rd walk time: worst case ~60 s behind the black screen, never measured in game | - | the gate: every slide job requires the Rd walk time in the `cost:` line |
+| HoldFallback: HoldMain as SplitRender's automatic fallback | split R failure | `feature/rebase-holdfallback-1204` (built in progress, unmerged) |
+| Effects (UH-6) and fog / scene maps (UH-5) classification, camera proxy +0x650 | S, unproven | unowned (static RE) |
+| Model-hash writer `0x863580` (only caller `0x865480`) | S, unproven | unowned (static RE) |
+| Page shift live check (I-022-107) | - | the gate, job P1 page shift |
+| Set: only one land crossing between regions (road gate at 3169, 2048 on z = 2048); x = 2048 south seam closed (walk corridor needs 30 m fill, limit 20); two water seams; no lot within 90 m of a seam (docs/067) | walk across 3 of 4 region seams untestable | decision for Rodney: allow a 30 m fill corridor on the closed seam, or accept |
+| Set build: CAW roads job (822 steps, never run, ~2.5-5 h untimed) + per-region routing; junction exactly on the seam unproven in CAW | RUN FIRST | the set lane (this branch); runs from a checkout with `caw-copy/` |
+
 ## Next tasks
+
+0r. **Sliding 4096 release (above):** build `AtlasSlide4096` (docs/067, CAW jobs first), land the open slide items by
+Mon 12-07, repin and run `atlas-4096-sliding-release-1204` Tue-Wed, release Thu 12-10 on Rodney's go.
 
 0q. P1 page set with inventory contents: option B built 2026-12-04 (docs/020 §12, branch `bugfix/p1-inventory-keep-live-1204`): the page holds the lot vector; inventory contents of paged containers and slotted children outside the vector stay live (detached before the drop, reattached after page-in); household and unknown scope untouched; the PR #14 refusal is gone. Offline: `tools/selftest/pageset` 39 checks. Next: the s3 queue `atlas-stream-reader-diag-rerun3-1204` (SV dense lot Condor Museum Lofts, verify census equal + kept contents reattached), then a lot with nested inventories.
 
