@@ -106,6 +106,7 @@
 #include "atlas_icall.h"
 #include "selfscope.h"
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
+#include "mwmaskcore.h" // MW-2: the masked slide's pure core (docs/049 §6.1)
 #include <malloc.h>
 
 #define RB_VERSION 30   // 30: slide driver read-backs (docs/022 §8.8.54): Window 29 AutoSlide, 30 AutoSlideEdgeM, 31 window restore in, 32 the last R-9 gate found no source for the entered strip (set edge); no hook, no pass changed; 29: UH round trip (R1 1204u uh-binade): an inexact holder value goes out to the nearest float and back to its gate bits (UhVal v0, UH-5 fog gate record), no refusal; 28: G-693 a live height map (EA bulldoze leak) is unloaded through EA's own path before a whole-cell slide, height-field shapes keep it parked; 27: Rd classify (§8.8.51: 78 unclassified keys of known-cases rerun2, constant and offset rules, leaf skip, `Rd leaves` line; managed only); 26: RdDirty self-check scoped to its own write-watch block, with a concurrent writer thread (the in-game check failed on the live Mono heap); 25: pond lookup nodes follow their pond's flood seed (G-692: listed before the pond, Item.a = the pond; a pond over the dropped column's edge moves as one unit); 24: typed task locals (G-690: Vector3 locals, args, struct fields and boxes of yielded script tasks shift with the slide; an unknown frame layout waits, icall TaskLocals ops 4, 5, 200+); 23: RdLazy task gate (§8.8.49: the four ScriptHost_RunTask sites chained, icall TaskGate, Window 28); 22: locals of yielded script tasks (G-690, icall TaskLocals, [Rebase] TaskLocals); 21: G-687 pose roots shift in pass O, G-688 steering teleport notice after a one-way slide (docs/070); 20: Rd dirty pages (§8.8.46: GetWriteWatch union, icalls DirtyArm, DirtyRead, ObjSpan, StaticSpan, SimFrame; Window 25-27 RdDirty / RdLazy / RdIdle); 19: Rd statics behind type initializers (§8.8.45, icall StaticInit: the Mono init bit, read only, and the watch); 18: owner rule (§8.8.45: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
@@ -1572,6 +1573,7 @@ static void SelfCheckPageShift();   // rebase-pageshift.inl
 static void SelfCheckRdDirty();   // rebase-rddirty.inl
 static void SelfCheckRdGate();   // rebase-rdgate.inl
 #include "rebase-gaps-check.inl"
+#include "rebase-mask-check.inl"   // MW-2: mwmaskcore.h against the whole-world slide's own functions
 static double g_fakeT;
 static double FakeNow() { return g_fakeT += 0.01; }   // 0.01 ms per read
 static int g_fakeReinserts, g_fakeLotMoves, g_fakeLocks;
@@ -2406,6 +2408,7 @@ static bool SelfCheck() {
     SelfCheckRdDirty();
     SelfCheckTl();
     SelfCheckRdGate();
+    SelfCheckMask();
     g_seamTaken = c0; g_seamRestored = c1; g_seamDropped = c2; g_seamUndone = c3; }
 
   free(objItems); free(shItems); free(lItems); free(g_snap); g_snap = NULL; g_capSnap = 0;
