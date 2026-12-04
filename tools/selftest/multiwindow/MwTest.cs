@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using Atlas;
 
-static class MwTest
+static partial class MwTest
 {
     static int n, fail;
     static void Chk(bool c, string what) { n++; if (!c) { fail++; Console.WriteLine("FAIL " + what); } }
@@ -233,6 +233,7 @@ static class MwTest
         tp = MwSlotsCore.Place(4096, 4096, t.ToSlots(null));
         Chk(t.Locations.Count == 2 && Valid(tp), "test mode, 1.5 km apart: two 512 locations fit");
 
+        PageTests();     // MW-4 (MwPageTest.cs)
         Console.WriteLine("multiwindow selftest: " + (fail == 0 ? "PASS" : "FAIL") + " (" + n + " checks, " + fail + " failed)");
         return fail == 0 ? 0 : 1;
     }

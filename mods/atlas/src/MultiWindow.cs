@@ -7,13 +7,20 @@
 // Household rule: logging only. Nothing here moves, changes or waits for a Sim, a lot or a route; the single-window
 // behaviour is unchanged. [Experimental] HouseholdToo has no effect.
 // Leaks: the tracker and the slot map are dropped at world quit (Halt), with the counters in the quit line.
+// MW-4 ([MultiWindow] Pager=1, default 0; docs/handoff/mw-next-1204.md): the content pager per 64 m square, logging only.
+// One scan at start builds the square map (lots by centre, world-lot objects, G-569); every sample plans the wanted
+// squares of each location and pocket (MwPageCore) and steps the pager's own book at the loader A budget. No lot or
+// object is paged by it.
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Sims3.Gameplay;
+using Sims3.Gameplay.Abstracts;
 using Sims3.Gameplay.Actors;
+using Sims3.Gameplay.ActorSystems;
 using Sims3.Gameplay.CAS;
 using Sims3.Gameplay.Core;
+using Sims3.Gameplay.Routing;
 using Sims3.Gameplay.Utilities;
 using Sims3.SimIFace;
 
@@ -38,6 +45,15 @@ namespace Atlas
         readonly MwTrackCore.Tracker mTrack = new MwTrackCore.Tracker();
         Dictionary<int, MwSlotsCore.Slot> mSlots = new Dictionary<int, MwSlotsCore.Slot>();
         MwTrackCore.SimPos[] mBuf = new MwTrackCore.SimPos[16];
+        Sim[] mSims = new Sim[16];   // the Sim of each mBuf row (routes, MW-4)
+        // MW-4
+        const float kSimBudgetMs = 3f;   // docs/050 §1.4: sim ms per tick (loader A BudgetMs)
+        bool mPager;
+        MwPageCore.SquareMap mMap;
+        readonly MwPageCore.Pager mPage = new MwPageCore.Pager();
+        readonly Dictionary<ulong, Vector3> mHoleLot = new Dictionary<ulong, Vector3>();
+        string mPageKey = "";
+        int mPageLast = -kMinGapMs, mPageLines;
 
         static void Say(string line)
         {
@@ -54,10 +70,13 @@ namespace Atlas
             bool release;
             try { if (MultiWindowNative.Switch("Track") != 1) return; asked = MultiWindowNative.Switch("TestTier"); release = MultiWindowNative.Switch("Release") == 1; }
             catch (Exception) { return; }
+            bool pager = false;
+            try { pager = MultiWindowNative.Switch("Pager") == 1; } catch (Exception) { }
             string world = "", why;
             try { world = World.GetWorldFileName() ?? ""; } catch (Exception) { }
             MultiWindowTask t = new MultiWindowTask();
             t.mForced = MwTrackCore.TestTier(asked, world, release, out why);
+            t.mPager = pager;
             sInstance = t;
             Simulator.AddObject(t);
             Say("atlas:mw on track " + MwTrackCore.kVersion + " slots " + MwSlotsCore.kVersion + " world '" + world + "' TestTier=" + asked
@@ -72,8 +91,12 @@ namespace Atlas
             t.mRunning = false;
             Say("atlas:mw quit updates=" + t.mUpdates + " changes=" + t.mChanges + " splits=" + t.mTrack.Splits + " merges=" + t.mTrack.Merges + " tierSteps=" + t.mTrack.TierSteps
                 + " mergePlans=" + t.mMergePlans + " worldSwitchPlans=" + t.mSwitchPlans + " unplaced=" + t.mUnplaced + " faults=" + t.mFaults + " slots=" + t.mSlots.Count);
+            if (t.mPager)
+                Say("atlas:mw pager quit loads=" + t.mPage.Loads + " drops=" + t.mPage.Drops + " lots=" + t.mPage.LotsLoaded + " lotsDropped=" + t.mPage.LotsDropped
+                    + " worldObjs=" + t.mPage.WorldObjsLoaded + " loaded=" + t.mPage.Loaded.Count + " queue=" + t.mPage.Queue.Count);
             t.mTrack.Clear();
             t.mSlots.Clear();
+            t.mPage.Clear(); t.mMap = null; t.mHoleLot.Clear();
         }
 
         static bool Allowed()
@@ -98,7 +121,9 @@ namespace Atlas
                 Vector3 p = s.Position;
                 bool hole = s.SimInRabbitHolePosture;
                 Lot lot = hole ? s.LotCurrent : null;
-                if (n == mBuf.Length) Array.Resize(ref mBuf, n * 2);
+                if (n == mBuf.Length) { Array.Resize(ref mBuf, n * 2); Array.Resize(ref mSims, n * 2); }
+                if (mPager && lot != null) mHoleLot[lot.LotId] = lot.GetCenterPosition();
+                mSims[n] = s;
                 mBuf[n++] = new MwTrackCore.SimPos { Id = s.ObjectId.Value, X = p.x, Z = p.z, Selected = s == sel, InHole = hole, HoleLot = lot != null ? lot.LotId : 0 };
             }
             Household h = Household.ActiveHousehold;
@@ -113,6 +138,7 @@ namespace Atlas
             Dictionary<int, MwSlotsCore.Slot> slots = new Dictionary<int, MwSlotsCore.Slot>();
             foreach (MwSlotsCore.Slot sl in plan.Slots) slots[sl.Id] = sl;
             mSlots = slots;
+            if (mPager) Page(n);
             // positions move every sample; the key leaves them out so walking alone logs nothing
             System.Text.StringBuilder k = new System.Text.StringBuilder();
             foreach (MwTrackCore.Location l in mTrack.Locations) k.Append("L" + l.Id + (l.Camera ? "*" : "") + ":" + l.Tier + ":" + l.Sims.Count + ",");
@@ -130,6 +156,89 @@ namespace Atlas
             if (mLines >= kMaxLines) return;
             mLines++; mLastLine = tick;
             Say("atlas:mw " + mTrack.Describe() + " | free " + free + " MB | plan " + MwSlotsCore.Describe(plan) + " | splits " + mTrack.Splits + " merges " + mTrack.Merges);
+        }
+
+        // MW-4: the wanted squares of every location and pocket; the pager's own book stepped at the loader A budget
+        void Page(int n)
+        {
+            if (mMap == null) BuildMap();
+            List<MwPageCore.Want> wants = new List<MwPageCore.Want>();
+            foreach (MwTrackCore.Location l in mTrack.Locations)
+            {
+                float r = l.Tier / 2f;
+                MwPageCore.Want w = new MwPageCore.Want { Id = l.Id, R = r, Clip = true, Rect = MwPageCore.LiveRect(l.MinX, l.MinZ, l.MaxX, l.MaxZ, r) };
+                foreach (ulong id in l.Sims)
+                    for (int i = 0; i < n; i++)
+                        if (mBuf[i].Id == id) { w.X.Add(mBuf[i].X); w.Z.Add(mBuf[i].Z); AddRoute(w, mSims[i]); break; }
+                if (l.Camera) { Vector3 c = CameraController.GetTarget(); w.X.Add(c.x); w.Z.Add(c.z); }   // clipped to the location's rectangle
+                wants.Add(w);
+            }
+            foreach (MwTrackCore.Pocket pk in mTrack.Pockets)
+            {
+                Vector3 c;
+                MwPageCore.Want w = new MwPageCore.Want { Id = 100, R = 0f };
+                if (!pk.Home && mHoleLot.TryGetValue(pk.Lot, out c)) { w.X.Add(c.x); w.Z.Add(c.z); }   // a lot belongs to the square of its centre
+                else { w.X.Add(pk.X); w.Z.Add(pk.Z); }
+                wants.Add(w);
+            }
+            mHoleLot.Clear();
+            mPage.Plan(wants);
+            int l0 = mPage.Loads, d0 = mPage.Drops;
+            mPage.Step(mMap, MwPageCore.LotsPerStep(kSimBudgetMs, kEveryMs / 1000f), null, null);
+            string key = mPage.Wanted + ":" + mPage.Loaded.Count + ":" + mPage.Queue.Count + ":" + mPage.DropQueue.Count;
+            int tick = System.Environment.TickCount;
+            if (key == mPageKey || mPageLines >= kMaxLines || tick - mPageLast < kMinGapMs) return;
+            mPageKey = key; mPageLines++; mPageLast = tick;
+            Say("atlas:mw pager wanted " + mPage.Wanted + " squares, loaded " + mPage.Loaded.Count + ", queue " + mPage.Queue.Count + ", drop queue " + mPage.DropQueue.Count
+                + " | step +" + (mPage.Loads - l0) + " -" + (mPage.Drops - d0) + " | lots in " + mPage.LotsLoaded + " out " + mPage.LotsDropped + ", world-lot objects " + mPage.WorldObjsLoaded);
+        }
+
+        // shortcut: one scan at start; objects made or moved on the world lot later are not tracked. Upgrade with the street
+        // cloud (docs/071), which must own this list.
+        void BuildMap()
+        {
+            int t0 = System.Environment.TickCount;
+            MwPageCore.SquareMap m = new MwPageCore.SquareMap();
+            foreach (Lot lot in LotManager.AllLots)
+            {
+                if (lot == null || lot.IsWorldLot) continue;
+                Vector3 c = lot.GetCenterPosition();
+                m.AddLot(lot.LotId, c.x, c.z);
+            }
+            Lot world = LotManager.GetWorldLot();
+            if (world != null)
+                foreach (GameObject g in world.GetObjects<GameObject>())
+                {
+                    if (g == null || g.HasBeenDestroyed || !g.InWorld || g is Sim) continue;   // Sims are the tracker's
+                    Vector3 p = g.Position;
+                    m.AddWorldObj(g.ObjectId.Value, p.x, p.z);
+                }
+            mMap = m;
+            Say("atlas:mw pager on core " + MwPageCore.kVersion + ": map of " + m.Lots + " lots and " + m.WorldObjs + " world-lot objects in " + m.Squares + " squares of "
+                + MwPageCore.kSquareM + " m (" + (System.Environment.TickCount - t0) + " ms); logging only");
+        }
+
+        // the part of the Sim's current route still ahead, sampled every square, as the corridor of its location
+        static void AddRoute(MwPageCore.Want w, Sim sim)
+        {
+            try
+            {
+                FollowRouteAction f = sim.RoutingComponent != null ? sim.RoutingComponent.GetCurrentRouteAction() as FollowRouteAction : null;
+                Route r = f != null ? f.RouteToBeFollowed : null;
+                if (r == null) return;
+                float len = r.GetRouteLength(), from = Math.Max(0f, len - r.GetDistanceRemaining());
+                int k = Math.Min(64, (int)Math.Ceiling((len - from) / MwPageCore.kSquareM) + 1);
+                if (k < 2) return;
+                MwPageCore.Route o = new MwPageCore.Route { X = new float[k + 1], Z = new float[k + 1] };
+                Vector3 at = sim.Position, tan = Vector3.UnitX, dest;
+                int node = 0;
+                o.X[0] = at.x; o.Z[0] = at.z;
+                for (int i = 1; i < k; i++) { Vector3 p = r.GetPointAtDistanceOnPathway(from + (len - from) * i / (k - 1), ref tan, ref node); o.X[i] = p.x; o.Z[i] = p.z; }
+                o.N = k;
+                if (r.GetDestPoint(out dest)) { o.X[k] = dest.x; o.Z[k] = dest.z; o.N = k + 1; }
+                w.Routes.Add(o);
+            }
+            catch (Exception) { }   // no route read: the Sim's disc still covers it
         }
 
         public override void Simulate()

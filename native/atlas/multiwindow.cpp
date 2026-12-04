@@ -1,6 +1,6 @@
 // Native half of the multi-window tracker log (docs/049 MW-1 / MW-3, docs/069). Reads [MultiWindow] and [Kit] Release
 // from atlas.ini and registers four internal calls for the script half (mods/atlas/src/MultiWindow.cs), group 15:
-//   Atlas.MultiWindowNative::Switch(string) -> Track, TestTier, Release or Version as read; -1 other names
+//   Atlas.MultiWindowNative::Switch(string) -> Track, TestTier, Pager (MW-4), Release or Version as read; -1 other names
 //   Atlas.MultiWindowNative::Log(string)    -> one line in atlas.log
 //   Atlas.MultiWindowNative::FreeMB()       -> largest free block of the process's user range in MB
 // Registered whatever the switches say (Track defaults to 0: the script half then starts nothing). Nothing here writes
@@ -15,12 +15,12 @@
 #include "selfscope.h"
 #include "atlas_icall.h"
 
-#define MW_VERSION 1
+#define MW_VERSION 2   // 2: [MultiWindow] Pager (MW-4)
 
 static const DWORD kMwHostStamp = 0x52DEC247, kMwHostSize = 0x00E5A000;  // TS3W.exe Steam 1.67 (as houseboat.cpp)
 
 static wchar_t g_mwDir[MAX_PATH];
-static int g_mwTrack, g_mwTestTier, g_mwRelease;
+static int g_mwTrack, g_mwTestTier, g_mwRelease, g_mwPager;
 
 void AtlasLogV(const char* fmt, va_list a);   // atlas.cpp: the one writer of atlas.log
 static void MwLog(const char* fmt, ...) { va_list a; va_start(a, fmt); AtlasLogV(fmt, a); va_end(a); }
@@ -41,6 +41,7 @@ static int MwSwitchByName(const char* s) {
   if (!strcmp(s, "Track")) return g_mwTrack;
   if (!strcmp(s, "TestTier")) return g_mwTestTier;
   if (!strcmp(s, "Release")) return g_mwRelease;
+  if (!strcmp(s, "Pager")) return g_mwPager;
   if (!strcmp(s, "Version")) return MW_VERSION;
   return -1;
 }
@@ -69,6 +70,7 @@ static DWORD WINAPI MwBoot(LPVOID) {
   g_mwTrack = (int)GetPrivateProfileIntW(L"MultiWindow", L"Track", 0, ini);
   g_mwTestTier = (int)GetPrivateProfileIntW(L"MultiWindow", L"TestTier", 0, ini);
   g_mwRelease = (int)GetPrivateProfileIntW(L"Kit", L"Release", 0, ini);
+  g_mwPager = (int)GetPrivateProfileIntW(L"MultiWindow", L"Pager", 0, ini);
   const BYTE* img = (const BYTE*)GetModuleHandleA(NULL);
   const BYTE* nt = img + *(const LONG*)(img + 0x3C);
   DWORD stamp = *(const DWORD*)(nt + 8), size = *(const DWORD*)(nt + 0x50);
@@ -77,6 +79,7 @@ static DWORD WINAPI MwBoot(LPVOID) {
                                      { "Atlas.MultiWindowNative::FreeMB", (const void*)IcMwFreeMB } };
   if (!AtlasIcallsAdd(kIcGroupMultiWindow, "multiwindow", kIcs, 3)) { MwLog("atlas:mw internal calls not registered; tracker off"); return 0; }
   MwLog("atlas:mw native %d (Track=%d, TestTier=%d, Release=%d), 3 internal calls registered", MW_VERSION, g_mwTrack, g_mwTestTier, g_mwRelease);
+  MwLog("atlas:mw switches Pager=%d (each needs Track=1; logging only)", g_mwPager);
   return 0;
 }
 
@@ -84,10 +87,12 @@ static DWORD WINAPI MwBoot(LPVOID) {
 static void MwSelfCheck() {
   int checks = 0, fails = 0;
   SelfCheckScope sc("multiwindow");   // the checks set the switches to read them back: put back to the ini values (selfscope.h)
-  SC_DRIVEN(sc, g_mwTrack); SC_DRIVEN(sc, g_mwTestTier); SC_DRIVEN(sc, g_mwRelease);
+  SC_DRIVEN(sc, g_mwTrack); SC_DRIVEN(sc, g_mwTestTier); SC_DRIVEN(sc, g_mwRelease); SC_DRIVEN(sc, g_mwPager);
 #define MW_CHECK(c, what) do { checks++; if (!(c)) { fails++; MwLog("atlas:mw self-check FAIL %s", what); } } while (0)
   g_mwTrack = 1; g_mwTestTier = 512; g_mwRelease = 0;
   MW_CHECK(MwSwitchByName("Track") == 1 && MwSwitchByName("TestTier") == 512 && MwSwitchByName("Release") == 0, "switch names map to their values");
+  g_mwPager = 1;
+  MW_CHECK(MwSwitchByName("Pager") == 1, "MW-4 switch name");
   MW_CHECK(MwSwitchByName("Version") == MW_VERSION && MwSwitchByName("track") == -1 && MwSwitchByName("") == -1, "version, case-sensitive names, unknown -1");
   void* p = VirtualAlloc(NULL, 64 << 20, MEM_RESERVE, PAGE_NOACCESS);
   int whole = IcMwFreeMB();
