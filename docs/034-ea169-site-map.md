@@ -28,6 +28,11 @@ Files: `native/atlas/sites-ea169.json` (every row: 1.67, 1.69, status, evidence,
 starts, predicted EA shape with rewritten operands, source file:line per branch) and `native/atlas/sites-ea169.h`
 (`kAtlasEa169[]` = `{steam, ea, how}` sorted by Steam address, 0 = not found). Neither is included by any source yet.
 
+**Added 2026-12-04 (multi-window MW-6, docs/handoff/mw-next-1204.md §5):** 9 rows, feature `mw`, by the same rules
+against the s3 pair table: 1 pair row (`0x68D130` -> `0x68E720`), 1 inferred with agreeing neighbours (`0x78ABD3` ->
+`0x78BD53`), 7 not found (both cull loops, the camera visibility helper, the fog marker loop). Both files now hold 158
+rows; the table above counts the 149 of 2026-11-26.
+
 ## 1. What was mapped and with what
 
 - **Sites** [verified]: every hex constant inside the Steam image (0x401000-0x125A000) in the code (comments stripped) of

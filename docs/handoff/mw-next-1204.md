@@ -12,7 +12,7 @@ the check that settles it.
 | Package | Status | Files | Switch | Offline checks |
 |---|---|---|---|---|
 | MW-4 content pager per 64 m square | built, logging only | `mods/atlas/src/MwPageCore.cs` (pure), `MultiWindow.cs` (`Page`, `BuildMap`, `AddRoute`), `multiwindow.cpp` | `[MultiWindow] Pager=0` | `tools/selftest/multiwindow` (`MwPageTest.cs`), 10 mutants |
-| MW-5 budget controller | built, logging only | `mods/atlas/src/MwBudgetCore.cs` (pure), `MultiWindow.cs` (`Budget`), `multiwindow.cpp` (icall `CommitMB`) | `[MultiWindow] Budget=0` | `MwBudgetTest.cs` (28 checks), 13 mutants; native self-check 9 checks |
+| MW-5 budget controller | built, logging only | `mods/atlas/src/MwBudgetCore.cs` (pure), `MultiWindow.cs` (`Budget`), `multiwindow.cpp` (icall `CommitMB`) | `[MultiWindow] Budget=0` | `MwBudgetTest.cs` (28 checks), 15 mutants; native self-check 9 checks |
 | MW-8 sidecar `slots` | built: write after a save, read and verdict at load, logged only | `mods/atlas/src/MwSidecarCore.cs` (pure), `MultiWindow.cs` (`SidecarLoad`, `SidecarRebuild`, `SavePost`), `multiwindow.cpp` (icalls `SlotsLen` / `SlotsChar` / `SlotsWrite`), `SaveBracket.cs` (order note) | `[MultiWindow] Sidecar=0` | `MwSidecarTest.cs` (18 checks), 14 mutants; native self-check 14 checks |
 | MW-6 render isolation | built in part, default off, **never run in the game**: the five cull and on-screen hooks. Not built: audio drop, ray clip, lot scoring, camera clamp and cut, node reject | `native/atlas/multiwindow.cpp` (stubs, shapes, install through the patch registry), `MultiWindow.cs` (`IsolateSet`, `IsolateOff`), `sites-ea169.json` / `.h` (9 rows), `tools/selfcheck-standdown-check.ts` | `[MultiWindow] Isolate=0` | native `MwIsoSelfCheck` 24 checks (stub test against the C rule on 20000 spheres, edge cases, hook bytes and roll-back); it also runs at install and stands the hooks down on a fail |
 | MW-10 leakage fixes | first piece only: the `InSameSlot` predicate and the slot table. No hook (H1-H6), no quota work | `mods/atlas/src/MwSameSlotCore.cs` (pure), `MultiWindow.cs` (`MultiWindowSlots.InSameSlot`, `Table`) | `[MultiWindow] SameSlot=0` | `MwSameSlotTest.cs` (8 checks), 7 mutants |
@@ -52,7 +52,8 @@ the check that settles it.
   mark. A shrink changes neither B nor the mark; it adds headroom (mark - live) that later growth reuses for free,
   and it stops once B + headroom >= 0. So the controller never expects a shrink to raise the largest free block.
 - **Order**: required tiers always (the tier the members' extent needs, at once, whatever B; `Pressure` tells the
-  caller to ask the §6.5 policy); a new window starts at its normal tier (camera 2048, others 1024) when that fits;
+  caller to ask the §6.5 policy: the required tiers do not fit Q, B does not cover their growth, or B stays short
+  with nothing optional left to shrink); a new window starts at its normal tier (camera 2048, others 1024) when that fits;
   then per update the render radius back, the camera window (up to the whole Q when alone), the secondaries smallest
   first, one step each on the ladder 512 / 1024 / 1536 / 2048. Shrink in reverse: the largest optional secondary tier,
   the camera window down to 2048, then the render radius in 256 m steps down to 768 m.
@@ -139,7 +140,13 @@ Sites re-read today in the Steam 1.67 image (link stamp `0x52DEC247`, size `0xE5
   3. **Install time.** With `[PagedLots] Oop=1` the registry releases on the sim thread while the main thread may be
      drawing; the five writes are not atomic. Same exposure as the other registry hooks; no frame runs these loops
      under a loading screen [inferred].
-  4. **Before MW-2** nothing is moved into slots, so the rectangle sits at the location's real place: with one
+  4. **s3's unseen test.** ts3native's `unseen.cpp` calls EA's plane test `0x68D130` directly (its pair table has the
+     row), so its far-Sim "seen" answer for a Sim of another slot stays frustum-only until s3 asks the rectangle too
+     (docs/049 §3.4: both must call the slot-aware test). Apex owns the renderer: if it patches a hooked site, the
+     byte check stands MW-6 down with a `shape-mismatch` line.
+  5. **Pause and build mode.** No sample runs there; the tracker task then only re-points the rectangle at the
+     selected Sim's location every 2 s (if the task ticks while paused: unchecked).
+  6. **Before MW-2** nothing is moved into slots, so the rectangle sits at the location's real place: with one
      location and `TestTier=512` everything beyond 256 m of the household's extent is not drawn. That is the test,
      not a play mode.
 - **Not built (docs/049 §11 MW-6 remainder)**: audio drop at `0x9442D0` / `0x9436A0` (G-564), the ray clip wrapper at

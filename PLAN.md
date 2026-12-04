@@ -174,6 +174,15 @@ location tracker, logging only. Self-tests 65/65 + native 6/6, not run. Next (af
 repro on `AtlasCawStitchedWN_4096` with TestTier=512 (two household Sims 1.5-3 km apart), then MW-6 / MW-4 on the same
 setup (docs/069 §4).
 
+0y. Multi-window MW-4, MW-5, MW-8, MW-6 (in part), MW-10 (first piece) built 2026-12-04, offline only, not run
+(handoff `docs/handoff/mw-next-1204.md`, branch `feature/mw-next-1204`, one commit per package, native MW 6). All default
+off and behind `[MultiWindow] Track=1`: `Pager` (content pager per 64 m square, logging), `Budget` (budget controller with
+the G-572 high-water model, logging), `Sidecar` (`<key>.slots.jsonl` after a save, verdict at load, logged), `Isolate`
+(five render-isolation hooks through the patch registry, Steam 1.67, never run), `SameSlot` (the `InSameSlot` predicate
+and slot table, no hook yet). Self-test `tools/selftest/multiwindow` 143 checks + 46 mutants, native 16 + 24 checks.
+Left: MW-2 (needs the slide branch's R-9 and a rectangle on every pass), MW-7, MW-9 wiring, MW-11, the MW-6 remainder
+(audio, rays, lot scoring, camera clamp and cut), the MW-10 hooks H1-H6 and quotas. Next: the handoff §9 jobs, MW-6 first.
+
 0w. Self-check guard built 2026-12-04 (docs/068, branch `bugfix/selfcheck-scope-1204`): `SelfCheckScope` (native/atlas/selfscope.h) over every self-check that touches live state, meta check `rundll32 atlas.asi,AtlasSelfCheckScope`; the rebase self-check now runs four ini states. Add every new global a self-check can touch to its scope list; run the meta check before committing a self-check change.
 
 0t. One-way binade built 2026-12-04 (docs/022 §8.8.43, branch `bugfix/oneway-binade-1204`, `RB_VERSION` 17, no switch:
