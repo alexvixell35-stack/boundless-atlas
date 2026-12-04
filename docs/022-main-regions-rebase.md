@@ -2099,7 +2099,11 @@ marks a slid save damaged, as before this build. The codes:
 - s3 ts3native coexistence (2026-12-04): the site checks accept two known ts3native patches, and only from `ts3native.asi`: SwarmGuard's call retarget at `0x91BC0A` (UH-6 row; its stub calls `0x92E0C0` except for a corrupt effect) and RouteSnap's entry detour on World_FireEvent `0x78F2B0` (WindowRestore row; H2 calls the entry, so the event runs through RouteSnap). Atlas writes neither site, so the install order does not matter (`Ts3nPatched`, rebase.cpp).
 - `wr-needs-switches`, `wr-world-differs`, `wr-world-origin`, `wr-slot-map-differs`.
 - `wr-not-main`, `wr-busy`, `wr-cells`, `wr-roads-shape`.
-- `wr-bridges`: bridges derive from objects that load after H1.
+- `wr-bridges`: bridges derive from objects that load after H1. **No longer a refusal (G-623, 2026-12-04, branch
+  `feature/slide-next-1204`, offline):** a bridge element stores no position (`Slots`: `H_BRIDGE`), so H1 leaves it and
+  H2 calls EA's element recompute (vtable +0x44, the call the live slide makes after pass O) for each one, once the save's
+  objects stand in the window frame: `window restore H2: bridges recomputed from their objects N of N (G-623)`; a
+  count that differs or a fault marks the session damaged. [inferred: the recompute is safe in H2's context; no game run]
 - `wr-road-out-of-box`: with InferredSlots=0.
 - `wr-road-outside-box`.
 - `wr-r8 (<R-8 reason>)`, `wr-binade`, `wr-physics-root`.

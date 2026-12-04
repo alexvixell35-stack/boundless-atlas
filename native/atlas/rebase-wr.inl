@@ -50,6 +50,7 @@
 // end of each load and at world quit (`window restore counters`).
 
 static int g_wrOn, g_wrSites;
+static int g_wrBridgesSeen;   // bridges the last restore plan met (recomputed at H2, G-623)
 static DWORD g_wrPondCallee = 0x00B63340, g_wrInitCallee = 0x00C622D0, g_wrEventCallee = 0x0078F2B0;
 static const DWORD aWrGuid = 0x00742B10, kWrPondVt = 0x0106DDF0;
 static LONG g_wrLoads, g_wrRestored, g_wrPlain, g_wrRefused, g_wrFailed, g_wrPondsShifted, g_wrPondsDropped, g_wrRoadsHeld, g_wrRoadsBack, g_wrScans, g_wrScanBad;
@@ -363,8 +364,8 @@ static int WrRestore(const WrIn& in) {
   P = (Item*)calloc(nCe + 1, sizeof(Item)); T = (Item*)calloc(nCe + nRd + 1, sizeof(Item)); held = (Item*)calloc(nRd + 1, sizeof(Item));
   g_capSnap = 2 * nCe + 8 * nCe + 8 * nRd + 16; g_snap = (Snap*)calloc(g_capSnap, sizeof(Snap));
   if (!P || !T || !held || !g_snap) WR_NO("wr-memory");
-  // roads: kept ones join T; one whose key point leaves the box is held (rule 4); bridges derive from objects that
-  // load after H1 (not mapped here)
+  // roads: kept ones join T; one whose key point leaves the box is held (rule 4); a bridge holds no position of its
+  // own (rebase.cpp Slots: H_BRIDGE) and derives from its object, which loads after H1: recomputed at H2 (G-623)
   if (EnumRoads(in.rn, T, nRd) != nRd) WR_NO("wr-roads-shape");
   for (int i = 0; i < nRd; i++) {
     const Item& it = T[i];
@@ -375,7 +376,7 @@ static int WrRestore(const WrIn& in) {
     if (!In(in.box, Sh(kx, dx), Sh(kz, dz))) { held[nHeldRoads++] = it; roadsOut++; continue; }
     T[nRoad++] = it;
   }
-  if (bridges) WR_NO("wr-bridges");
+  g_wrBridgesSeen = bridges;
   if (roadsOutside) WR_NO("wr-road-outside-box");
   if (roadsOut && !g_inferred) WR_NO("wr-road-out-of-box");
   if (roadsOut > kWrHeldCap) WR_NO("wr-memory");
@@ -744,8 +745,28 @@ static void VsQuit() {   // world quit: EA unloads every holder; a pending scan 
   if (InterlockedCompareExchange(&g_vsPending, 0, 1) == 1) { g_vsDropped++; Log("vacated-range scan: world quit before the scan ended (dropped with the world)"); }
   if (g_vsOn) Log("vacated-range scan counters at world quit: runs %ld, failed %ld, dropped %ld", g_vsRuns, g_vsBad, g_vsDropped);
 }
+// G-623: the bridges of the road network after the object load. A bridge element stores no position; EA's element
+// recompute (vtable +0x44, g_elemFix) derives it from its object, and the save's objects stand in the window frame by
+// now. The live slide makes the same call after pass O (rebase.cpp Apply, H_BRIDGE). Returns the bridges recomputed.
+static int WrBridgesFix(DWORD rn) {
+  const int n = EnumRoads(rn, NULL, 0);
+  if (n <= 0) return n;
+  Item* t = (Item*)calloc((size_t)n + 1, sizeof(Item));
+  if (!t) return -1;
+  int fixed = 0;
+  if (EnumRoads(rn, t, n) == n) { for (int i = 0; i < n; i++) if (t[i].holder == H_BRIDGE && g_elemFix) { g_elemFix(t[i].p); fixed++; } }
+  else fixed = -1;
+  free(t);
+  return fixed;
+}
 static void WrH2() {
   if (!g_wr.done) return;
+  if (g_wrBridgesSeen) {
+    int br = -99;
+    __try { br = WrBridgesFix(g_wr.rn); } __except (EXCEPTION_EXECUTE_HANDLER) { br = -99; }
+    Log("window restore H2: bridges recomputed from their objects %d of %d (G-623)", br, g_wrBridgesSeen);
+    if (br != g_wrBridgesSeen) SetDamaged("wr-bridges: a bridge could not be recomputed from its object after the load");
+  }
   char why[96]; int bad = 0;
   __try { bad = WrScan(why, sizeof why); } __except (EXCEPTION_EXECUTE_HANDLER) { bad = 1; strcpy(why, "fault"); }
   g_wrScans++;

@@ -4049,7 +4049,7 @@ static void RbScopeKeep(SelfCheckScope& sc) {
   SC_KEEP(sc, g_tlOn); SC_KEEP(sc, g_tlComplete); SC_KEEP(sc, g_tlSet); SC_KEEP(sc, g_tlId); SC_KEEP(sc, g_tlCap); SC_KEEP(sc, g_tlN); SC_KEEP(sc, g_tlDel); SC_KEEP(sc, g_tlFull);   // G-690
   SC_DRIVEN(sc, g_tlAdds); SC_DRIVEN(sc, g_tlDels); SC_DRIVEN(sc, g_tlScans); SC_DRIVEN(sc, g_tlHit); SC_DRIVEN(sc, g_tlHitN); SC_DRIVEN(sc, g_tlTasks); SC_DRIVEN(sc, g_tlFrames); SC_DRIVEN(sc, g_tlBad); SC_DRIVEN(sc, g_tlYielded);
   SC_DRIVEN(sc, g_tlSl); SC_DRIVEN(sc, g_tlSlN); SC_DRIVEN(sc, g_tlSlCap); SC_DRIVEN(sc, g_tlSlK); SC_DRIVEN(sc, g_tlSlTasks); SC_DRIVEN(sc, g_tlLook); SC_DRIVEN(sc, g_tlUnkHits); SC_DRIVEN(sc, g_tlBack);
-  SC_KEEP(sc, g_split); SC_KEEP(sc, g_holdFb); SC_KEEP(sc, g_forceFb); SC_KEEP(sc, g_r9Pack); SC_KEEP(sc, g_r9Proven); SC_KEEP(sc, g_r9NoWorld); SC_KEEP(sc, g_rFromSim);
+  SC_KEEP(sc, g_split); SC_KEEP(sc, g_holdFb); SC_KEEP(sc, g_forceFb); SC_KEEP(sc, g_r9Pack); SC_KEEP(sc, g_r9Proven); SC_KEEP(sc, g_r9NoWorld); SC_KEEP(sc, g_wrBridgesSeen); SC_KEEP(sc, g_rFromSim);
   SC_KEEP(sc, g_rFromSim0); SC_KEEP(sc, g_verbose); SC_KEEP(sc, g_quiet); SC_KEEP(sc, g_inferred); SC_KEEP(sc, g_now); SC_KEEP(sc, g_reinsert);
   SC_KEEP(sc, g_lotMoved); SC_KEEP(sc, g_lockEnter); SC_KEEP(sc, g_lockLeave); SC_KEEP(sc, g_beforeL); SC_KEEP(sc, g_afterL); SC_KEEP(sc, g_frame);
   SC_KEEP(sc, g_post); SC_KEEP(sc, g_sliceMs); SC_KEEP(sc, g_fallbackMs); SC_KEEP(sc, g_firstSliceMs); SC_KEEP(sc, g_modelWrite);
