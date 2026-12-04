@@ -227,6 +227,18 @@ namespace Atlas
             if (Sims3.Gameplay.GameStates.IsEditTownState) return Refuse("edit-town (Edit Town holds its own copies of lot positions)");
             if (slide)
             {
+                // docs/022 §8.8.29: a household, selected or unknown-scope Sim is never dropped: the largest smaller step
+                // that keeps them all inside, or wait (no timeout while the player can still move the Sim)
+                int[] step = null; long waitedFrom = 0;
+                while ((step = HouseholdStep(dx, dz)) == null)
+                {
+                    if (!RebaseTask.Running) return Refuse("halted while waiting for the household to leave the dropped column");
+                    long now = ClockUs();
+                    if (waitedFrom == 0 || now - waitedFrom > 60000000L) { Say("hub: waiting: household Sim in the dropped column of (" + dx + ", " + dz + "), checked again every tick"); waitedFrom = now; }
+                    Simulator.Sleep(1);
+                }
+                if (step[0] != dx || step[1] != dz) { Say("hub: smaller step (" + step[0] + ", " + step[1] + ") of (" + dx + ", " + dz + "): the full step would drop a household Sim; the hub asks again after it"); dx = step[0]; dz = step[1]; }
+                ParkSims(dx, dz);
                 string why = SlideRefusal(dx, dz, true);
                 if (why != null) return Refuse(why);
             }
@@ -262,6 +274,7 @@ namespace Atlas
                     }
                     if (block != null) return Refuse("one-way-unmapped-script: " + block);
                     // the drain and the walk took ticks: a household Sim may have walked into the dropped column meanwhile
+                    ParkSims(dx, dz);   // a non-household Sim that walked in meanwhile (no yield: Destroy is EA's own, in this tick)
                     string again = SlideRefusal(dx, dz, false);
                     if (again != null) return Refuse(again + " (second check, right before the slide)");
                     r = RebaseNative.Slide(dx, dz, 0);
@@ -269,7 +282,7 @@ namespace Atlas
                     if (r == 1)
                     {
                         int moved = pre.Apply();
-                        tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + PageInEntered(dx, dz);
+                        tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + PageInEntered(dx, dz) + ", " + RestoreParked(dx, dz);
                         if (moved != pre.Recorded || pre.Errors > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", errors " + pre.Errors + " (native side already moved: session damaged)"); }
                     }
                 }
@@ -325,6 +338,75 @@ namespace Atlas
 
         // household, selected and unknown-scope Sims count as household (sims3-modernization PlayerSims.cs rule, no lift)
         internal static bool HouseholdScope(Sim s) { return Scope.HouseholdExempt(s); }   // the shared predicate (AtlasNative.cs); LongRoute.cs too (G-654)
+
+        // §8.8.29 parking: non-household Sims that a slide drops leave the world the way EA's GoToVirtualHome does it
+        // (the actor destroyed, its SimDescription kept) and are instantiated again once their position is back inside
+        // the window. Cleared at world teardown (ForgetTypes); nothing goes into the save (EA keeps the descriptions).
+        static readonly List<SlideParkCore.Parked> sParked = new List<SlideParkCore.Parked>();
+        static int sParkedTotal, sRestoredTotal, sRestoreSkipped;
+
+        // the largest step toward (dx, dz) that drops no household-scope Sim (houseboat points included); null: wait
+        static int[] HouseholdStep(int dx, int dz)
+        {
+            float[] b = Box();
+            List<float[]> pts = new List<float[]>();
+            foreach (Sim s in Sims3.Gameplay.Queries.GetObjects<Sim>())
+            {
+                if (s == null || !HouseholdScope(s)) continue;
+                try
+                {
+                    Vector3 p = s.Position; pts.Add(new float[] { p.x, p.z });
+                    // HB-0: the boat's points count as the Sim's; a throw inside Any answers true: unknown, wait
+                    if (HouseboatGuard.Any(s, delegate(float x, float z) { pts.Add(new float[] { x, z }); return false; })) return null;
+                }
+                catch (Exception) { return null; }   // position unreadable: unknown scope counts as household
+            }
+            return SlideParkCore.Choose(b, pts, dx, dz);
+        }
+
+        // park every non-household Sim in the dropped column of (dx, dz); returns how many
+        static int ParkSims(int dx, int dz)
+        {
+            float[] b = Box(); int n = 0;
+            foreach (Sim s in new List<Sim>(Sims3.Gameplay.Queries.GetObjects<Sim>()))
+            {
+                if (s == null || HouseholdScope(s)) continue;   // household, selected and unknown scope: never moved
+                try
+                {
+                    Vector3 p = s.Position;
+                    if (!SlideParkCore.Dropped(b, p.x, p.z, dx, dz)) continue;
+                    SimDescription d = s.SimDescription;
+                    if (s.Parent != null || HouseboatGuard.Any(s, delegate(float x, float z) { return true; })) continue;   // riding or on a boat: the boat's own rule (HB-1)
+                    s.InteractionQueue.CancelAllInteractions();
+                    s.Destroy();
+                    SlideParkCore.Add(sParked, new SlideParkCore.Parked(d.SimDescriptionId, p.x, p.y, p.z, d));
+                    n++; sParkedTotal++;
+                }
+                catch (Exception e) { Say("hub: park: " + SafeName(s) + " threw " + e.GetType().Name + " (left in place; the native precheck refuses if it stays in the column)"); }
+            }
+            if (n > 0) Say("hub: parked " + n + " non-household Sims of the dropped column (" + dx + ", " + dz + "); parked now " + sParked.Count);
+            return n;
+        }
+
+        // after a one-way slide: parked positions follow it, the ones inside the window again come back
+        static string RestoreParked(int dx, int dz)
+        {
+            SlideParkCore.Shift(sParked, dx, dz);
+            int back = 0, skip = 0;
+            foreach (SlideParkCore.Parked p in SlideParkCore.TakeDue(sParked, Box()))
+            {
+                SimDescription d = p.Handle as SimDescription;
+                try
+                {
+                    // EA instantiated it meanwhile, or it is gone: nothing to bring back
+                    if (d == null || d.CreatedSim != null) { skip++; continue; }
+                    if (d.Instantiate(new Vector3(p.X, p.Y, p.Z)) != null) back++; else skip++;
+                }
+                catch (Exception) { skip++; }
+            }
+            sRestoredTotal += back; sRestoreSkipped += skip;
+            return "parked Sims: restored " + back + ", skipped " + skip + ", still parked " + sParked.Count + " (total parked " + sParkedTotal + ")";
+        }
 
         // page: page out the one ordinary lot of the leaving strip (R-9, real slides only; slidecheck and the second check
         // only classify)
@@ -488,7 +570,7 @@ namespace Atlas
         // ---- Rd: the script-held positions (P3: RebaseWalk, a bounded heap walk from the live objects and the statics) ----
 
         static List<Type> sStaticTypes;
-        internal static void ForgetTypes() { sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
+        internal static void ForgetTypes() { sParked.Clear(); sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
 
         // EA's microsecond StopWatch for the walk's slices (the game's System.dll has no Stopwatch); freed at Halt
         static StopWatch sClock;

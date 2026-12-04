@@ -2784,6 +2784,39 @@ thread is covered by the Drain wait, not the gate wait].
 EA's whole-graph rebuild 0xC6BCCC -> 0xC6BE53 first), `one-way-unmapped` (map each remaining holder), R-7 cells skipped
 while the run continues (find the owner in the gate, not only from key builds).
 
+### 8.8.29 Dropped-column parking (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+Replaces the §8.8.27 design's Sim half of `dropped-column-occupied`. Script only (`Rebase.cs`, rule in
+`SlideParkCore.cs`, self-check `tools/selftest/slidepark`, 19 checks). No new switch: it runs only inside a one-way
+`rebase slide`, which needs `[Rebase] Enable=1`.
+
+- **Household never moved.** Household, selected and unknown-scope Sims (`Scope.HouseholdExempt`; a position or
+  houseboat read that throws counts as unknown) are never parked. A point leaves the window in some step of any split of
+  (dx, dz) exactly when it leaves with (dx, dz) itself (the window is a box, the end position is the same), so another
+  step order cannot spare one; a smaller step can. The hub takes the largest whole-chunk step toward (dx, dz) with the
+  same signs that drops none of them (`hub: smaller step (sx, sz) of (dx, dz)`; the caller asks again later) and, when
+  every step drops one, waits: re-checked every tick, a line every 60 s (`hub: waiting: household Sim in the dropped
+  column`), no timeout; only a halt of the rebase task ends the wait.
+- **Non-household Sims parked.** Each non-household Sim in the dropped column (not riding, not on a houseboat: HB-1's
+  rule) has its queue cancelled and is destroyed, keeping its `SimDescription`: EA's own way a visitor leaves the world
+  (`GoToVirtualHomeInternal` ends in `Actor.FadeOut(yield, destroyObject: true)`) [verified, script read, Steam 1.67].
+  The list keeps (description id, position in the window frame); every one-way slide moves the positions by the step,
+  and an entry whose position is inside the window again is instantiated there (`SimDescription.Instantiate(Vector3)`).
+  An entry EA instantiated meanwhile (`CreatedSim` set) or that throws is skipped and counted. Parking runs before the
+  native dry run and again right before the slide (same tick: late arrivals). The PASS line ends with `parked Sims:
+  restored N, skipped M, still parked K (total parked T)`. The list is cleared at task start and halt (world change);
+  nothing is saved: EA keeps the descriptions, and a save while Sims are parked saves them as off-world townies, as EA
+  does for any visitor who went home [inferred I-022-108].
+- **Objects outside lots: not built** (planned, handoff `docs/handoffs/slide-known-cases-1204.md`): they need a
+  save-safe sidecar (a destroyed object is gone from the save); until then the native precheck's -9 stays for them.
+  Lot objects go with their lot's page-out (R-9 `LeavingLots`, unchanged).
+- Safety net kept: the native precheck still refuses -9 for anything left in the column (a Destroy that has not landed
+  yet [inferred: `Destroy` is synchronous for Sims], an object of unknown kind).
+
+Claims: I-022-108 a parked non-household Sim saved while parked loads as an off-world townie, like a visitor who went home
+[inferred; live check: park, save, load]. I-022-109 `Sim.Destroy` removes the native object before the next native
+dry run in the same tick [inferred; live check: the rerun job's precheck shows 0 dropped Sims after parking].
+
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 
 Framing: the 16-bit routing chunk id (shorelineMap key `chunk << 16 | wp`, §8.8.12; the lot portal's 14 stored bits,
