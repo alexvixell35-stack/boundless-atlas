@@ -6,7 +6,8 @@
 //   target  -> defer (PagedLots.Out / Drop wait until the route ends, at most kMaxDeferMs, counted);
 //   through -> the lot gets EA's own impassable discourage footprint (Route.AddDiscourageFootprint, bHighImpassable, the
 //              mechanism EA's DynamicRegionBase and social groups use; a live one blocks routes [verified s3 docs/200 run 1])
-//              keyed by the lot's own object id (no new object, nothing in the save). Before Out commits, each through
+//              owned by a hidden DynamicSlot just outside the lot (EA's route manager refuses a Lot's own id: no footprint
+//              component), destroyed on unmark and before every save (nothing in the save). Before Out commits, each through
 //              Sim's goal is planned with the mark live; a failed plan = no way around = defer. Marked lots: the Sim's
 //              running route is replanned by EA's own mid-route push (RequestMidRoutePush, then DoRoute's r.Replan()).
 //              All Sims, household included (Rodney 2026-12-04); household replans are counted apart.
@@ -44,7 +45,9 @@ namespace Atlas
         static readonly Dictionary<ulong, bool> sNeeded = new Dictionary<ulong, bool>();   // lots a route needs: left routable
         static readonly List<ulong> sFresh = new List<ulong>();                          // marked since the last Tick: replan through routes
         internal static readonly RouteAwareCore.Deferral sDefer = new RouteAwareCore.Deferral();
-        static int sAroundNpc, sAroundHh;
+        static int sAroundNpc, sAroundHh, sRefused;
+        static readonly Dictionary<ulong, GameObject> sOwners = new Dictionary<ulong, GameObject>();   // lot -> the mark's owner slot
+        static bool sSaving, sBracket, sBracketOk;
         static int sOn = -1, sMarked, sUnmarked, sPushNpc, sPushHh, sStillThrough, sIgnored, sNoWayNpc, sNoWayHh, sPriorityIn, sFaults, sTicks, sLastIn;
         static string sLastWhy;
 
@@ -62,7 +65,8 @@ namespace Atlas
         }
         static int Read() { return AtlasNative.Has(AtlasNative.kP1) ? Native.RouteAware() : 0; }   // own method: an unbound call fails here, inside the try
 
-        static ulong Handle(Lot lot) { return lot.ObjectId.Value; }
+        // the mark's owner object id (0 = no live mark)
+        static ulong OwnerId(ulong lotId) { GameObject g; return sOwners.TryGetValue(lotId, out g) && g != null && !g.HasBeenDestroyed ? g.ObjectId.Value : 0UL; }
 
         static bool Rect(Lot lot, out float[] xs, out float[] zs)
         {
@@ -106,12 +110,13 @@ namespace Atlas
             foreach (object o in LotManager.AllLots)
             {
                 Lot lot = o as Lot;
-                if (lot == null || !sMarks.Has(lot.LotId)) continue;
+                ulong owner = lot == null ? 0UL : OwnerId(lot.LotId);
+                if (owner == 0) continue;
                 float[] xs, zs;
-                bool ours = pr.mBlockerObjectId == Handle(lot) || (Rect(lot, out xs, out zs) && LotFootprint.RectDist(xs, zs, pr.mBlockerLocation.x, pr.mBlockerLocation.z) == 0f);
+                bool ours = pr.mBlockerObjectId == owner || (Rect(lot, out xs, out zs) && LotFootprint.RectDist(xs, zs, pr.mBlockerLocation.x, pr.mBlockerLocation.z) == 0f);
                 if (!ours) continue;
                 bool hh = sim == null || Fog.HouseholdOf(sim);
-                r.AddObjectToIgnoreForRoute(new ObjectGuid(Handle(lot)));
+                r.AddObjectToIgnoreForRoute(new ObjectGuid(owner));
                 r.Replan();
                 if (r.PlanResult.Succeeded()) { sIgnored++; Line(hh, "p1 routeaware: plan blocked by the mark of lot 0x" + lot.LotId.ToString("X16") + " (destination); mark ignored for this route, household=" + (hh ? 1 : 0)); return; }
                 Unmark(lot.LotId, "a route has no way around it");
@@ -145,6 +150,7 @@ namespace Atlas
         // P1's current lot, else the lot "auto" picks (pinned so "out same" pages it); "cancel" cancels the last driven
         // Sim's queue. Returns what it did. A test entry: it orders Sims like a player's click, nothing else.
         static Sim sDriven;
+        const float kNearM = 8f;
         public static Dictionary<string, object> Drive(string role, string kind)
         {
             Dictionary<string, object> r = new Dictionary<string, object>();
@@ -168,16 +174,27 @@ namespace Atlas
                 }
             }
             if (sim == null) throw new InvalidOperationException("routeaware drive: no " + role + " Sim");
+            float[] xs, zs; Rect(lot, out xs, out zs);
+            float half = 0f;
+            for (int i = 0; i < 4; i++) half = Math.Max(half, (float)Math.Sqrt((xs[i] - c.x) * (xs[i] - c.x) + (zs[i] - c.z) * (zs[i] - c.z)));
+            Vector3 dir = c - sim.Position; dir.y = 0f;
+            float len = (float)Math.Sqrt(dir.x * dir.x + dir.z * dir.z);
+            if (len < 1f) dir = Vector3.UnitX; else dir = dir / len;
+            // the NPC is placed kNearM outside the lot on its own side first (a far NPC drives, and a car route never
+            // crosses the lot): the walk is lot + 2 x kNearM, short of EA's car distance. Household Sims are never moved.
+            bool placed = false;
+            if (role != "household")
+            {
+                Vector3 at = c - dir * (half + kNearM);
+                at.y = World.GetTerrainHeight(at.x, at.z);
+                sim.InteractionQueue.CancelAllInteractions();
+                sim.SetPosition(at); sim.SetForward(dir);
+                placed = true;
+            }
             Vector3 to = c;
             if (kind == "through")
             {
-                float[] xs, zs; Rect(lot, out xs, out zs);
-                float half = 0f;
-                for (int i = 0; i < 4; i++) half = Math.Max(half, (float)Math.Sqrt((xs[i] - c.x) * (xs[i] - c.x) + (zs[i] - c.z) * (zs[i] - c.z)));
-                Vector3 dir = c - sim.Position; dir.y = 0f;
-                float len = (float)Math.Sqrt(dir.x * dir.x + dir.z * dir.z);
-                if (len < 1f) dir = Vector3.UnitX; else dir = dir / len;
-                to = c + dir * (half + 15f);
+                to = c + dir * (half + kNearM);
                 to.y = World.GetTerrainHeight(to.x, to.z);
             }
             Sims3.Gameplay.Interactions.InteractionInstance ii = Terrain.GoHere.GetSingleton(sim, to).CreateInstance(Terrain.Singleton, sim,
@@ -187,7 +204,7 @@ namespace Atlas
             bool queued = sim.InteractionQueue.Add(ii);
             sDriven = sim;
             r["sim"] = sim.FullName; r["household"] = Fog.HouseholdOf(sim); r["lot"] = "0x" + lot.LotId.ToString("X16"); r["queued"] = queued;
-            r["x"] = (double)to.x; r["z"] = (double)to.z; r["distM"] = (double)(sim.Position - c).Length();
+            r["x"] = (double)to.x; r["z"] = (double)to.z; r["distM"] = (double)(sim.Position - c).Length(); r["placed"] = placed;
             Say("p1 routeaware drive: " + role + " " + kind + " sim '" + sim.FullName + "' lot 0x" + lot.LotId.ToString("X16") + " queued=" + queued);
             return r;
         }
@@ -219,7 +236,9 @@ namespace Atlas
                 n++;
             }
             foreach (Sim sim in s.Routing) if (!recorded.ContainsKey(sim)) { cls[n] = RouteAwareCore.kUnknown; around[n] = true; n++; }
-            string why = RouteAwareCore.Decide(cls, around);
+            bool live = true;
+            if (sCommit) for (int i = 0; i < n; i++) if (cls[i] == RouteAwareCore.kThrough) { if (!sMarks.Has(lot.LotId)) Mark(lot); live = sMarks.Has(lot.LotId); break; }
+            string why = RouteAwareCore.Decide(cls, around, live);
             if (why != null && sCommit && !Wanted(lot.LotId)) Unmark(lot.LotId, "page-out deferred");
             return why == null ? null : kDefer + why;
         }
@@ -260,25 +279,57 @@ namespace Atlas
         // ---- marks ----
         static void Mark(Lot lot)
         {
-            float[] xs, zs;
-            if (!Rect(lot, out xs, out zs) || !sMarks.Add(lot.LotId)) return;
-            // corners in angle order round the centre (EA's footprints are point rings)
-            float cx = (xs[0] + xs[1] + xs[2] + xs[3]) / 4f, cz = (zs[0] + zs[1] + zs[2] + zs[3]) / 4f;
-            int[] o = { 0, 1, 2, 3 };
-            Array.Sort(o, delegate(int a, int b) { return Math.Atan2(zs[a] - cz, xs[a] - cx).CompareTo(Math.Atan2(zs[b] - cz, xs[b] - cx)); });
+            float[] xs, zs, rx, rz;
+            if (sSaving || !Rect(lot, out xs, out zs) || !RouteAwareCore.Ring(xs, zs, out rx, out rz) || !sMarks.Add(lot.LotId)) return;
+            float y = lot.Corners[0].y;
             Vector3[] ring = new Vector3[4];
-            Vector3 c0 = lot.Corners[0];
-            for (int i = 0; i < 4; i++) ring[i] = new Vector3(xs[o[i]], c0.y, zs[o[i]]);
-            if (!Route.AddDiscourageFootprint(Handle(lot), ring, true, false)) { sMarks.Drop(lot.LotId); Say("p1 routeaware: mark of lot 0x" + lot.LotId.ToString("X16") + " REFUSED by the route manager"); return; }
+            for (int i = 0; i < 4; i++) ring[i] = new Vector3(rx[i], y, rz[i]);
+            // the owner: a hidden DynamicSlot on no lot, just outside a corner (EA's DynamicRegionBase pattern; a Lot's id has
+            // no footprint component and is refused); bAllowPlacementInWorld: the owner stands in the world, not on a lot
+            float[] ox = new float[4], oz = new float[4];
+            RouteAwareCore.OwnerCandidates(xs, zs, ox, oz);
+            string why = EnsureBracket() ? "no corner of the lot has a point on no lot for the mark's owner" : "no save bracket";
+            GameObject slot = null;
+            try
+            {
+                for (int i = 0; i < 4 && slot == null && sBracketOk; i++)
+                {
+                    Vector3 p = new Vector3(ox[i], World.GetTerrainHeight(ox[i], oz[i]), oz[i]);
+                    Lot at = LotManager.GetLotAtPoint(p);
+                    if (at != null && !at.IsWorldLot) continue;
+                    slot = GlobalFunctions.CreateObjectOutOfWorld("DynamicSlot") as GameObject;
+                    if (slot == null) { why = "no DynamicSlot"; break; }
+                    slot.SetPosition(p);
+                    slot.SetHiddenFlags(HiddenFlags.Model);
+                    slot.AddToWorld();
+                    if (!Route.AddDiscourageFootprint(slot.ObjectId.Value, ring, true, true)) { slot.Destroy(); slot = null; why = "the route manager refused the footprint"; break; }
+                }
+            }
+            catch (Exception e) { if (slot != null) { try { slot.Destroy(); } catch (Exception) { } slot = null; } why = "threw " + e.GetType().Name; Fault("mark", e); }
+            if (slot == null)
+            {
+                sMarks.Drop(lot.LotId);
+                if (++sRefused <= 3) Say("p1 routeaware: mark of lot 0x" + lot.LotId.ToString("X16") + " REFUSED: " + why);
+                return;
+            }
+            sOwners[lot.LotId] = slot;
             sMarked++; sFresh.Add(lot.LotId);
-            Say("p1 routeaware: lot 0x" + lot.LotId.ToString("X16") + " marked unroutable (marks " + sMarks.Count + ")");
+            Say("p1 routeaware: lot 0x" + lot.LotId.ToString("X16") + " marked unroutable (owner 0x" + slot.ObjectId.Value.ToString("X16") + ", marks " + sMarks.Count + ")");
+        }
+        static void DropOwner(ulong lotId)
+        {
+            GameObject g;
+            if (!sOwners.TryGetValue(lotId, out g)) return;
+            sOwners.Remove(lotId);
+            if (g == null || g.HasBeenDestroyed) return;
+            try { Route.RemoveDiscourageFootprint(g.ObjectId.Value); } catch (Exception e) { Fault("unmark", e); }
+            try { g.Destroy(); } catch (Exception e) { Fault("owner destroy", e); }
         }
         static void Unmark(ulong lotId, string why)
         {
             if (!sMarks.Has(lotId)) return;
             sMarks.Drop(lotId);
-            Lot lot = PagedLots.Find(lotId);
-            try { if (lot != null) Route.RemoveDiscourageFootprint(Handle(lot)); } catch (Exception e) { Fault("unmark", e); }
+            DropOwner(lotId);
             sUnmarked++;
             Say("p1 routeaware: lot 0x" + lotId.ToString("X16") + " routable again (" + why + ", marks " + sMarks.Count + ")");
         }
@@ -299,6 +350,8 @@ namespace Atlas
         {
             if (++sTicks % 50 != 0) return;
             if (!On) { if (sMarks.Count > 0) ClearAll("switch or gate off"); return; }
+            EnsureBracket();
+            if (sSaving) return;
             try
             {
                 if (!GameStates.IsLiveState || GameStates.IsTravelling) return;
@@ -367,13 +420,21 @@ namespace Atlas
         {
             List<ulong> all = new List<ulong>();
             sMarks.Clear(all);
-            foreach (ulong l in all)
-            {
-                Lot lot = PagedLots.Find(l);
-                try { if (lot != null) Route.RemoveDiscourageFootprint(Handle(lot)); } catch (Exception) { }
-                sUnmarked++;
-            }
+            foreach (ulong l in all) { DropOwner(l); sUnmarked++; }
+            foreach (ulong l in new List<ulong>(sOwners.Keys)) DropOwner(l);   // none expected: an owner always has a mark
             if (all.Count > 0) Say("p1 routeaware: " + all.Count + " marks dropped (" + why + ")");
+        }
+
+        // the owners are world objects: every save drops them first (nothing of ours in the save); Tick marks again after
+        static bool EnsureBracket()
+        {
+            if (sBracket) return sBracketOk;
+            sBracket = true;
+            string why = SaveBracket.Register("routeaware", 12, delegate(string kind, bool travelling) { sSaving = true; ClearAll("save " + kind); return null; },
+                delegate(object token, string kind, uint result) { sSaving = false; });
+            sBracketOk = why == null;
+            if (why != null) Say("p1 routeaware: save bracket failed: " + why + " (no marks: their owners would reach the save)");
+            return sBracketOk;
         }
 
         internal static void WorldQuit()
@@ -393,7 +454,7 @@ namespace Atlas
             r["build"] = kBuild; r["on"] = On; r["marks"] = sMarks.Count; r["marked"] = sMarked; r["unmarked"] = sUnmarked; r["routes"] = sRoutes.Count;
             r["replansNpc"] = sPushNpc; r["replansHousehold"] = sPushHh; r["stillThrough"] = sStillThrough; r["ignored"] = sIgnored;
             r["noWayNpc"] = sNoWayNpc; r["noWayHousehold"] = sNoWayHh; r["deferrals"] = sDefer.Count; r["deferMs"] = sDefer.TotalMs; r["deferMaxMs"] = sDefer.MaxMs;
-            r["deferGiveUps"] = sDefer.GiveUps; r["priorityIn"] = sPriorityIn; r["aroundNpc"] = sAroundNpc; r["aroundHousehold"] = sAroundHh; r["needed"] = sNeeded.Count; r["faults"] = sFaults;
+            r["deferGiveUps"] = sDefer.GiveUps; r["priorityIn"] = sPriorityIn; r["aroundNpc"] = sAroundNpc; r["aroundHousehold"] = sAroundHh; r["needed"] = sNeeded.Count; r["faults"] = sFaults; r["refused"] = sRefused; r["owners"] = sOwners.Count;
             return r;
         }
     }
