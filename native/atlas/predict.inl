@@ -23,7 +23,7 @@
 static const int kPsVersion = 1;
 static int g_psPredict, g_psReadAhead = 1, g_psHorizonS = 30, g_psHurryMs = 2000, g_psWasteMB = 16, g_psVerbose, g_psRetain = 1, g_psTriggerMB = 1200, g_psResumeMB = 1400;
 // docs/071 layers and the docs/050 PS-5 tick gate, all off by default (IcStreamCfg 10..14)
-static int g_psRecloud, g_psRecloudFarM, g_psTilePageOut, g_psTileM = 512, g_psTickGateMs, g_psRecloudMax = 1;
+static int g_psRecloud, g_psRecloudFarM, g_psTilePageOut, g_psTileM = 512, g_psTickGateMs, g_psRecloudMax = 1, g_psRecord;
 static CRITICAL_SECTION g_psLock;
 static HANDLE g_psWake, g_psThread;
 static PsRing g_psRing;
@@ -130,13 +130,13 @@ static DWORD WINAPI PsWorker(LPVOID) {
 // ---- internal calls (group 12 "stream") ----
 
 // 0 Predict, 1 ReadAhead, 2 HorizonS, 3 HurryMs, 4 WasteCapMB, 5 Verbose, 6 version, 7 Retain, 8 TriggerMB, 9 ResumeMB,
-// 10 Recloud, 11 RecloudFarM, 12 TilePageOut, 13 TileM, 14 TickGateMs, 15 RecloudMax
+// 10 Recloud, 11 RecloudFarM, 12 TilePageOut, 13 TileM, 14 TickGateMs, 15 RecloudMax, 16 Record
 static int __cdecl IcStreamCfg(int what) {
   switch (what) {
     case 0: return g_psPredict; case 1: return g_psReadAhead; case 2: return g_psHorizonS; case 3: return g_psHurryMs;
     case 4: return g_psWasteMB; case 5: return g_psVerbose; case 6: return kPsVersion; case 7: return g_psRetain;
     case 8: return g_psTriggerMB; case 9: return g_psResumeMB; case 10: return g_psRecloud; case 11: return g_psRecloudFarM;
-    case 12: return g_psTilePageOut; case 13: return g_psTileM; case 14: return g_psTickGateMs; case 15: return g_psRecloudMax; default: return -1;
+    case 12: return g_psTilePageOut; case 13: return g_psTileM; case 14: return g_psTickGateMs; case 15: return g_psRecloudMax; case 16: return g_psRecord; default: return -1;
   }
 }
 // largest free block of the address space in MB (VirtualQuery walk; the script half asks every 2 s at most)
@@ -219,6 +219,7 @@ static void PredictInit(const wchar_t* ini) {
   if (g_psRecloudFarM) g_psRecloudFarM = PsClamp(g_psRecloudFarM, 64, 1 << 20);   // 0 = the far trigger is off
   g_psRecloudMax = PsClamp((int)GetPrivateProfileIntW(L"Stream", L"RecloudMax", 1, ini), 1, 16);   // 16 = the native page notes
   g_psTilePageOut = (int)GetPrivateProfileIntW(L"Stream", L"TilePageOut", 0, ini) == 1 ? 1 : 0;
+  g_psRecord = (int)GetPrivateProfileIntW(L"Stream", L"Record", 0, ini) == 1 ? 1 : 0;
   g_psTileM = PsClamp((int)GetPrivateProfileIntW(L"Stream", L"TileM", 512, ini), 16, 1 << 16);
   g_psTickGateMs = (int)GetPrivateProfileIntW(L"Stream", L"TickGateMs", 0, ini);
   if (g_psTickGateMs) g_psTickGateMs = PsClamp(g_psTickGateMs, 5, 1000);   // 0 = no tick gate
@@ -231,5 +232,5 @@ static void PredictInit(const wchar_t* ini) {
   Log("atlas:stream start version %d Predict=%d ReadAhead=%d HorizonS=%d HurryMs=%d WasteCapMB=%d Retain=%d TriggerMB=%d ResumeMB=%d Verbose=%d born=%d%s",
       kPsVersion, g_psPredict, g_psReadAhead, g_psHorizonS, g_psHurryMs, g_psWasteMB, g_psRetain, g_psTriggerMB, g_psResumeMB, g_psVerbose, g_bornLive ? 1 : 0,
       g_psPredict ? ", worker on" : (int)GetPrivateProfileIntW(L"Stream", L"Predict", 0, ini) == 1 ? ", SKIP worker not started" : ", off");
-  Log("atlas:stream layers Recloud=%d RecloudFarM=%d RecloudMax=%d TilePageOut=%d TileM=%d TickGateMs=%d", g_psRecloud, g_psRecloudFarM, g_psRecloudMax, g_psTilePageOut, g_psTileM, g_psTickGateMs);
+  Log("atlas:stream layers Recloud=%d RecloudFarM=%d RecloudMax=%d TilePageOut=%d TileM=%d TickGateMs=%d Record=%d", g_psRecloud, g_psRecloudFarM, g_psRecloudMax, g_psTilePageOut, g_psTileM, g_psTickGateMs, g_psRecord);
 }
