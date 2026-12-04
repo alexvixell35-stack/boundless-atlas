@@ -28,7 +28,8 @@
 // never counted in the dropped column and never moved. Without a row option (0, 0, 0) is a world position as any other.
 // Fixed holders (the caller's world lot: corners, position and entry point from the terrain extents) are left under
 // "<key> (world frame)". Family rule: a key not in the table whose field name ends in a direction, colour or rotation
-// word (Fwd, Forward, Direction, Dir, Normal, Color, Rotation, or the name Up) is leave; the row carries Family.
+// word (Fwd, Forward, Direction(s), Dir, Normal, Color, Rotation, Offset(s), or the name Up) is leave; the row carries
+// Family. Constant rule (before the family rule): a static readonly field read directly is leave, family "constant".
 // A key not in the table is unclassified and refuses a one-way slide; once classified it no longer blocks. A position
 // used as a dictionary or set key is always rekey (moving it in place would break the hash), whatever the table says. Household scope: a root the caller
 // marks household (household, selected or unknown-scope Sim) and every static root count as household; a shift hit
@@ -111,6 +112,74 @@ namespace Atlas
             "shift Sims3.UI.MapTagPickerDialog.mPrevPosition zero-unset",                         // same pattern [verified writer]
             "shift Sims3.UI.Hud.OpportunityDialog.mPrevPosition zero-unset",                      // same pattern [verified writer]
             "leave Sims3.Gameplay.Objects.SnowWaterFight+PlayWith+Definition.mHitPosition",       // scratch: set from the pick at the top of Test, read in the same Test [verified]
+            // known-cases rerun2 12-04 (objects-park, forcefallback-sv; docs/022 §8.8.50): EA and NRaas keys [verified: writers and readers read]
+            "shift NRaas.OverwatchSpace.Alarms.StuckCheck+StuckSimData.mLastPosition",            // compared with the Sim's Position; default Invalid
+            "shift ScriptCore.Route.mOriginalStartPoint zero-unset",                              // GetOriginalStartPoint; zero before the first plan
+            "shift ScriptCore.Route.mCurrentStartPoint zero-unset",                               // set on Replan, GetCurrentStartPoint
+            "shift ScriptCore.Route.mPlanStartPoint zero-unset",                                  // GetPlanStartPoint
+            "shift ScriptCore.Route.mDestinationPoint zero-unset",                                // GetApproximateOriginalDestination, compared on AddDestination
+            "shift Sims3.SimIFace.RoutePlanResult.mDestination zero-unset",                       // read by gameplay (GetLotAtPoint), AboutToPlanCallback
+            "shift Sims3.SimIFace.RoutePlanResult.mBlockerLocation zero-unset",                   // door Position; zero = no blocker (IsSimilarTo(Zero))
+            "shift Sims3.Gameplay.ActorSystems.BuffFrozenSolid+BuffInstancFrozenSolid.mResetPos zero-unset", // Teleport target on thaw
+            "leave Sims3.Gameplay.ActorSystems.MoodManager.kColorForWorstMood",                   // RGB
+            "leave Sims3.Gameplay.CAS.CASLogic.mPosition",                                        // constant CAS room point, camera offset
+            "shift Sims3.Gameplay.Core.Camera+PersistedData.mPosition",                           // saved camera, restored by RestorePersistedState
+            "shift Sims3.Gameplay.Core.Camera+PersistedData.mTarget",                             // same
+            "shift Sims3.Gameplay.Core.Camera.mLastCutawayFocusPos zero-unset",                   // actor Position, SetWallCutawayFocusPos
+            "shift Sims3.Gameplay.Core.Camera.mPreviousPosition",                                 // change detector vs the camera; default Invalid
+            "shift Sims3.Gameplay.Core.Camera.mPreviousTarget",                                   // same
+            "leave Sims3.Gameplay.Core.LotManager+RunStuckCheckHelper.kDirections[]",             // unit directions
+            "leave Sims3.Gameplay.Core.PlumbBob+SlotOffset.Offset",                               // constant slot offsets
+            "shift Sims3.Gameplay.Core.SocialGroupDiscourageRegion.mPoints[] zero-unset",         // member positions; zero = spare backing slots [inferred]
+            "shift Sims3.Gameplay.Interactions.TerrainInteraction.Destination",                   // Hit.mPoint, GetLotAtPoint; default Invalid
+            "leave Sims3.Gameplay.ObjectComponents.PetSurfaceData.mContainmentOffset",            // containment offset
+            "leave Sims3.Gameplay.Objects.Entertainment.PhotoBooth.kBackdropOffsets[]",           // static readonly offsets
+            "shift Sims3.Gameplay.Objects.Jetpack.mJigStartLocation zero-unset",                  // static, compared with Actor.Position
+            "leave Sims3.Gameplay.Objects.Vehicles.BikeRack.kScooterOffset",                      // AttachToSlot offset
+            "shift Sims3.Gameplay.Routing.PortalAction.mPortalStartPos",                          // passed to LockRoutingLane later
+            "shift Sims3.Gameplay.Routing.RouteContext.mPrevDestObjPosition",                     // dest object Position; default Invalid
+            "leave Sims3.Gameplay.Situations.PromSituation.kBackdropOffsets[]",                   // static readonly offsets
+            "shift Sims3.Gameplay.Tutorial.IntroTutorial.mCouchStartPos zero-unset",              // static, default Empty, compared with the couch
+            "leave Sims3.SimIFace.Simulator+ObjectInitParameters.mCreateFacing",                  // facing direction
+            "leave Sims3.Store.Objects.TreeOfProsperity.kFreshFruitFXOffsetTree",                 // ParentTo slot offset
+            // Vector3.Zero/Empty/Origin/UnitX/UnitY/UnitZ: the static initonly rule (Hit)
+            // our own script state (s3 mods/ts3fixes, mods/ts3agent; every Vector3 field of both, read 12-04): world positions
+            // shift, (0, 0, 0) = never written; lot records dropped by their own lot-moved check (they also hold world-cell
+            // keys the walk cannot see) are left
+            "shift Ts3Fixes.Fixes.sCamPos zero-unset", "shift Ts3Fixes.Fixes.sCamTarget zero-unset", "shift Ts3Fixes.Fixes.sViewers[] zero-unset",
+            "shift Ts3Fixes.Fixes.sDartPos zero-unset", "shift Ts3Fixes.Fixes.sUsePos zero-unset", "shift Ts3Fixes.Fixes.sOwnPosA zero-unset",
+            "shift Ts3Fixes.Fixes.sOwnPosB zero-unset", "shift Ts3Fixes.Fixes.sCePos zero-unset", "shift Ts3Fixes.Fixes+BcRes.At zero-unset",
+            "shift Ts3Fixes.Fixes+EnvRes.At zero-unset", "shift Ts3Fixes.Fixes+LotReq.Target zero-unset", "shift Ts3Fixes.Fixes+LotReq.HbPos[] zero-unset",
+            "shift Ts3Fixes.Fixes+HcBoat.From zero-unset", "shift Ts3Fixes.Fixes+RlCall.From zero-unset", "shift Ts3Fixes.Fixes+UfFill.Goal zero-unset",
+            "shift Ts3Fixes.Fixes+UfFill.Start zero-unset", "shift Ts3Fixes.Fixes+NseTrack.Pos zero-unset", "shift Ts3Fixes.Fixes+StuckWatchdog+Seen.Pos zero-unset",
+            "shift Ts3Fixes.Fixes+StuckWatchdog+Still.Pos zero-unset", "shift Ts3Fixes.Fixes+SflUse.LaneA zero-unset", "shift Ts3Fixes.Fixes+SflUse.LaneB zero-unset",
+            "shift Ts3Fixes.Fixes+StuckWatchdog+Reset.Pos zero-unset", "shift Ts3Fixes.Fixes+RouteFails.Pos zero-unset", "shift Ts3Fixes.Fixes+CtDrive.End zero-unset",
+            "shift Ts3Fixes.Fixes+CtDrive.RouteEnd zero-unset", "shift Ts3Fixes.Fixes+Request.BakeSales[] zero-unset", "shift Ts3Fixes.Fixes+BuCase.Origin zero-unset",
+            "shift Ts3Fixes.Fixes+BuCase.Goal zero-unset", "shift Ts3Fixes.Fixes+BuExit.Origin zero-unset", "shift Ts3Fixes.Fixes+BuExit.Slot zero-unset",
+            "shift Ts3Fixes.Fixes+BuSlots.Pos[] zero-unset", "shift Ts3Fixes.Fixes+BtmEntry.Start zero-unset", "shift Ts3Fixes.Fixes+CpItem.Pos zero-unset",
+            "shift Ts3Fixes.Fixes+CpRecord.CamPos zero-unset", "shift Ts3Fixes.Fixes+CpRecord.CamTarget zero-unset", "shift Ts3Fixes.Fixes+CvSample.pos zero-unset",
+            "shift Ts3Fixes.Fixes+EskArm.Pos zero-unset", "shift Ts3Fixes.Fixes.sEvrSpots[] zero-unset", "shift Ts3Fixes.Fixes+FsObj.Slot zero-unset",
+            "shift Ts3Fixes.Fixes.sFsViewers[] zero-unset", "shift Ts3Fixes.Fixes+LevelLink.A zero-unset", "shift Ts3Fixes.Fixes+LevelLink.Z zero-unset",
+            "shift Ts3Fixes.Fixes.sPrxEnds[] zero-unset", "shift Ts3Fixes.Fixes+RuCase.Goal zero-unset", "shift Ts3Fixes.Fixes.sRfpPos[] zero-unset",
+            "shift Ts3Fixes.Fixes+FailEntry.Start zero-unset", "shift Ts3Fixes.Fixes+RflCmd.Goal zero-unset", "shift Ts3Fixes.Fixes+RouteSrcCall.Goal zero-unset",
+            "shift Ts3Fixes.Fixes.sBmSpot[] zero-unset", "shift Ts3Fixes.Fixes+UfGhostLine.P[] zero-unset", "shift Ts3Fixes.Fixes+UfFinishRec.End zero-unset",
+            "shift Ts3Fixes.Fixes+UfSiteSeen.Pos zero-unset", "shift Ts3Fixes.Fixes.sUfSiteCam zero-unset", "shift Ts3Fixes.Fixes+UfTpPlace.At zero-unset",
+            "shift Ts3Fixes.Fixes+UnRec.Spot zero-unset", "shift Ts3Fixes.Fixes+UnCase.From zero-unset", "shift Ts3Fixes.Fixes+VlCase.Goal zero-unset",
+            "shift Ts3Fixes.Fixes+VlCase.Eye zero-unset", "shift Ts3Fixes.Fixes+WhsCase.Goal zero-unset",
+            "leave Ts3Fixes.Fixes+SpotVerdicts.LotPos", "leave Ts3Fixes.Fixes+SpotVerdicts.NoSpotNear", "leave Ts3Fixes.Fixes+SpotVerdicts.Good[]",
+            "leave Ts3Fixes.Fixes+SpotVerdicts.Fwds[]", "leave Ts3Fixes.Fixes+SemLot.LotPos", "leave Ts3Fixes.Fixes+SemLot.Corner0", "leave Ts3Fixes.Fixes+SemLot.Corner2",
+            "leave Ts3Fixes.Fixes+UfLotGeo.m0", "leave Ts3Fixes.Fixes+UfLotGeo.m1", "leave Ts3Fixes.Fixes+UfLotGeo.m2", "leave Ts3Fixes.Fixes+UfLotGeo.m3", "leave Ts3Fixes.Fixes+UfLotGeo.C",
+            "shift Ts3Agent.Handlers.sCalibCamPos zero-unset", "shift Ts3Agent.Handlers.sCalibCamTarget zero-unset", "shift Ts3Agent.Handlers.sSwSpot zero-unset",
+            "shift Ts3Agent.Handlers.sSwBinOn zero-unset", "shift Ts3Agent.Handlers.sSwBinOff zero-unset", "shift Ts3Agent.Handlers.sHbStart zero-unset",
+            "shift Ts3Agent.Handlers.sIswSpot zero-unset", "shift Ts3Agent.Handlers.sPrSpot zero-unset", "shift Ts3Agent.Handlers.sPrLastPos zero-unset",
+            "shift Ts3Agent.Handlers.sScSamPark zero-unset", "shift Ts3Agent.Handlers.sScNpcHome zero-unset", "shift Ts3Agent.Handlers.sSrGoal zero-unset",
+            "shift Ts3Agent.Handlers.sStrandSpot[] zero-unset", "shift Ts3Agent.Handlers.sCvPos[] zero-unset", "shift Ts3Agent.Handlers.sUnroutable[] zero-unset",
+            "shift Ts3Agent.Handlers.sStormNoPath[] zero-unset", "shift Ts3Agent.Handlers+BgsSim.Sea zero-unset", "shift Ts3Agent.Handlers+BgsSim.Shore zero-unset",
+            "shift Ts3Agent.Handlers+BnpSim.Dest zero-unset", "shift Ts3Agent.Handlers+Bld.c00 zero-unset", "shift Ts3Agent.Handlers+BldPlaced.p zero-unset",
+            "shift Ts3Agent.Handlers+HlrSim.Spot zero-unset", "shift Ts3Agent.Handlers+HlrSim.Gangway zero-unset", "shift Ts3Agent.Handlers+HlrSim.GetOut zero-unset",
+            "shift Ts3Agent.Handlers+Lay.c00 zero-unset", "shift Ts3Agent.Handlers+Lay.camPos zero-unset", "shift Ts3Agent.Handlers+Lay.camTarget zero-unset",
+            "shift Ts3Agent.Handlers+ShTrack.Pos zero-unset", "shift Ts3Agent.Handlers+WcSim.supHist[] zero-unset",
+            "leave Ts3Agent.Handlers+Bld.ex", "leave Ts3Agent.Handlers+Bld.ez", "leave Ts3Agent.Handlers+Lay.ex", "leave Ts3Agent.Handlers+Lay.ez",   // tile axis offsets
         };
         readonly Dictionary<string, string> mUnless = new Dictionary<string, string>(), mIf = new Dictionary<string, string>();
         readonly Dictionary<string, bool> mZero = new Dictionary<string, bool>();
@@ -235,6 +304,7 @@ namespace Atlas
         {
             if (o == null || o is string || o is MemberInfo || o is Assembly || o is Module || o is RebaseWalk) return;
             if (o.GetType().IsValueType) return;   // boxed values are handled where they are found
+            if (Leaf(o)) { Leaves++; return; }
             if (Lazy && mRoot is Type)
             {
                 // §8.8.49: a static's delegate (alarm, event listener, callback list) runs code on its target outside the
@@ -250,6 +320,20 @@ namespace Atlas
             mSeen[o] = mRoot;
             Work w; w.O = o; w.Root = mRoot; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Pk = mPk; w.Coll = mColl; w.Depth = mDepth + 1;
             mQ.Enqueue(w);
+        }
+
+        // Rd leaves (§8.8.50): a leaf has nothing the walk follows (an array of primitives, enums or strings, or an object
+        // whose instance fields are all primitive, enum, pointer or string; FieldsOf drops those), so Visit would read
+        // nothing from it. It is never queued nor kept in the visited set: same rows, record and order, fewer objects.
+        // NoLeafSkip: the self-check's reference walk.
+        public bool NoLeafSkip;
+        public int Leaves;   // leaf references not entered (counted per reference, not per object)
+        bool Leaf(object o)
+        {
+            if (NoLeafSkip || o is Delegate) return false;
+            Array a = o as Array;
+            if (a != null) { Type et = a.GetType().GetElementType(); return et.IsPrimitive || et.IsEnum || et == typeof(string); }
+            return FieldsOf(o.GetType()).F.Length == 0;
         }
 
         // ends the slice when it has run its budget: yield, then false when the walk is past MaxTotalMs (truncated)
@@ -413,7 +497,8 @@ namespace Atlas
             n = n.Substring(n.LastIndexOf('.') + 1);
             if (n.StartsWith("m_") || n.StartsWith("s_")) n = n.Substring(2); else if (n.Length > 1 && (n[0] == 'm' || n[0] == 's') && char.IsUpper(n[1])) n = n.Substring(1);
             if (n == "Up") return "direction";
-            foreach (string w in new string[] { "Fwd", "Forward", "Direction", "Dir", "Normal" }) if (n.EndsWith(w)) return "direction";
+            foreach (string w in new string[] { "Fwd", "Forward", "Direction", "Directions", "Dir", "Normal" }) if (n.EndsWith(w)) return "direction";
+            if (n.EndsWith("Offset") || n.EndsWith("Offsets")) return "offset";   // the 8 such EA fields are all offsets [verified 12-04]
             foreach (string w in new string[] { "Color", "Colour", "Colors", "Colours" }) if (n.EndsWith(w)) return "colour";
             return n.EndsWith("Rotation") ? "rotation" : null;
         }
@@ -456,6 +541,7 @@ namespace Atlas
                 if (keyed) row.Kind = mColl != null ? Kind.Rekey : Kind.Refuse;
                 else if (fixedHit) row.Kind = Kind.Leave;
                 else if (Table.TryGetValue(key, out k)) row.Kind = k;
+                else if (l.P == null && l.F != null && l.F.IsStatic && l.F.IsInitOnly) { row.Family = "constant"; row.Kind = Kind.Leave; }   // a static readonly position is set once by its type initializer: the 14 EA ones are constants or lot-local [verified 12-04]
                 else if ((row.Family = Family(key)) != null) row.Kind = Kind.Leave;
                 else row.Kind = Kind.Unclassified;
                 Rows[key] = row;

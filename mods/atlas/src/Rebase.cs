@@ -1481,6 +1481,7 @@ namespace Atlas
             WorldFrame(w);
             w.Run(roots, RootScope, statics);
             Say("pass Rd " + what + " (script half): " + w.Line());
+            Say("Rd leaves " + what + ": " + w.Leaves + " leaf references not entered (§8.8.50), " + w.Objects + " objects walked in " + w.Ms + " ms");
             int n = 0;
             foreach (RebaseWalk.Row r in w.Sorted())
             {
