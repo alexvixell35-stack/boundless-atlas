@@ -387,8 +387,10 @@ static void SplitStep() {
 // the frame-begin hook (main thread): nothing to do costs one load
 static void StripTick();   // rebase-strip-bg.inl: [Rebase] StripBackground slices on the same hook
 static void (*g_stripTick)() = StripTick;   // the self-check's fake strip slice (it makes a model before the R-set start)
+static void StripPreTick();   // rebase-strip-pre.inl: [Rebase] StripPrebuild, the strip of the next likely slide built ahead
 static void SplitTick() {
   if (g_sbPending == 1) g_stripTick();
+  else if (g_stripPre) StripPreTick();
   if (!g_rq) {
     if (!g_rPreLive || !g_isMain()) return;
     __try { const int c0 = g_r.cursor; SplitViewTick(g_r); if (g_r.cursor > c0) ModelCheck(0, c0, g_r.cursor); }
