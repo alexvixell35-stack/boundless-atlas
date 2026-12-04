@@ -41,3 +41,10 @@ How a rule is matched to a format (`ruleMatches`): the rule regex against sample
 
 - Token-level scan, no preprocessor: a new variadic log wrapper in `native/atlas` makes extraction fail until `WRAPPERS` in `tools/log-formats.ts` names it with its prefix (this is on purpose: an unlisted wrapper would hide its lines).
 - `atlas-oop` (plugin.cpp) and test folders are not scanned.
+
+## Gates and switches (2026-12-04 evening)
+
+- Each native entry may carry `gate`: the conditions its call needs, as source text (conjuncts of every enclosing `if (...)` / `while (...)` up to the function body, plus `X` for each earlier `if (!X || ...) return` in those blocks; a format logged from several sites keeps only what every site needs).
+- The manifest carries `switches`: globals assigned from `GetPrivateProfileIntW(L"Section", L"Key", def, ini)` (optionally `== n` / `!= n` / `> n`), with section, key, default, ini (`atlas` or `ts3native` for `g_s3ini`) and comparison. A global also set elsewhere to anything but 0 / false / a plain local (a restore) is left out as unknown; sets inside self-check code (a `*check*` file, a function named `*Check*` / `*Test*`) do not count.
+- s3 `tools/harness/preflight.ts` fails a required atlas.log rule when every format that matches it is gated off by the job's `extraAsi.ini` (example: UH-5/6/7 lines required with `[Rebase] SceneMaps/Effects/RoutePaths=0`), and a rule whose formats need `oneWay` in a job that runs only round trips. Unknown conditions are WARN at most.
+- Limits: one function deep (a caller's gate is not seen); a braceless `if` nested in another braceless statement is missed.
