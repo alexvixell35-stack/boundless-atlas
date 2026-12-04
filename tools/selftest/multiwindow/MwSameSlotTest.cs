@@ -8,7 +8,7 @@ static partial class MwTest
     {
         MwSameSlotCore.Entry[] e = new MwSameSlotCore.Entry[r.Length / 4];
         for (int i = 0; i < e.Length; i++) e[i] = new MwSameSlotCore.Entry { Id = i + 1, X0 = r[i * 4], Z0 = r[i * 4 + 1], X1 = r[i * 4 + 2], Z1 = r[i * 4 + 3] };
-        return new MwSameSlotCore.Table(e, e.Length);
+        return new MwSameSlotCore.Table(e, e.Length, true);
     }
 
     static void SameSlotTests()
@@ -26,7 +26,10 @@ static partial class MwTest
         Chk(MwSameSlotCore.InSameSlot(two, 1000, 1000, 1999.9f, 1999.9f) && !MwSameSlotCore.InSameSlot(two, 1000, 1000, 2000, 1500) && MwSameSlotCore.SlotOf(two, 1000, 1000) == 1 && MwSameSlotCore.SlotOf(two, 2000, 1000) == 0
             && MwSameSlotCore.SlotOf(two, 60999, 60000) == 2 && MwSameSlotCore.SlotOf(null, 0, 0) == 0 && MwSameSlotCore.SlotOf(lap, 900, 500) == 1, "sameslot: half-open rectangles, SlotOf");
         MwSameSlotCore.Entry[] src = { new MwSameSlotCore.Entry { Id = 1, X0 = 0, Z0 = 0, X1 = 10, Z1 = 10 }, new MwSameSlotCore.Entry { Id = 2, X0 = 50, Z0 = 0, X1 = 60, Z1 = 10 } };
-        MwSameSlotCore.Table snap = new MwSameSlotCore.Table(src, 2);
+        MwSameSlotCore.Table still = new MwSameSlotCore.Table(src, 2, false);
+        Chk(MwSameSlotCore.InSameSlot(still, 5, 5, 55, 5) && MwSameSlotCore.InSameSlot(still, 5, 5, 30, 5) && MwSameSlotCore.SlotOf(still, 55, 5) == 2 && !still.Moved,
+            "sameslot: before a masked slide has moved content the slots lie in one real world: nothing is separated");
+        MwSameSlotCore.Table snap = new MwSameSlotCore.Table(src, 2, true);
         src[1].X0 = 0; src[1].X1 = 10;   // the tracker reuses its buffer: the snapshot must not follow
         Chk(!MwSameSlotCore.InSameSlot(snap, 5, 5, 55, 5) && MwSameSlotCore.SlotOf(snap, 55, 5) == 2 && snap.N == 2, "sameslot: the table is a snapshot");
         Random rnd = new Random(562);

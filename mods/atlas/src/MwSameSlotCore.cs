@@ -3,12 +3,15 @@
 // road search wrapper, H4 meta autonomy, H5 opportunities, H6 inline sites, CanSeeObject) asks one question: may a decision
 // made at point a see a candidate at point b? The table is an immutable snapshot of the live rectangles (locations and
 // pockets) in EA metres, so a hook on any thread (s3's autonomy shadow worker) reads it without a lock.
-//   true  = do not filter: no table or fewer than two slots (a single window is the vanilla town), a position that is
+//   true  = do not filter: no table or fewer than two slots (a single window is the vanilla town), a table of slots
+//           that no masked slide has moved yet (MW-2: the rectangles still lie in one real world, may overlap, and
+//           the lots between two of them are in no slot but really are near), a position that is
 //           not a number (unknown: never filter on a guess), one slot holds both points, or neither point is in any slot
 //           (nothing outside the windows is ours to separate).
 //   false = one point is in a slot and the other is not in that slot.
 // Household rule: the predicate has no household exemption on purpose (docs/049 §3.5): when the vanilla town lies in one
-// window the candidate lists are unchanged for everyone. No hook calls it yet.
+// window the candidate lists are unchanged for everyone. No hook calls it yet; the lot pager's distance rules do
+// (PagedLots.SameSlot).
 using System;
 
 namespace Atlas
@@ -27,7 +30,8 @@ namespace Atlas
         public sealed class Table
         {
             readonly Entry[] mE;
-            public Table(Entry[] e, int n) { mE = new Entry[n]; Array.Copy(e, mE, n); }
+            public readonly bool Moved;   // a masked slide has moved content into slots (the slide's per-cell table exists)
+            public Table(Entry[] e, int n, bool moved) { mE = new Entry[n]; Array.Copy(e, mE, n); Moved = moved; }
             public int N { get { return mE.Length; } }
             public Entry this[int i] { get { return mE[i]; } }
         }
@@ -42,7 +46,7 @@ namespace Atlas
 
         public static bool InSameSlot(Table t, float ax, float az, float bx, float bz)
         {
-            if (t == null || t.N < 2) return true;
+            if (t == null || t.N < 2 || !t.Moved) return true;
             if (float.IsNaN(ax) || float.IsNaN(az) || float.IsNaN(bx) || float.IsNaN(bz)) return true;
             bool any = false;
             for (int i = 0; i < t.N; i++)

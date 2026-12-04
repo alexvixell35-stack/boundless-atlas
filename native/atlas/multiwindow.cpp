@@ -552,7 +552,7 @@ static void MwSelfCheck() {
   g_mwMask = 0;
   MW_CHECK(MwSwitchByName("Mask") == 0 && IcMwMask(1, 0, 0, 16, 16) == -90 && IcMwMask(-1, 0, 0, 0, 0) == 0 && IcMwMask(-2, 0, 0, 0, 0) == 0 && IcMwMask(0, 0, 0, 0, 0) == 0, "Mask=0: an arm is refused before the slide's code, a read answers no slot");
   g_mwMask = 1;
-  MW_CHECK(MwSwitchByName("Mask") == 1 && IcMwMask(-3, 0, 0, 16, 16) == -91 && IcMwMask(-2, 0, 0, 0, 0) == 0, "Mask=1: the call reaches the slide's gate (a bad slot id is refused there, nothing armed)");
+  MW_CHECK(MwSwitchByName("Mask") == 1 && IcMwMask(-7, 0, 0, 16, 16) == -91 && IcMwMask(-2, 0, 0, 0, 0) == 0, "Mask=1: the call reaches the slide's gate (a bad slot id is refused there, nothing armed)");
   MW_CHECK(MwSwitchByName("Version") == MW_VERSION && MwSwitchByName("track") == -1 && MwSwitchByName("") == -1, "version, case-sensitive names, unknown -1");
   void* p = VirtualAlloc(NULL, 64 << 20, MEM_RESERVE, PAGE_NOACCESS);
   int whole = IcMwFreeMB();

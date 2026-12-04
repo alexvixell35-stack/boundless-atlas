@@ -94,8 +94,11 @@ static void SelfCheckMask() {
       Chk(AtlasRebaseMask(3, 0, 0, 4, 4) == mwm::kArmed && AtlasRebaseMask(-2, 0, 0, 0, 0) == 3 && AtlasRebaseMask(-1, 0, 0, 0, 0) == 0, "mask: the whole grid arms under a slot id and limits the slide to no single slot");
       Chk(AtlasRebaseMask(3, 1, 1, 3, 3) == mwm::kPartial && AtlasRebaseMask(-2, 0, 0, 0, 0) == 0, "mask: part of the grid is refused (table passes not masked) and the refusal leaves nothing armed");
       Chk(AtlasRebaseMask(3, 0, 0, 5, 4) == mwm::kBadRect && AtlasRebaseMask(-7, 0, 0, 4, 4) == mwm::kBadSlot, "mask: a rectangle outside the grid, a bad slot id");
+      const int clean = AtlasRebaseMask(-3, 0, 0, 0, 0);
       Chk(MkShiftStep(4, 4, r, 256, 0) == 1 && AtlasRebaseMask(3, 0, 0, 4, 4) == mwm::kMixed, "mask: the whole grid over a slot that slid alone is two slots");
+      const int moved = AtlasRebaseMask(-3, 0, 0, 0, 0);
       MkHReset();
+      Chk(clean == 0 && moved == 1 && AtlasRebaseMask(-3, 0, 0, 0, 0) == 0, "mask: moved reads 1 only while a slot stands shifted alone");
       Chk(AtlasRebaseMask(4, 0, 0, 4, 4) == mwm::kArmed && AtlasRebaseMask(0, 0, 0, 0, 0) == 0 && AtlasRebaseMask(-2, 0, 0, 0, 0) == 0, "mask: disarm");
       AtlasRebaseMask(4, 0, 0, 4, 4); MkHReset();
       Chk(AtlasRebaseMask(-2, 0, 0, 0, 0) == 0, "mask: the world-quit reset disarms");

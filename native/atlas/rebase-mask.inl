@@ -13,10 +13,11 @@ static const char* MkWhy(int v) {
 }
 // slot > 0: arm it for the slides that follow (mwm::kArmed, or the refusal; a refusal leaves nothing armed).
 // slot 0: disarm. -1: the one slot the slides are limited to (0: none armed, or the whole grid: every slot moves).
-// -2: the armed slot id. Sim thread (an internal call), as the slide itself.
+// -2: the armed slot id. -3: 1 once a masked step has moved a slot alone (the site H table exists). Sim thread (an internal call), as the slide itself.
 int AtlasRebaseMask(int slot, int i0, int j0, int i1, int j1) {
   if (slot == -1) return g_mk.slot && !mwm::IsFull(g_mk.r, g_mk.cols, g_mk.rows) ? g_mk.slot : 0;
   if (slot == -2) return g_mk.slot;
+  if (slot == -3) return g_mkH ? 1 : 0;   // a slot has slid alone: its content no longer lies where the real world has it
   if (slot == 0) { if (g_mk.slot) Log("mask: slot %d disarmed (the slide is the whole window's)", g_mk.slot); g_mk.slot = 0; return 0; }
   int cols = 0, rows = 0;
   if (!g_spGrid || !g_spGrid(&cols, &rows)) cols = rows = 0;

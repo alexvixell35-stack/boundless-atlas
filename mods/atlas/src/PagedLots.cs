@@ -740,6 +740,12 @@ namespace Atlas
         }
 
         // null = the lot may be paged; else the reason it is refused. Any doubt or exception refuses.
+        // MW-10 (docs/049 §3.5), settled by MW-2: once a masked slide has moved content into slots, a distance across two
+        // slots is not a distance in the Atlas world (the slots are packed side by side with a guard of empty cells), so a
+        // point of another slot is never near this lot. True, the rules as before: a single window, [MultiWindow]
+        // SameSlot=0, and every table until content is moved. A lot position that throws is unknown: not filtered.
+        static bool SameSlot(Vector3 p, Lot lot) { try { return MultiWindowSlots.InSameSlot(p, lot.Position); } catch (Exception) { return true; } }
+
         internal static string Refusal(Lot lot, Scope s)
         {
             if (!AtlasNative.Has(AtlasNative.kP1)) return "p1 internal calls not registered"; // never call a missing internal call (icall-guard-check)
@@ -756,8 +762,8 @@ namespace Atlas
                 if (lot.GetSimsCount() != 0) return "a Sim is on the lot";
                 if (!s.HouseComplete) return "household reference walk incomplete (unknown scope)";
                 if (s.HouseLots.ContainsKey(lot)) return "the household refers to an object on the lot";
-                foreach (Sim sim in s.Hh.AllActors) if (sim != null && (Dist(sim.Position, lot) < s.Far || HouseboatGuard.Near(sim, lot, s.Far))) return "nearer than " + s.Far + " m to a household Sim";
-                if (Dist(CameraController.GetTarget(), lot) < s.Far) return "nearer than " + s.Far + " m to the camera";
+                foreach (Sim sim in s.Hh.AllActors) if (sim != null && SameSlot(sim.Position, lot) && (Dist(sim.Position, lot) < s.Far || HouseboatGuard.Near(sim, lot, s.Far))) return "nearer than " + s.Far + " m to a household Sim";
+                if (SameSlot(CameraController.GetTarget(), lot) && Dist(CameraController.GetTarget(), lot) < s.Far) return "nearer than " + s.Far + " m to the camera";
                 foreach (Sim sim in s.Sims)
                 {
                     string why = SimRefers(sim, lot);
@@ -773,7 +779,7 @@ namespace Atlas
                 else
                 {
                     if (s.RouteLots.ContainsKey(lot)) return "a routing Sim refers to the lot";
-                    foreach (Sim sim in s.Routing) if (Dist(sim.Position, lot) < s.Far || HouseboatGuard.Near(sim, lot, s.Far)) return "a Sim is routing within " + s.Far + " m";
+                    foreach (Sim sim in s.Routing) if (SameSlot(sim.Position, lot) && (Dist(sim.Position, lot) < s.Far || HouseboatGuard.Near(sim, lot, s.Far))) return "a Sim is routing within " + s.Far + " m";
                     if (!s.RouteComplete && s.Routing.Count > 0) return "routing reference walk incomplete (unknown scope)";
                 }
                 List<ulong> ids = new List<ulong>();
@@ -1671,7 +1677,7 @@ namespace Atlas
                 if (sim == null || sim.HasBeenDestroyed) continue;
                 bool watched = sim == selected || sim.SimDescription == null || sim.Household == null || sim.Household == hh;
                 if (!watched) continue;
-                if (Dist(sim.Position, lot) < far || HouseboatGuard.Near(sim, lot, far)) return "household or unknown Sim 0x" + sim.ObjectId.Value.ToString("X16") + " within " + far + " m";
+                if (SameSlot(sim.Position, lot) && (Dist(sim.Position, lot) < far || HouseboatGuard.Near(sim, lot, far))) return "household or unknown Sim 0x" + sim.ObjectId.Value.ToString("X16") + " within " + far + " m";
                 string why = SimRefers(sim, lot);
                 if (why != null) return "household or unknown Sim 0x" + sim.ObjectId.Value.ToString("X16") + ": " + why;
             }
