@@ -474,6 +474,30 @@ namespace Atlas
             return n;
         }
 
+        // §8.8.42 round trip of the recorded holders in the Rd tick (RdDelta on a round trip or identity run): each moves by
+        // the step and back at once and must read its own bits again (restored on a mismatch); inexact ones are skipped
+        public int RoundTrip()
+        {
+            int n = 0;
+            foreach (Rec r in mRec)
+            {
+                object box, p; FieldInfo posF, fx, fz;
+                if (r.Box != null) { box = r.Box; p = r.P; posF = r.PosF; fx = r.Fx; fz = r.Fz; r.Box = r.P = null; }
+                else try { if (!Read(r, out box, out posF, out p, out fx, out fz)) { Errors++; continue; } } catch (Exception) { Errors++; continue; }
+                if (!(Exact(r.X, Dx) && Exact(r.Z, Dz))) { Skipped++; continue; }
+                try
+                {
+                    Write(box, posF, p, fx, fz, r.L, (float)(r.X + Dx), (float)(r.Z + Dz));
+                    Write(box, posF, p, fx, fz, r.L, (float)((float)(r.X + Dx) - Dx), (float)((float)(r.Z + Dz) - Dz));
+                    if (Bits((float)fx.GetValue(p)) == Bits(r.X) && Bits((float)fz.GetValue(p)) == Bits(r.Z)) n++;
+                    else { Mismatches++; Write(box, posF, p, fx, fz, r.L, r.X, r.Z); }
+                }
+                catch (Exception) { Errors++; }
+            }
+            Moved += n;
+            return n;
+        }
+
         static void Write(object box, FieldInfo posF, object p, FieldInfo fx, FieldInfo fz, Loc l, float x, float z)
         {
             fx.SetValue(p, x); fz.SetValue(p, z);

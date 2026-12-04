@@ -4641,6 +4641,25 @@ measured]; the root check is O(roots in the window), not O(heap); a holder attac
 the census already visited is not seen (same gap as the old sliced census) [inferred]; lazy shifting of far/idle
 holders by visibility (Rodney's priority order) is not built: every recorded holder shifts atomically.
 
+### 8.8.42 Rd tick on round trips and identity runs (branch `feature/rd-roundtrip-tick-1204`, 2026-12-04; offline only, no game run)
+
+Gap: the queue could not check `Rd tick` on Sunset Valley, because every one-way slide there is refused natively (one-way
+unmapped, no larger world), and the round trip ran only the old mode-2 walk. With `[Rebase] RdDelta=1` a round trip or
+identity run (`rebase dx dz`, `rebase 0 0`) now runs the same RdDelta path as a one-way slide before the native run:
+the census in slices with kept roots (adaptive slack, `Rd prep:` line), up to 5 catch-up deltas, then in the tick
+`Delta(-1)` right before `RebaseNative.Run`. After the native PASS, in the same tick, `RebaseWalk.RoundTrip` moves every
+recorded holder by the step and back and compares the bits (restored on a mismatch; holders not exact by the step are
+skipped). Log: `pass Rd tick (round trip): N of R recorded holders +d and back bit for bit, mismatches M, skipped S`,
+and the `Rd cost:` line carries the same `Rd tick T ms (shift S ms, budget 5 ms[, OVER]; root check C ms), instances ...`
+text as a one-way slide (one helper, `RdTickLine`). A mismatch makes the run FAIL. The census verdict (unclassified keys,
+unread statics, dropped column) never refuses a round trip: nothing stays written. The old mode-2 walk still runs after
+(the existing round-trip check, unchanged). RdDelta=0: unchanged.
+
+Self-check `tools/selftest/rebasewalk` 79 PASS (new: on the 1M-object heap, census, one holder moved to an inexact value
+after it, delta, RoundTrip: every other holder back bit for bit, the inexact one skipped and untouched).
+Queue: s3 `atlas-slide-bounds-1204` SV job requires the `Rd tick` line and `pass Rd tick (round trip): ... mismatches 0`
+on both identity runs (round trips that the binade refuses log no tick line) [not run].
+
 ### 8.8.41 R-9 strip built ahead, bounded per frame (branch `feature/strip-prebuild-1204`, 2026-12-04; built, offline only, no game run)
 
 Risk 2 of the slide speedups (handoff `docs/handoff/slide-speedups-1204.md` step 8): with StripBackground=1 the entered

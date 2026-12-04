@@ -391,6 +391,14 @@ static class RebaseWalkTest
             if (Bits(x.mPos.x) != Bits(b0[0]) || Bits(x.mPos.z) != Bits(b0[1])) diff++;
         }
         Chk(diff == 0 && n > 0, "delta: +32 then -32 gives every value back bit for bit (" + n + " nodes, " + diff + " differ)");
+        // §8.8.42 round trip in the Rd tick: census, delta, RoundTrip; every value as it was, one inexact value skipped
+        Atlas.RebaseWalk rt = Census(roots, 32, true);
+        Fake.Node odd = null; foreach (List<Fake.Node> c in chains) { if (!roots.Contains(c[24])) continue; foreach (Fake.Node x in c) if (x.mPos.x >= 64) { odd = x; break; } if (odd != null) break; }
+        odd.mPos.x = 1000.00006103515625f;   // 1000 + 2^-14 (odd last bit): moved after the census, not exact by 32: Refresh keeps it, RoundTrip skips it
+        rt.Delta(roots, null, -1);
+        int rtn = rt.RoundTrip(), rtd = 0;
+        foreach (List<Fake.Node> c in chains) foreach (Fake.Node x in c) { if (!roots.Contains(c[24]) || x == odd) continue; float[] b0 = before[x]; if (Bits(x.mPos.x) != Bits(b0[0]) || Bits(x.mPos.z) != Bits(b0[1])) rtd++; }
+        Chk(rtn == rt.Recorded - 1 && rt.Skipped == 1 && rt.Mismatches == 0 && rtd == 0 && odd.mPos.x == 1000.00006103515625f, "round trip tick: " + rtn + " of " + rt.Recorded + " holders +32 and back bit for bit, skipped " + rt.Skipped + ", differ " + rtd);
         // a census slice stays bounded inside one big array (SV 12-04: one 437 ms slice)
         Fake.BigArr big = new Fake.BigArr(); big.mPts = new Sims3.SimIFace.Vector3[1000000];
         for (int i = 0; i < big.mPts.Length; i++) big.mPts[i] = new Sims3.SimIFace.Vector3(5000, 0, 5000);

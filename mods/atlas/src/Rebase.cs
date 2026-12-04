@@ -333,15 +333,41 @@ namespace Atlas
                         int moved = pre.Apply();
                         int bad; string derived = Derived(null, out bad);   // same tick: the sim never sees the old cache
                         tIn = ClockUs();
-                        if (delta) { sTickUs += tIn - a0; long shiftUs = sTickUs - sRootUs; sRdLine = "Rd tick " + (sTickUs / 1000.0).ToString("0.0") + " ms (shift " + (shiftUs / 1000.0).ToString("0.0") + " ms, budget " + kTickBudgetMs + " ms" + (shiftUs > kTickBudgetMs * 1000 ? ", OVER" : "") + "; root check " + (sRootUs / 1000.0).ToString("0.0") + " ms), instances " + pre.Recorded + " recorded holders of " + pre.RootCount + " roots (new " + pre.NewRoots + ", gone " + pre.GoneRoots + ", refreshed " + pre.Refreshed + ", gone holders " + pre.GoneHolders + "), prep " + sPrepMs + " ms"; }
+                        if (delta) { sTickUs += tIn - a0; sRdLine = RdTickLine(pre); }
                         tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + derived + ", " + PageInEntered(dx, dz) + ", " + RestoreParked(dx, dz) + ", " + (RestoreParkedObjects(dx, dz) ?? "parked objects: none");
                         if (moved != pre.Recorded || pre.Errors > 0 || bad > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", errors " + pre.Errors + ", " + derived + " (native side already moved: session damaged)"); }
                     }
                 }
                 else
                 {
+                    // §8.8.42 RdDelta on a round trip / identity run: the same census, catch-up and Rd tick as a one-way
+                    // slide (SV refuses one-way natively, so its 700k-object heap reaches the tick only here); the recorded
+                    // holders go +d and back in the tick, bit for bit. Never refuses on the census verdict: a round trip
+                    // writes nothing that stays.
+                    RebaseWalk pre = null;
+                    if ((int)RebaseNative.Window(24) == 1)
+                    {
+                        long p0 = ClockUs();
+                        sDeltaKeep = true;
+                        try { pre = RdWalk(dx, dz, 0, "precheck (round trip)", true); } finally { sDeltaKeep = false; }
+                        sPrepMs = (int)((ClockUs() - p0) / 1000);
+                        Say("Rd prep: census done in " + sPrepMs + " ms, " + SlackLine());
+                        for (int ci = 0; ci < 5; ci++) if (pre.Delta(RdRoots(), RootScope, kSliceMs) <= kTickNewRoots) break;
+                        long k0 = ClockUs();
+                        pre.Delta(RdRoots(), RootScope, -1);
+                        sTickUs = ClockUs() - k0; sRootUs = pre.RootCheckUs;
+                    }
                     Dictionary<ulong, Matrix44> before = LotTransforms();
                     r = RebaseNative.Run(dx, dz);
+                    if (r == 1 && pre != null)
+                    {
+                        long a0 = ClockUs();
+                        int back = pre.RoundTrip();
+                        sTickUs += ClockUs() - a0;
+                        sRdLine = RdTickLine(pre);
+                        Say("pass Rd tick (round trip): " + back + " of " + pre.Recorded + " recorded holders +d and back bit for bit, mismatches " + pre.Mismatches + ", skipped " + pre.Skipped);
+                        if (pre.Mismatches > 0) r = 0;
+                    }
                     if (r == 1)
                     {
                         // derived rows: the native round trip must give every lot transform back bit for bit (nothing written)
@@ -962,6 +988,11 @@ namespace Atlas
                 if (slack >= kSlackCapMs) { slack = kSlackCapMs; sSlackCap++; } else if (slack <= 0) { slack = 0; sSlackZero++; }
                 sSlackTicks++; w.BudgetMs = slack;
             };
+        }
+        static string RdTickLine(RebaseWalk pre)
+        {
+            long shiftUs = sTickUs - sRootUs;
+            return "Rd tick " + (sTickUs / 1000.0).ToString("0.0") + " ms (shift " + (shiftUs / 1000.0).ToString("0.0") + " ms, budget " + kTickBudgetMs + " ms" + (shiftUs > kTickBudgetMs * 1000 ? ", OVER" : "") + "; root check " + (sRootUs / 1000.0).ToString("0.0") + " ms), instances " + pre.Recorded + " recorded holders of " + pre.RootCount + " roots (new " + pre.NewRoots + ", gone " + pre.GoneRoots + ", refreshed " + pre.Refreshed + ", gone holders " + pre.GoneHolders + "), prep " + sPrepMs + " ms";
         }
         static string SlackLine() { return "slack " + (sSlackUsedUs / 1000) + " ms in " + sSlackTicks + " ticks (target " + kTickTargetMs + " ms, cap " + kSlackCapMs + " ms, cap hits " + sSlackCap + ", heavy ticks " + sSlackZero + ")"; }
         static List<object> RdRoots()
