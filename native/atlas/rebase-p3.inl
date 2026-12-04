@@ -496,9 +496,17 @@ static int WindowSaveImpl(int op, const char* key, u64 ticks, const char* witnes
   }
   int n = FormatWindow(b, sizeof b, key, ticks, witness);
   if (n < 0) return 2;
+  // §8.8.35: a second line names the objects parked out of the world (ids, hex), so the load puts them back
+  static char pk[16 + kParkMax * 19 + 8]; int m = 0;
+  if (g_nPark) {
+    m = _snprintf(pk, sizeof pk, "{\"parked\":[");
+    for (int i = 0; i < g_nPark; i++) m += _snprintf(pk + m, sizeof pk - m, "%s\"%016I64x\"", i ? "," : "", g_parkIds[i]);
+    m += _snprintf(pk + m, sizeof pk - m, "]}\n");
+  }
   HANDLE f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
   if (f == INVALID_HANDLE_VALUE) return 3;
-  DWORD put = 0; BOOL ok = WriteFile(f, b, (DWORD)n, &put, NULL) && put == (DWORD)n && FlushFileBuffers(f);
+  DWORD put = 0, put2 = 0; BOOL ok = WriteFile(f, b, (DWORD)n, &put, NULL) && put == (DWORD)n
+    && (!m || (WriteFile(f, pk, (DWORD)m, &put2, NULL) && put2 == (DWORD)m)) && FlushFileBuffers(f);
   CloseHandle(f);
   if (!ok) { DeleteFileW(tmp); return 4; }
   return 0;
@@ -509,10 +517,24 @@ static bool ReadLine(const wchar_t* path, char* b, DWORD cap) {   // true: read 
   DWORD got = 0; ReadFile(f, b, cap - 1, &got, NULL); b[got] = 0; CloseHandle(f);
   return true;
 }
+// §8.8.35: the parked ids of the sidecar's second line into g_parkLoad; returns their count (0: no line or no file)
+static int ParkedParse(const char* s) {
+  const char* p = strstr(s, "{\"parked\":["); int n = 0; u64 v;
+  if (!p) return 0;
+  for (p += 11; n < kParkMax && *p == '"' && sscanf(p + 1, "%16I64x", &v) == 1; n++) {
+    g_parkLoad[n] = v; p = strchr(p + 1, '"'); if (!p) break; p++; if (*p == ',') p++;
+  }
+  return n;
+}
+static int ParkedRead(const wchar_t* path) {
+  static char t[512 + kParkMax * 19 + 32];
+  return ReadLine(path, t, sizeof t) ? ParkedParse(t) : 0;
+}
 // after a world load: 0 the save's shift matches this world's (no file = (0, 0)); 2 it does not: damaged; 3 the sidecar
 // names another file of this slot (older backup, lost commit, version-1 line): damaged, frame not applied; < 0 refused
 static int WindowCheckImpl(const char* key, u64 ticks, const char* witness) {
   wchar_t path[MAX_PATH], tmp[MAX_PATH]; char b[512] = ""; int sx = 0, sz = 0;
+  g_nParkLoad = 0;
   if (!SidecarPath(key, path) || !WitnessOk(witness) || !PendingPath(path, tmp)) { Log("window: check refused (key, witness or folder)"); return -1; }
   if (ReadLine(tmp, b, sizeof b)) {
     bool same = WindowSameSave(b, ticks, witness) == 1;
@@ -529,7 +551,11 @@ static int WindowCheckImpl(const char* key, u64 ticks, const char* witness) {
     if (!ParseShift(b, &sx, &sz)) { Log("window: sidecar of %s has no shift: ignored", key); sx = sz = 0; }
   }
   Log("window: load check key %s: sidecar shift (%d, %d), this world (%d, %d), load resets %ld", key, sx, sz, g_shift[0], g_shift[1], g_loadResets);
-  if (sx == g_shift[0] && sz == g_shift[1]) { WrIdentity(key, ticks, witness); return WrKeyCheck(key); }   // window restore: the map read at H1 names this save
+  if (sx == g_shift[0] && sz == g_shift[1]) {
+    g_nParkLoad = ParkedRead(path);   // §8.8.35: only from a sidecar that names this save and whose frame applies
+    if (g_nParkLoad) Log("window: the sidecar names %d objects parked out of the world at the save (the script half puts them back)", g_nParkLoad);
+    WrIdentity(key, ticks, witness); return WrKeyCheck(key);
+  }   // window restore: the map read at H1 names this save
   SetDamaged("window-restore-unbuilt: the save holds window coordinates of a slid window; this build loads base slots");
   return 2;
 }
@@ -598,6 +624,12 @@ static BYTE* FakeR(int w, int h, BYTE** rec, DWORD** tab) {
 
 static void SelfCheckP3() {
   int s0 = g_shift[0], s1 = g_shift[1];
+  { // §8.8.35: the sidecar's parked line read back (first line untouched, ids in order, no line = 0)
+    const int savedL = g_nParkLoad;
+    const char* two = "{\"atlasRebase\":2,\"key\":\"k\"}\n{\"parked\":[\"f87500f5f88b72f0\",\"0000000000000010\"]}\n";
+    Chk(ParkedParse(two) == 2 && g_parkLoad[0] == 0xF87500F5F88B72F0ull && g_parkLoad[1] == 0x10, "§8.8.35: sidecar parked line: two ids read back");
+    Chk(ParkedParse("{\"atlasRebase\":2,\"shift\":[0,0]}\n") == 0 && ParkedParse("{\"parked\":[]}") == 0, "§8.8.35: no parked line or an empty one: 0 ids");
+    g_nParkLoad = savedL; }
   g_shift[0] = g_shift[1] = 0;
   // R-3: 8 x 2 chunks, slide +2 chunks east: dropped columns x 6, 7; band x 3..5
   { BYTE* area; DWORD* t; BYTE* R = FakeR(8, 2, &area, &t);

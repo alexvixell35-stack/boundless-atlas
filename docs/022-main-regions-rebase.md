@@ -2850,9 +2850,8 @@ Replaces the §8.8.27 design's Sim half of `dropped-column-occupied`. Script onl
   restored N, skipped M, still parked K (total parked T)`. The list is cleared at task start and halt (world change);
   nothing is saved: EA keeps the descriptions, and a save while Sims are parked saves them as off-world townies, as EA
   does for any visitor who went home [inferred I-022-108].
-- **Objects outside lots: not built** (planned, handoff `docs/handoffs/slide-known-cases-1204.md`): they need a
-  save-safe sidecar (a destroyed object is gone from the save); until then the native precheck's -9 stays for them.
-  Lot objects go with their lot's page-out (R-9 `LeavingLots`, unchanged).
+- **Objects outside lots: built in §8.8.35** (world-lot objects parked with EA's `RemoveFromWorld`, ids excluded from the
+  native dropped test, ids in the window sidecar). Lot objects go with their lot's page-out (R-9 `LeavingLots`, unchanged).
 - Safety net kept: the native precheck still refuses -9 for anything left in the column (a Destroy that has not landed
   yet [inferred: `Destroy` is synchronous for Sims], an object of unknown kind).
 
@@ -3039,6 +3038,77 @@ only; UH-5 fog record shifted by the R-set (slide) and back (round trip). Rebase
 Claims: I-022-120 the 16 m sphere covers the models that matter for the first frame [inferred; live check: `in view` count
 against what is on screen]. I-022-121 effects + fog in the first R chunk cost less than they saved the S job [inferred;
 live check: the cost line].
+
+### 8.8.35 Objects outside lots in the dropped column parked (2026-12-04, branch `feature/slide-known-cases-1204`; built, no game run)
+
+Live case: pond rerun4 (12-04 01:09), one-way slide (0, -256) on a world with only the world lot: `RESULT REFUSED
+dropped-column-occupied: 37 items, first object id 0xF87500F5F88B72F0`, 0 Sims (lists: objects 37 roots, scene models 37
+roots, shapes 102). Replaces the -9 refusal for objects outside lots (§8.8.29 left it planned). Native rebase 14
+(`RB_VERSION`), script half `rebase-5`. No new switch: it runs only inside a one-way `rebase slide` (`[Rebase] Enable=1`).
+
+**What EA's out-of-world state is (premise 1)** [verified, script read of Sims3GameplaySystems + capstone on the Steam 1.67 copy]:
+- `GameObject.RemoveFromWorld()` (base) removes the room look-at, recurses into contained slot objects, and when `InWorld`
+  is set clears it, drops the commodity map and calls `World.ObjectSetHiddenFlags(id, 0xFFFFFFFF)`. `AddToWorld()` sets
+  `InWorld` and the hidden flags back from the object's own flag bits. Nothing is destroyed.
+- `World_ObjectSetHiddenFlags` = `0x78D360`: object service `[0x11DC350]` (getter `0x938B50`), lookup `0x939560` ->
+  `0x939100` (bucket `id_lo % 0x409` at svc+0x10, chain +0x10, key compared with object +8 / +0xC); then the component of
+  type `[0x11E92A8]` gets `0x95FCB0` -> `0x95FC50` (visibility bits at +8, message 0x18 posted to the object through
+  `0x936C90`) and the component of type `[0x11E8FA8]` gets `0x947590` (footprint on / off through `0x836200` /
+  `0x829A60` / `0x833560`). No path removes the object from the object service, the scene model from the SOM or the shape
+  from the physics realm list. So a parked object's three kinds of item stay in the native lists and the slide shifts
+  them as usual (its position stays in the current frame); only the dropped test must let them leave.
+- **Ids.** The script `ObjectGuid.mValue` (a `ulong`, passed as is by `World.ObjectSetHiddenFlags`) is the object
+  service key at object +8 / +0xC, which `EnumObjects` already reports as the item id [verified, `0x78D36A..0x78D377`,
+  `0x939123..0x93912B`]. A physics shape carries its object's id at +0x40 / +0x44: the raycast copies them into the hit
+  record (`0x6870FA..0x687108`, hit +0x30 / +0x34, shape at hit +0x38) and `0xCCF4D2..0xCCF4E1` compares them with a
+  game object's +8 / +0xC [verified]. A scene model's SOM key is model +0x10 / +0x14 (`0x6FDFB0`) [verified]; that this
+  key is the object id is [inferred, I-022-122] (no writer of +0x10 read). Which of the 37 dropped items are objects,
+  models or shapes was not logged by the old build; the new precheck line counts what the list let leave.
+
+**Rule** (`SlideParkCore.ObjectRule`, self-check `tools/selftest/slidepark`, 31 checks): a non-Sim object in the dropped
+column is
+- left alone when it is in an inventory, parented (on a Sim, in a slot), on an ordinary lot (the lot's page-out) or
+  already out of the world (not ours);
+- **held** when any Sim uses it (`InUse` or `ActorsUsingMe`) or it is a vehicle (`IOwnableVehicle`: its owner is not
+  read, unknown counts as household): it is never moved; its position joins the household points of §8.8.29, so the hub
+  takes the largest smaller step that keeps it inside or waits;
+- **parked** otherwise (world lot, in the world, nobody's): `RemoveFromWorld()`; an override that leaves `InWorld` set or a
+  throw leaves the object in place (counted), and the native precheck still refuses -9 for it (safety net for unknown
+  state).
+
+**Native gate.** `RebaseNative.Parked(op, id)` (op 0 clear, 1 add, 2 / 3 the loaded list) holds the parked ids, sorted, at
+most 4096; the script sets the whole list before the native dry run and again right before the slide (both `ParkObjects`
+calls). `Precheck` lets an item leave the window without counting it as dropped when its owner id is parked: object by
+its id, scene model by its id, shape by +0x40 / +0x44. The line is now `precheck slide: dropped column items N (parked
+objects' items leaving with the step P, parked ids K), ...`. The list is cleared at world quit (`Drain(2)`).
+
+**Re-entry.** After each one-way slide the parked positions move by the step; an object whose position is inside the
+window again gets `AddToWorld()` (skipped and counted when destroyed or already back in the world). A slide that did not
+run (refused, failed) puts every parked object still inside the window back right away (`RunQueued`). The PASS line ends
+with `parked objects: restored N, skipped M, still parked K (total parked T)`.
+
+**Save and load (premise 2).** The window sidecar's pending line (`WindowSaveImpl` op 0, `<key>.rebase.jsonl`) gets a
+second line `{"parked":["<16 hex>",...]}` when objects are parked; it is committed and dropped with the first line (op 1 /
+op 2), never in the `.sims3`. `WindowCheckImpl` reads it only when the sidecar names this save and its frame applies. The
+script half then, per id: object gone or already in the world: dropped from the list; position inside the window:
+`AddToWorld()`; else hidden flags set again (`World.ObjectSetHiddenFlags(id, 0xFFFFFFFF)`, `RemoveFromWorld`'s native
+half; `InWorld` is already off) and back in the parked list. Line: `window check: parked objects of the save: N, still
+parked K, back in the world B, gone or already in the world G`. That EA saves an object that is out of the world and in
+no inventory is [inferred, I-022-123]: `GameObject` is `[Persistable]` and `mFlags` (with `InWorld`) carries no
+`Persistable(false)` [verified, script read], but whether the native object save keeps it and its hidden flags was not
+read; the load clean-up covers both outcomes (a lost object is counted in `gone`).
+
+Self-check: rebase 812/812 (6 new: no parked ids, all six items dropped; parked list sorted, one entry per id; the parked
+object's object, model and shape leave uncounted while the other object's three count; round trip ignores the list;
+sidecar parked line read back; no line or an empty one gives 0). slidepark 31/31 (12 new).
+
+Claims: I-022-122 the SOM key (model +0x10 / +0x14) of an object's scene model is the object id [inferred; live check: the
+pond re-run's precheck line shows dropped 0 with `parked objects' items` > 0; a model left counted names `scene model` as
+the first drop]. I-022-123 EA saves a parked (out-of-world, no inventory) object and loads it out of the world [inferred;
+live check: park, save, load, the `window check: parked objects` line]. I-022-124 a hidden, out-of-world object outside
+the window (model, shape, footprint off) is read by nothing that needs it inside the world bounds [inferred; live check:
+slide, play a few minutes, slide back; no fault, the object back in place]. Not covered: script-held positions of a
+parked object (RebaseWalk still refuses a shift position in the dropped column).
 
 ### 8.9 Routing tiles beyond the live window (design, Rodney 2026-11-26; not built)
 

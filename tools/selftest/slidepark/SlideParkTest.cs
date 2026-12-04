@@ -58,6 +58,31 @@ static class SlideParkTest
         due = SlideParkCore.TakeDue(parked, b);
         Chk(due.Count == 2 && parked.Count == 0 && due[0].Id == 7 && due[0].X == 11f && due[1].X == 20f && due[0].Y == 3f, "back in the window: both due at their old positions, the list empties");
 
+        // §8.8.35 objects: world-lot, nobody's: parked; household-owned or in use: held (smaller step / wait); Sims,
+        // inventory, parented, lot and already-out objects: not this rule's (never moved by it)
+        SlideParkCore.ObjAction P = SlideParkCore.ObjAction.Park, H = SlideParkCore.ObjAction.Hold, L = SlideParkCore.ObjAction.Leave;
+        Chk(SlideParkCore.ObjectRule(false, true, false, false, true, false, false) == P, "object: world lot, in the world, nobody's: parked");
+        Chk(SlideParkCore.ObjectRule(false, true, false, false, true, false, true) == H, "object: owned by a household-scope Sim: held, never parked");
+        Chk(SlideParkCore.ObjectRule(false, true, false, false, true, true, false) == H, "object: in use by a Sim: held, never parked");
+        Chk(SlideParkCore.ObjectRule(false, true, true, false, true, false, false) == L, "object: in an inventory: never parked");
+        Chk(SlideParkCore.ObjectRule(false, true, false, true, true, false, false) == L, "object: parented (on a Sim or a slot): never parked");
+        Chk(SlideParkCore.ObjectRule(false, true, false, false, false, false, false) == L, "object: on an ordinary lot: the lot's page-out, not parked");
+        Chk(SlideParkCore.ObjectRule(true, true, false, false, true, false, false) == L, "a Sim: the Sim rule, not the object rule");
+        Chk(SlideParkCore.ObjectRule(false, false, false, false, true, false, false) == L, "object already out of the world: not ours");
+        Chk(SlideParkCore.ObjectRule(false, true, true, true, true, true, true) == L, "inventory wins over use and ownership: never moved");
+        // a held object counts as a household point: the step that keeps it inside is taken
+        List<float[]> held = new List<float[]> { new float[] { 40f, 500f } };
+        c = SlideParkCore.Choose(b, held, -64, 0);
+        Chk(c != null && c[0] == -32, "held object at x 40: the smaller step (-32, 0), as for a household Sim");
+        // re-entry: a parked object at z 100 follows (0, -256) to -156 and is due after (0, +256)
+        List<SlideParkCore.Parked> objs = new List<SlideParkCore.Parked>();
+        SlideParkCore.Add(objs, new SlideParkCore.Parked(0xF87500F5F88B72F0UL, 500f, 0f, 100f, "pond-side object"));
+        SlideParkCore.Shift(objs, 0, -256);
+        Chk(SlideParkCore.TakeDue(objs, b).Count == 0 && objs[0].Z == -156f, "parked object after the slide: outside, not due");
+        SlideParkCore.Shift(objs, 0, 256);
+        due = SlideParkCore.TakeDue(objs, b);
+        Chk(due.Count == 1 && objs.Count == 0 && due[0].Z == 100f && due[0].Id == 0xF87500F5F88B72F0UL, "parked object back in the window: due at its old position (AddToWorld)");
+
         Console.WriteLine("slidepark self-check: " + (fails == 0 ? "PASS" : "FAIL") + " (" + checks + " checks, " + fails + " failed)");
         return fails == 0 ? 0 : 1;
     }

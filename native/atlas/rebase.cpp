@@ -103,7 +103,7 @@
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
 #include <malloc.h>
 
-#define RB_VERSION 13   // 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
+#define RB_VERSION 14   // 14: parked objects outside lots (§8.8.35, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
 extern const int g_verRb = RB_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -708,6 +708,35 @@ static bool CamFixed(int holder, DWORD off) { return g_r.oneWay && holder == H_C
 static int PassAt(int dir, int step) { return dir == 0 ? step : PS_N - 1 - step; }
 
 #include "rebase-r7.inl"
+// §8.8.35: objects outside lots parked by the script half (GameObject.RemoveFromWorld: InWorld off and hidden flags only,
+// the object, its scene model and its physics shape stay in EA's lists and are shifted as usual). Their items leave the
+// window without counting as dropped. Ids sorted (binary search); the script sets the whole list before each slide
+// (RebaseNative.Parked). g_parkLoad: the ids the window sidecar of the loaded save names (WindowCheckImpl).
+static const int kParkMax = 4096;
+static u64 g_parkIds[kParkMax], g_parkLoad[kParkMax];
+static int g_nPark, g_nParkLoad;
+static bool ParkedId(u64 id) {
+  int lo = 0, hi = g_nPark - 1;
+  while (lo <= hi) { int m = (lo + hi) / 2; if (g_parkIds[m] == id) return true; if (g_parkIds[m] < id) lo = m + 1; else hi = m - 1; }
+  return false;
+}
+static int ParkAdd(u64 id) {   // count, or -1 full
+  int i = g_nPark; while (i > 0 && g_parkIds[i - 1] >= id) i--;
+  if (i < g_nPark && g_parkIds[i] == id) return g_nPark;
+  if (g_nPark >= kParkMax) return -1;
+  memmove(g_parkIds + i + 1, g_parkIds + i, (size_t)(g_nPark - i) * sizeof(u64)); g_parkIds[i] = id;
+  return ++g_nPark;
+}
+// the owning object id of an item: object +8 / +0xC (the object service key, [verified] 0x939100), scene model +0x10 /
+// +0x14 (the SOM key; = the object id [inferred]), physics shape +0x40 / +0x44 (copied into the hit record's object id
+// at 0x6870FA, compared with object +8 / +0xC at 0xCCF4D2 [verified])
+static bool ParkedItem(const Item& t) {
+  if (!g_nPark) return false;
+  if (t.holder == H_OBJ || t.holder == H_MODEL) return ParkedId(t.id);
+  if (t.holder == H_SHAPE) return ParkedId(RD(t.p + 0x40) | (u64)RD(t.p + 0x44) << 32);
+  return false;
+}
+
 #include "rebase-p3.inl"
 #include "rebase-tt.inl"
 #include "rebase-strip.inl"
@@ -938,7 +967,7 @@ static int LotAudit(const Item* L, int nL, const Win& w, int dx, int dz, DWORD w
   return nw;
 }
 
-struct Pre { int exact, inexact, caught, outside, dropped; const Item* first; DWORD firstOff; float firstV; const Item* firstDrop; };
+struct Pre { int exact, inexact, caught, outside, dropped, parked; const Item* first; DWORD firstOff; float firstV; const Item* firstDrop; };
 static int g_preR9Own;   // G-621: R-9's gate is ready, so its teardown (0x6E84C0 / 0x686F50 / 0xC85F10) owns the leaving column's cells
 // round-trip proof before any write: shifted items come back bit-exact; unshifted ones are not caught by the way back
 static void Precheck(const Item* it, int n, const Win& w, float dx, float dz, int only, Pre* pr) {
@@ -957,7 +986,10 @@ static void Precheck(const Item* it, int n, const Win& w, float dx, float dz, in
     // G-661: a lot is dropped when its origin or any footprint corner leaves (the lot is one unit: counted once); the
     // world lot (WM+0xB0, bounds over the whole world) keeps the origin test only
     const bool lotDrop = it[i].holder == H_LOT && !(g_r.wm && it[i].p == RD(g_r.wm + 0xB0)) && LotCornerAny(it[i].p, [&](int x, int z) { return In(w, (float)x, (float)z) && !In(w, (float)x + dx, (float)z + dz); });
-    if (g_r.oneWay && it[i].holder != H_CAM && !shell && !r9 && ((In(w, kx, kz) && !In(w, Sh(kx, dx), Sh(kz, dz))) || lotDrop)) { pr->dropped++; if (!pr->firstDrop) pr->firstDrop = &it[i]; }
+    if (g_r.oneWay && it[i].holder != H_CAM && !shell && !r9 && ((In(w, kx, kz) && !In(w, Sh(kx, dx), Sh(kz, dz))) || lotDrop)) {
+      if (ParkedItem(it[i])) pr->parked++;   // §8.8.35: out of the world, leaves with the step
+      else { pr->dropped++; if (!pr->firstDrop) pr->firstDrop = &it[i]; }
+    }
     if (!In(w, kx, kz)) {
       pr->outside++;
       if ((dx != 0.0f || dz != 0.0f) && !g_r.oneWay) if (In(back, kx, kz)) { pr->caught++; if (!pr->first) { pr->first = &it[i]; pr->firstOff = s[0].off; pr->firstV = kx; } }
@@ -1281,6 +1313,26 @@ static void SelfCheckLotFoot() {
     g_r.wm = 0; memset(&pr, 0, sizeof pr); Precheck(&it, 1, w, -256.0f, 0.0f, -1, &pr);
     Chk(asWorld == 0 && pr.dropped == 1, "G-661: the world lot keeps the origin test; the same bounds on an ordinary lot drop");
     _aligned_free(wm); }
+  { // §8.8.35: a parked object's items (object by id, scene model by id, physics shape by its owner id +0x40 / +0x44) leave
+    // without counting; the same items of a non-parked object still count; a round trip ignores the list
+    BYTE* m = Z(0x400); Item pi[6]; memset(pi, 0, sizeof pi);
+    for (int q = 0; q < 6; q++) {
+      pi[q].p = (DWORD)(DWORD_PTR)(m + 0x80 * q); pi[q].holder = (BYTE)(q % 3 == 0 ? H_OBJ : q % 3 == 1 ? H_MODEL : H_SHAPE);
+      const u64 owner = q < 3 ? 0xF87500F5F88B72F0ull : 0xF87500F5F88B7300ull;
+      pi[q].id = pi[q].holder == H_SHAPE ? (u64)q : owner;
+      if (pi[q].holder == H_SHAPE) { RD(pi[q].p + 0x40) = (DWORD)owner; RD(pi[q].p + 0x44) = (DWORD)(owner >> 32); }
+      const DWORD xo = pi[q].holder == H_OBJ ? 0x20 : pi[q].holder == H_MODEL ? 0xB0 : 0x10;
+      RF(pi[q].p + xo) = 500.0f; RF(pi[q].p + xo + 8) = 100.0f;   // z 100: leaves with dz -256
+    }
+    const int savedN = g_nPark; g_nPark = 0;
+    ResetRun(); g_r.oneWay = 1; Pre pr; memset(&pr, 0, sizeof pr); Precheck(pi, 6, w, 0.0f, -256.0f, -1, &pr);
+    Chk(pr.dropped == 6 && pr.parked == 0, "§8.8.35: no parked ids: object, model and shape of both objects dropped");
+    Chk(ParkAdd(0xF87500F5F88B72F0ull) == 1 && ParkAdd(0x10) == 2 && ParkAdd(0xF87500F5F88B72F0ull) == 2 && g_parkIds[0] == 0x10, "§8.8.35: parked list sorted, one entry per id");
+    memset(&pr, 0, sizeof pr); Precheck(pi, 6, w, 0.0f, -256.0f, -1, &pr);
+    Chk(pr.dropped == 3 && pr.parked == 3 && pr.firstDrop == &pi[3], "§8.8.35: the parked object's three items leave uncounted, the other object's three still count");
+    ResetRun(); memset(&pr, 0, sizeof pr); Precheck(pi, 6, w, 0.0f, -256.0f, -1, &pr);
+    Chk(pr.dropped == 0 && pr.parked == 0, "§8.8.35: round trip: no dropped-column test, parked list unused");
+    g_nPark = savedN; ResetRun(); _aligned_free(m); }
   { // I-058-5 / I-058-6 audit line: lot a leaves with int bounds inside its corner box, lot b leaves with bounds outside
     // it, lot c stays, lot d is the world lot (left out)
     BYTE* lb[4]; Item li[4]; memset(li, 0, sizeof li);
@@ -2324,6 +2376,7 @@ static int DrainImpl(int op) {
     Log("world quit P3: seam stash %d records (taken %ld, restored %ld, dropped %ld, undone %ld), shift (%d, %d), epoch %ld, R-6 rebuilds seen %ld, load resets %ld",
         g_nSeam, g_seamTaken, g_seamRestored, g_seamDropped, g_seamUndone, g_shift[0], g_shift[1], g_epoch, g_r6Seen, g_loadResets);
     SeamFreeAll("world quit"); g_shift[0] = g_shift[1] = 0; g_epoch = 0; g_fpSet = 0;
+    g_nPark = g_nParkLoad = 0;   // §8.8.35: parked ids belong to this world
     if (g_r7On) { R7Counters("world quit"); R7Reset("world quit"); }
     TtCounters("world quit");
     R9Counters("world quit");
@@ -2559,7 +2612,7 @@ static int Session(int dx, int dz, int oneWay) {
     if (g_r9Proven && !g_proveBypass) Log("PROVE bypass refused: %s", pg);
     char list[1536]; int un = Unmapped(otherBodies, ponds, stickers, list, sizeof list);
     g_proveBypass = 0;
-    Log("precheck slide: dropped column items %d, unmapped holders %d%s%s", pr.dropped, un, un ? ": " : "", list);
+    Log("precheck slide: dropped column items %d (parked objects' items leaving with the step %d, parked ids %d), unmapped holders %d%s%s", pr.dropped, pr.parked, g_nPark, un, un ? ": " : "", list);
     if (pr.dropped) {
       const Item* d = pr.firstDrop;
       Log("RESULT REFUSED dropped-column-occupied: %d items, first %s id 0x%016I64X; nothing written", pr.dropped, kHolder[d->holder], d->id);
@@ -2981,6 +3034,15 @@ static int __cdecl IcStripHash(int x0, int z0, int x1, int z1, int ox, int oz) {
 }
 static int __cdecl IcWindowCheck(const void* key, u64 ticks, const void* wit) { char k[32], w[48]; Str(key, k, sizeof k); Str(wit, w, sizeof w); int r = 9; __try { r = WindowCheckImpl(k, ticks, w); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; } return r; }
 // window restore, test only (WindowRestore=1 and StripProve=1): the next window save writes this shift (rebase-wr.inl)
+// §8.8.35: op 0 clear the parked ids, 1 add id (count, -1 full), 2 the count the loaded save's sidecar named, 3 that
+// list's id at index id (0 past the end)
+static __int64 __cdecl IcParked(int op, u64 id) {
+  if (op == 0) { g_nPark = 0; return 0; }
+  if (op == 1) return ParkAdd(id);
+  if (op == 2) return g_nParkLoad;
+  if (op == 3) return id < (u64)g_nParkLoad ? (__int64)g_parkLoad[(int)id] : 0;
+  return -1;
+}
 static int __cdecl IcWindowPlant(int dx, int dz) { int r = -9; __try { r = WrPlant(dx, dz); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; } return r; }
 
 // camera: read again right before L of direction 0, compared right after L of the last direction, both in one slice
@@ -3077,7 +3139,8 @@ static DWORD WINAPI Boot(LPVOID) {
     { "Atlas.RebaseNative::Damaged", (const void*)IcDamaged }, { "Atlas.RebaseNative::Slide", (const void*)IcSlide },
     { "Atlas.RebaseNative::Window", (const void*)IcWindow }, { "Atlas.RebaseNative::WindowSave", (const void*)IcWindowSave },
     { "Atlas.RebaseNative::WindowCheck", (const void*)IcWindowCheck }, { "Atlas.RebaseNative::StripHash", (const void*)IcStripHash },
-    { "Atlas.RebaseNative::WindowPlant", (const void*)IcWindowPlant } };
+    { "Atlas.RebaseNative::WindowPlant", (const void*)IcWindowPlant },
+    { "Atlas.RebaseNative::Parked", (const void*)IcParked } };
   const int nIc = (int)(sizeof kIcs / sizeof kIcs[0]);
   if (!AtlasIcallsAdd(kIcGroupRebase, "rebase", kIcs, nIc)) { Log("SKIP internal calls not registered"); return 0; }
   g_enabled = 1;

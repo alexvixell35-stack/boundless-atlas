@@ -55,6 +55,20 @@ namespace Atlas
             for (int i = list.Count - 1; i >= 0; i--) if (InBox(b, list[i].X, list[i].Z)) { due.Insert(0, list[i]); list.RemoveAt(i); }
             return due;
         }
+        // §8.8.35: what a one-way slide does with a non-Sim object in its dropped column. Leave: not this rule's (a Sim:
+        // its own rule; in an inventory or parented: never moved, its holder's rule; on an ordinary lot: the lot's page-out;
+        // already out of the world: not ours). Hold: used by any Sim or owned by a household-scope Sim: never moved, the
+        // hub takes a smaller step or waits, as for a household Sim. Park: a world-lot object nobody uses or owns leaves the
+        // world (EA's RemoveFromWorld) and comes back when its position is inside the window again. An object whose state
+        // cannot be read is the caller's: left in place (the native precheck refuses: safety net for unknown state).
+        public enum ObjAction { Leave, Hold, Park }
+        public static ObjAction ObjectRule(bool isSim, bool inWorld, bool inInventory, bool parented, bool worldLot, bool usedByAnySim, bool householdOwned)
+        {
+            if (isSim || inInventory || parented || !worldLot || !inWorld) return ObjAction.Leave;
+            if (usedByAnySim || householdOwned) return ObjAction.Hold;
+            return ObjAction.Park;
+        }
+
         // one entry per id: a second park of the same id (a Sim re-instantiated by EA and dropped again) replaces it
         public static void Add(List<Parked> list, Parked p)
         {
