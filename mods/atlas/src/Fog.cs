@@ -49,6 +49,7 @@ namespace Atlas
         static readonly Dictionary<ulong, Vector3> sCentre = new Dictionary<ulong, Vector3>();   // pending lots' centres (clouds)
         internal static bool sGate;   // CrossGate live and the hooks in: read by the route hooks
         internal static bool AllHooked;   // all four route hooks in
+        internal static bool UseHooked;   // the interaction start touch gate in (§8.8.49)
         static bool sHooked, sBooted, sStages, sPrefetch;
         static int sNpcLines, sNpcQuiet, sFaults;
         static string sHookState = "not booted";
@@ -71,9 +72,11 @@ namespace Atlas
             string b = FreezeSwap.Patch(typeof(CarRoutingComponent), "DoRoute", new Type[] { typeof(Route) }, typeof(FgCarRouteHook), "DoRouteHook", "DoRouteOrig");
             string c = FreezeSwap.Patch(typeof(BoatRoutingComponent), "DoRoute", new Type[] { typeof(Route) }, typeof(FgBoatRouteHook), "DoRouteHook", "DoRouteOrig");
             string d = FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Island.Houseboat), "DoRoute", new Type[] { typeof(Sim), typeof(Route) }, typeof(FgHouseboatRouteHook), "DoRouteHook", "DoRouteOrig");
+            string e = FreezeSwap.Patch(typeof(Sims3.Gameplay.Interactions.InteractionInstance), "RunInteractionWithoutCleanup", Type.EmptyTypes, typeof(RdUseHook), "RunHook", "RunOrig");
+            UseHooked = e == null;   // Rebase RdLazy (§8.8.49): the interaction start touch gate
             sHooked = a == null;   // the Sim hook is the gate; the others add driving and sailing
             AllHooked = a == null && b == null && c == null && d == null;   // Rebase RdLazy (§8.8.48) needs every route kind gated
-            sHookState = "sim " + In(a) + ", car " + In(b) + ", boat " + In(c) + ", houseboat " + In(d);
+            sHookState = "sim " + In(a) + ", car " + In(b) + ", boat " + In(c) + ", houseboat " + In(d) + ", interaction start " + In(e);
             Say("atlas:fog gate " + kBuild + " hooks " + sHookState + (sHooked ? "" : " (CrossGate stays off: no route is held)"));
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -534,6 +537,20 @@ namespace Atlas
     // CrossGate swaps (Fog.Boot). `this` is the real component; the stubs get EA's (or the previous swap's) body. Each hook
     // loops on Fog.Hold (at most Fog.kRounds): a Sim may first walk to the edge (kApproach), a released route is replanned
     // and its new path checked again (kRecheck). Vehicles never approach: the driver waits where the vehicle stands.
+    // §8.8.49 RdLazy touch gate: every interaction runs through RunInteractionWithoutCleanup (RunInteraction, the queue,
+    // immediate interactions, routing's owner interaction) [verified in the decompiled script DLLs: every caller]
+    public class RdUseHook
+    {
+        public bool RunHook()
+        {
+            Sims3.Gameplay.Interactions.InteractionInstance ii = (Sims3.Gameplay.Interactions.InteractionInstance)(object)this;
+            object actor = null, target = null;
+            try { actor = ii.InstanceActor; target = ii.Target; } catch (Exception) { }
+            Rebase.LazyUse(actor, target);
+            return RunOrig();
+        }
+        public bool RunOrig() { return false; }
+    }
     public class FgSimRouteHook
     {
         public bool DoRouteHook(Route r)

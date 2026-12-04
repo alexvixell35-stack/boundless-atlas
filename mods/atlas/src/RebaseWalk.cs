@@ -208,7 +208,7 @@ namespace Atlas
                     if (r == null) continue;
                     bool hh = true;
                     try { hh = scope == null || scope(r); } catch (Exception) { hh = true; }
-                    if (Lazy && (pass == 0) != hh) continue;
+                    if (Lazy && (pass == 0) != hh) { if (pass == 0) mFarRoot[r] = true; continue; }
                     Roots++;
                     try { mPk = Parking != null && Parking(r); } catch (Exception) { mPk = false; }   // unknown: counts as dropped
                     if (KeepRoots) mRoots[r] = true;
@@ -216,17 +216,33 @@ namespace Atlas
                     mPk = false; mRoot = null;
                 }
                 Drain();
+                // §8.8.49 Lazy: statics walk between the household and the far roots, so what a static holds belongs to the
+                // static (NOW, shifted in the slide tick), never to a far root; the static walk stops at far roots
+                if (Lazy && pass == 0) RunStatics(staticTypes);
             }
-            if (staticTypes != null) foreach (Type t in staticTypes) { if (!Slice()) break; mRoot = t; bool read = Statics(t); mRoot = null; if (read && StaticSpanOf != null) IndexStatic(t); Drain(); }
+            if (!Lazy) RunStatics(staticTypes);
             Snap(Mode == 2);
             int last = SliceMs(); if (last > MaxSliceMs) MaxSliceMs = last;
             Ms = TotalMs();
+        }
+
+        void RunStatics(IEnumerable<Type> staticTypes)
+        {
+            if (staticTypes != null) foreach (Type t in staticTypes) { if (!Slice()) break; mRoot = t; bool read = Statics(t); mRoot = null; if (read && StaticSpanOf != null) IndexStatic(t); Drain(); }
         }
 
         void Push(object o, string label, bool hh, bool keyed)
         {
             if (o == null || o is string || o is MemberInfo || o is Assembly || o is Module || o is RebaseWalk) return;
             if (o.GetType().IsValueType) return;   // boxed values are handled where they are found
+            if (Lazy && mRoot is Type)
+            {
+                // §8.8.49: a static's delegate (alarm, event listener, callback list) runs code on its target outside the
+                // target's own task: a far root it calls back is NOW
+                Delegate dg = o as Delegate;
+                if (dg != null) { try { foreach (Delegate x in dg.GetInvocationList()) if (x.Target != null && mFarRoot.ContainsKey(x.Target)) mCbRoot[x.Target] = true; } catch (Exception) { } }
+                if (mFarRoot.ContainsKey(o) && !mSeen.ContainsKey(o)) return;   // a far root: its own pass attributes it, its gates guard it
+            }
             object seenBy;
             if (mSeen.TryGetValue(o, out seenBy)) { if (Lazy && !(o is Array && ((Array)o).Length == 0)) Edge(mRoot, seenBy); return; }   // a shared empty array (List<T>'s) holds nothing: no edge
             if (mDepth + 1 > MaxDepth) { DepthCut++; return; }
@@ -1165,7 +1181,10 @@ namespace Atlas
         // another), so code running on it never reads a pending holder of another root. Each holder is shifted by the value
         // it holds now (ShiftOne): the recorded bits -> recorded + step (what Apply writes); recorded + step -> already in the
         // new frame (left); any other value -> written by sim code after the slide (left, counted rewritten).
-        public bool Lazy;                              // set before Run: household roots first, root edges recorded
+        public bool Lazy;                              // set before Run: household roots first, then statics, root edges recorded
+        readonly Dictionary<object, bool> mFarRoot = new Dictionary<object, bool>(new RefEq());   // Lazy: non-household roots (the static walk stops at them)
+        readonly Dictionary<object, bool> mCbRoot = new Dictionary<object, bool>(new RefEq());    // Lazy: far roots a static's delegate calls back (NOW)
+        public int StaticCallbackRoots, LazyTask, LazyUse;
         public sealed class Place { public bool Now, Visible; public float Dist; public ulong Lot; public long Cell; }
         public delegate Place Where(object root);      // null or a throw: now (unknown scope counts as in use)
         sealed class Pend { public object Root; public Place P; public List<Rec> Recs = new List<Rec>(); public bool Done; }
@@ -1195,7 +1214,7 @@ namespace Atlas
                 if (r.Root == null) { rootless.Add(r); continue; }
                 List<Rec> l; if (!by.TryGetValue(r.Root, out l)) by[r.Root] = l = new List<Rec>();
                 l.Add(r);
-                if (r.Hh || r.Root is Type) now[r.Root] = true;   // household roots are always NOW, whatever Where says
+                if (r.Hh || r.Root is Type || mCbRoot.ContainsKey(r.Root)) now[r.Root] = true;   // household, static and static-callback roots are always NOW
             }
             foreach (int id in mUnknown) if (mWorks[id].Root != null) now[mWorks[id].Root] = true;   // no page to watch: no dirty proof
             foreach (object root in by.Keys)
@@ -1226,6 +1245,7 @@ namespace Atlas
                 if (!mPendCell.TryGetValue(e.P.Cell, out l)) mPendCell[e.P.Cell] = l = new List<Pend>(); l.Add(e);
             }
             mOrder.Sort(delegate(Pend a, Pend b) { if (a.P.Visible != b.P.Visible) return a.P.Visible ? -1 : 1; int c = a.P.Dist.CompareTo(b.P.Dist); return c != 0 ? c : a.Recs.Count.CompareTo(b.Recs.Count); });
+            StaticCallbackRoots = mCbRoot.Count;
             NowCount = mRec.Count; LaterCount = 0; foreach (Pend e in mOrder) LaterCount += e.Recs.Count;
             Pending = LaterCount;
             return LaterCount;
@@ -1262,6 +1282,11 @@ namespace Atlas
         public int TouchRoot(object root) { Pend e; if (root == null || !mPend.TryGetValue(root, out e) || e.Done) return 0; int n = ShiftRoot(e); LazyDemand += n; return n; }
         public int TouchLot(ulong lot) { List<Pend> l; return lot != 0 && mPendLot.TryGetValue(lot, out l) ? Touch(l) : 0; }
         public int TouchCell(long cell) { List<Pend> l; return mPendCell.TryGetValue(cell, out l) ? Touch(l) : 0; }
+        // §8.8.49 touch gate: an interaction starting (its actor and target) and a script task about to resume (its owner, from
+        // the native task gate) shift their pending roots first
+        public int TouchUse(object actor, object target) { int n = TouchRoot(actor); if (!ReferenceEquals(actor, target)) n += TouchRoot(target); LazyUse += n; return n; }
+        public int TouchTask(object owner) { int n = TouchRoot(owner); LazyTask += n; return n; }
+        public List<object> PendingRoots() { List<object> l = new List<object>(); foreach (Pend e in mOrder) if (!e.Done) l.Add(e.Root); return l; }
         public int ShiftAll() { int n = 0; foreach (Pend e in mOrder) if (!e.Done) n += ShiftRoot(e); return n; }
         // a page of a pending root's object was written since the watch was (re-)armed: that root shifts now
         public int ShiftDirty()
@@ -1298,7 +1323,7 @@ namespace Atlas
         }
         public string LazyLine()
         {
-            return "shifted " + LazySlack + " pending in slack, " + LazyDemand + " on demand, " + LazyDirty + " by dirty page, left " + Pending
+            return "shifted " + LazySlack + " pending in slack, " + LazyDemand + " on demand (task gate " + LazyTask + ", interaction gate " + LazyUse + "), " + LazyDirty + " by dirty page, left " + Pending
                 + " (already new-frame " + LazyAlready + ", rewritten after the slide " + LazyRewritten + ", gone " + LazyGone + "; slack ticks " + LazySlackTicks + ", no-slack ticks " + LazyNoSlackTicks + ")";
         }
 

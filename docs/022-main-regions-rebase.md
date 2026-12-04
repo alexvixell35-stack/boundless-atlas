@@ -606,7 +606,7 @@ chunks, lot pages) before the slide; paging its lots in afterwards as in block m
 - NPC tasks with a hit are reset by EA's own reset; the slide is under a fade, so no NPC is seen mid-change.
 - No clean moment before the hard line: the window does not slide. The Sim meets the window edge as in switch
   mode (EA's world switch, loading screen), counter `slideVetoed`. Never a forced slide on a household Sim.
-- **Built (G-690, 2026-12-04, native rebase 22, `[Rebase] TaskLocals`, default 0).** Enumeration: entry hooks on the
+- **Built (G-690, 2026-12-04, native rebase 23, `[Rebase] TaskLocals`, default 0).** Enumeration: entry hooks on the
   frame save `0xE53620` (adds the state; the task's 64-bit object id read from host `[0x11EE514]` `+0xBC8` / `+0xBD0`
   when that record names the state) and the state free `0xE52DD0` (removes it), installed before the first world load,
   all or none, nine further sites byte-checked [verified bytes, Steam 1.67]. A resumed state has its slots zeroed by
@@ -5094,6 +5094,49 @@ slack; already-new and rewritten values are left. Mutation proofs (each reverted
 (5 FAIL), ignore the idle floor (3 FAIL). Full run 99 checks PASS; the §8.8.39 5 ms atomic-shift timing check is load
 sensitive (one run during the mutation work read 5.7 ms and failed; the rerun passed). Built with no stub since the
 native half merged (rebase 20; real icall guard passes).
+
+### 8.8.49 Rd lazy touch gate (branch `feature/rd-lazy-gate-1204`, 2026-12-04; built, self-checked offline, no game run)
+
+Closes the §8.8.48 "not covered" list: a pending (LATER) root is shifted before any of the three read paths can run on it.
+RdLazy now also needs the interaction start hook (`Fog.UseHooked`) and the native task gate (rebase 23, `Window(28)` = 1);
+otherwise `Rd lazy: off (the interaction start hook is not in | needs native rebase 23 (the task gate) | the native task
+gate is not in (N))` and the atomic Apply. Household, selected and unknown-scope roots are never pending (Split, unchanged;
+self-check `gate: the roots pushed to the task gate never include household roots`), so they never reach a gate.
+
+**Hooks.**
+- Interaction start: swap of `InteractionInstance.RunInteractionWithoutCleanup` (`RdUseHook` in Fog.cs, installed in
+  Fog.Boot next to the route hooks): actor (`InstanceActor`) and target shift first (`Rebase.LazyUse` -> `TouchUse`).
+  [verified in the decompiled script DLLs: `RunInteraction` calls it and every other entry (queue, immediate interaction
+  task, routing's owner interaction, GoHereWith, Fish, Pregnancy) calls it directly; `Run()` is protected.]
+- Interaction tick and the far NPC's own task step: native gate at the four `ScriptHost_RunTask 0xD7F000` call sites
+  (`rebase-rdgate.inl`; ThreadedObjects 0xD7FA74 / 0xD7FB53, TaskObjects 0xD7FE01 / 0xD800FC) [verified: E8 rel32 -> 0xD7F000
+  at all four in the Steam 1.67 bytes]. Every task resume passes there, whatever made it yield (Sleep or a native yielding
+  call). Owner of the task object: `mTarget` (ScriptProxy: the Sim's or object's own task), else `mFunction.m_target`
+  (OneShotFunctionTask / FunctionTask), else `mSim` / `mActor` (SimUpdate) [field names verified in the decompiled DLLs and
+  mscorlib; lookup through `mono_class_get_field_from_name 0xE6F720` walking parents: inferred for `m_target`]. A match
+  calls `Rebase.LazyTaskHit(owner)` through `mono_runtime_invoke 0xEA1090` before chaining on [inferred safe: same loop
+  level as EA's OneShotObjects / ScriptTick invokes; unproven live]. Installed at the first lazy arm, chained to whatever the
+  sites call then (EA, s3 TaskServe or TaskSeam), all four or none; sim thread only, nested runs pass through. Each root
+  hits once (taken entries go odd); the set is cleared when pending reaches 0, at world quit and on a refused push.
+- Statics: in a lazy census the statics walk between the household roots and the far roots and stop at far roots, so
+  what a static holds belongs to the static (NOW, shifted in the slide tick). A far root a static's delegate calls back
+  (alarm, event listener) is NOW (`static callback roots now N` on the commit line).
+
+**Residual [inferred]:** global code that reaches a far root *object* through a static and reads that object's own cached
+position outside an interaction, a task of that root or a callback on it (e.g. a story-progression loop reading a far Sim's
+field) still reads the old frame until the root's slack, dirty or gate shift. Live census of how often: next s3 run.
+
+**Logs.** `Rd lazy: now N, later L holders pending behind the gate (...; task gate R roots, static callback roots now C)`;
+the progress line adds `on demand D (task gate T, interaction gate U)`; native `RdLazy task gate: in at the four
+ScriptHost_RunTask sites (chained to 0x...)` or the refusal reason.
+
+**Self-checks.** Managed (`tools/selftest/rebasewalk`, argument `gate`, 4 checks; full run PASS 115): a static-held position
+shifts in the slide tick although a far root reaches it; a static delegate's far target is NOW; a task resume and an
+interaction start each read the shifted value; the gate set has no household or shifted root. Mutations (each reverted):
+statics last 1 FAIL, no callback rule 1 FAIL, interaction gate touching only the actor 2 FAIL, task gate no-op 2 FAIL.
+Native (`SelfCheckRdGate`, in `AtlasRebaseSelfCheck`, PASS 971 x 4 runs): a pending Sim's own task, a function task whose
+delegate targets a pending object and a SimUpdate-like task each call the owner before the task runs; a non-pending task
+and a second resume go straight through. Mutation: the owner call skipped -> the rd gate checks FAIL.
 
 ### 8.8.41 R-9 strip built ahead, bounded per frame (branch `feature/strip-prebuild-1204`, 2026-12-04; built, offline only, no game run)
 

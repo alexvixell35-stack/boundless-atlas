@@ -26,6 +26,7 @@ export function jobRuns(job: any): string[] {
   const ini = job?.extraAsi?.ini ?? {};
   const r: string[] = [];
   if (on(ini['Rebase.Enable'])) r.push('slide');
+  if (on(ini['Rebase.Enable']) && on(ini['Rebase.RdLazy'])) r.push('lazy');   // RdLazy rows apply only to jobs that turn it on (docs/022 §8.8.49)
   if (Object.keys(ini).some((k) => k.startsWith('PagedLots.') && on(ini[k]))) r.push('paging');
   return r;
 }
@@ -142,6 +143,9 @@ function selfCheck() {
   const build = loadBuild(b);
   let rows = check({ jobs: [job] }, kinds, () => build);
   ok(rows.length > 0 && rows.every((r) => r.result !== 'FAIL'), 'full queue + full build: no FAIL');
+  ok(!rows.some((r) => r.id.startsWith('rd-lazy')), 'RdLazy rows skipped for a job without RdLazy=1');
+  rows = check({ jobs: [{ ...job, extraAsi: { ...job.extraAsi, ini: { 'Rebase.Enable': 1, 'Rebase.RdLazy': 1 } } }] }, kinds, () => build);
+  ok(rows.some((r) => r.id === 'rd-lazy-task-gate' && r.result === 'OK') && rows.some((r) => r.id === 'rd-lazy-gate-script' && r.result === 'OK'), 'RdLazy job: both gate rows OK with the lines required');
   ok(!rows.some((r) => r.id === 'sidecar'), 'onlyIfSave rows skipped for a job without a save');
   // any open slide gap row; once every slide gap is closed, a synthetic one keeps the waiver rule tested
   const open = kinds.find((k) => k.status === 'gap' && k.runs?.includes('slide') && !k.onlyIfSave);

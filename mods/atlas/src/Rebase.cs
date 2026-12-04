@@ -103,6 +103,7 @@ namespace Atlas
         // -2 fault, -3 the task set is incomplete); i = -1: 1 yielded tasks, 2 frames, 3 skipped; i = hit: 1 state, 2 owner id
         // low, 3 high, 4 frame depth, 5 cell offset, 6..8 x, y, z bits, 9 hits in the task, 100 + k method name character k
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int TaskLocals(int op, int i);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int TaskGate(int op, object o, long v);   // §8.8.49 (rebase 23+)
     }
 
     // §8.8.45 the init reader's live check: nothing else touches this class, so its type initializer runs only at the check
@@ -1178,6 +1179,15 @@ namespace Atlas
         const float kLazyViewM = 256f;   // in-view proxy for the order: the SplitRender cull list is native only (no managed reader), so camera-target distance
         const float kLazyCellM = 64f;    // gate cell; an entry touches the 3 x 3 cells around each path sample
         static bool sLazyArm;
+        const int kGateVersion = 23;
+        static int sTaskGate;   // §8.8.49 native task gate: 1 in, < 0 refused (Window 28)
+        static int TaskGateIn()
+        {
+            if (sTaskGate == 1) return 1;
+            try { sTaskGate = RebaseNative.TaskGate(2, null, typeof(Rebase).GetMethod("LazyTaskHit", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).MethodHandle.Value.ToInt64()); }
+            catch (Exception) { sTaskGate = -9; }
+            return sTaskGate;
+        }
         static RebaseWalk sLazy;
         static RebaseWalk.IdleGate sLazyGate;
         static long sLazyY0, sLazyLogUs, sLazyWaitUs, sLazyT0;
@@ -1189,6 +1199,9 @@ namespace Atlas
             if ((int)RebaseNative.Window(24) != 1) why = "needs RdDelta=1";
             else if (!sDirty) why = "needs RdDirty=1 armed (the dirty proof)";
             else if (!Fog.AllHooked) why = "the crossing gate's route hooks are not all in ([Rings] CrossGate=1)";
+            else if (!Fog.UseHooked) why = "the interaction start hook is not in";
+            else if (RebaseNative.Version() < kGateVersion) why = "needs native rebase " + kGateVersion + " (the task gate)";
+            else if (TaskGateIn() != 1) why = "the native task gate is not in (" + sTaskGate + ")";
             if (why != null) { Say("Rd lazy: off (" + why + "): every holder shifts in the tick"); return false; }
             return true;
         }
@@ -1234,6 +1247,7 @@ namespace Atlas
             int r = -1;
             try { RebaseNative.DirtyArm(0); r = RebaseNative.DirtyArm(1); } catch (Exception) { }
             if (r < 0) { pre.ShiftAll(); Say("Rd lazy: the write watch did not re-arm (" + r + "): " + sLazyAtCommit + " pending holders shifted in the tick"); return; }
+            if (!GatePush(pre)) { pre.ShiftAll(); Say("Rd lazy: the task gate did not take the " + pre.PendingRoots().Count + " pending roots: " + sLazyAtCommit + " pending holders shifted in the tick"); return; }
             sLazy = pre; sLazyT0 = sLazyLogUs = sLazyY0 = ClockUs(); sLazyWaitUs = 0; sLazySame = 0;
             sLazyGate = null;
             if (IdleOn())
@@ -1242,7 +1256,8 @@ namespace Atlas
                 g.Read = delegate(int i) { return RebaseNative.SimFrame(i); }; g.NowUs = ClockUs; g.Sleep = delegate { };
                 g.CapUs = kSlackCapMs * 1000; g.FloorUs = kIdleFloorUs;
             }
-            Say("Rd lazy: now " + sLazyNow + ", later " + sLazyLater + " holders pending behind the gate (" + (sLazyGate != null ? "idle slack" : "fixed " + kTickTargetMs + " ms target") + ")");
+            Say("Rd lazy: now " + sLazyNow + ", later " + sLazyLater + " holders pending behind the gate (" + (sLazyGate != null ? "idle slack" : "fixed " + kTickTargetMs + " ms target")
+                + "; task gate " + pre.PendingRoots().Count + " roots, static callback roots now " + pre.StaticCallbackRoots + ")");
         }
         static string LazyCommitLine() { string l = "now " + sLazyNow + ", later " + sLazyLater + ", pending at commit " + sLazyAtCommit; sLazyNow = sLazyLater = sLazyAtCommit = 0; return l; }
         // one tick of the rebase task: true while holders are pending (the task then sleeps one tick, not ten)
@@ -1266,7 +1281,7 @@ namespace Atlas
             long now = ClockUs();
             bool done = w.Pending <= 0;
             if (done || now - sLazyLogUs >= 5000000) { sLazyLogUs = now; Say("Rd lazy: " + w.LazyLine() + ", wait " + (sLazyWaitUs / 1000) + " ms" + (done ? ", done in " + ((now - sLazyT0) / 1000) + " ms" : "")); }
-            if (done) { sLazy = null; sLazyGate = null; DirtyDisarm(); }
+            if (done) { sLazy = null; sLazyGate = null; DirtyDisarm(); GateClear(); }
         }
         // gate entries: a route (Fog hooks: the mover, its driver, the 3 x 3 cells around every path sample, the end lot and
         // the lot the Sim stands on)
@@ -1320,7 +1335,37 @@ namespace Atlas
         {
             if (sLazy == null) return;
             Say("Rd lazy: world quit with " + sLazy.Pending + " pending holders: dropped (" + sLazy.LazyLine() + ")");
-            sLazy = null; sLazyGate = null; DirtyDisarm();
+            sLazy = null; sLazyGate = null; DirtyDisarm(); GateClear();
+        }
+        // §8.8.49 touch gate: the native task gate gets every pending root (a task whose owner is one shifts it first through
+        // LazyTaskHit); household and selected Sims are never pending (Split), so never in the gate
+        static bool GatePush(RebaseWalk w)
+        {
+            try
+            {
+                RebaseNative.TaskGate(0, null, 0);
+                foreach (object r in w.PendingRoots()) if (RebaseNative.TaskGate(1, r, 0) != 1) { RebaseNative.TaskGate(0, null, 0); return false; }
+                RebaseNative.TaskGate(3, null, 0);
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+        static void GateClear() { if (!AtlasNative.Has(AtlasNative.kRebase)) return; try { RebaseNative.TaskGate(0, null, 0); } catch (Exception) { } }
+        // called by the native task gate (mono_runtime_invoke, sim thread, outside any task) before the owner's task resumes
+        internal static void LazyTaskHit(object owner)
+        {
+            RebaseWalk w = sLazy;
+            if (w == null) return;
+            try { w.TouchTask(owner); } catch (Exception e) { w.ShiftAll(); Say("Rd lazy: task gate threw " + e.GetType().Name + ": every pending holder shifted"); }
+            try { LazyAfter(); } catch (Exception) { }
+        }
+        // InteractionInstance.RunInteractionWithoutCleanup (Fog.Boot swap): actor and target shift before the interaction runs
+        internal static void LazyUse(object actor, object target)
+        {
+            RebaseWalk w = sLazy;
+            if (w == null) return;
+            try { w.TouchUse(actor, target); } catch (Exception e) { w.ShiftAll(); Say("Rd lazy: interaction gate threw " + e.GetType().Name + ": every pending holder shifted"); }
+            LazyAfter();
         }
 
         // §8.8.47 [Rebase] RdDirty (needs RdDelta=1, native rebase 20+): the native write-watch union is armed at the census
