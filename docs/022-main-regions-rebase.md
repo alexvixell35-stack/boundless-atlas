@@ -2859,6 +2859,36 @@ slower in the game's Mono) to find 14 shift keys (§8.8.28) [verified count, inf
    crosses" costs one division at write time [inferred: no reader of a stored tile id exists between writes]. A crossing
    Sim or object that is paged later gets the tile it stands in at that moment.
 
+**Built 2026-12-04 (step 1, branch `feature/tile-local-storage-1204`, no game run): `[PagedLots] TileLocal`, default 0.**
+Tile = the 2048 m region unit (§2.1); `origin(tile, shift) = tile * 2048 + shift`, window = world + shift
+(`native/atlas/tilelocal.h`). With TileLocal=1 a page-out writes `<page>.shift` as `tile tx tz ox oz lx lz`: the tile the
+lot origin (+0x190 / +0x198 [verified RB-0]) stands in at the write, that tile's origin in the window frame, and the lot
+origin local to it. EA's page bytes are not rewritten: each object position in them is `local + (ox, oz)`, so the
+page-in applies `origin(tile, now) - (ox, oz)`, the same whole-metre step PR #18's `x z` file gives (self-checked equal
+for every pair), through the same `AtlasRebasePageInBegin / End` (Exact rule unchanged). Both formats are read at any
+switch value; TileLocal=0 writes `x z` byte for byte as before. Log lines: startup `paged lots: TileLocal=%d (docs/022
+8.8.29: page sidecar as tile id + tile origin)`; page-out `p1 out: tile-local sidecar: tile (tx, tz), origin (ox, oz),
+lot local (lx, lz), window (sx, sz)`; page-in `p1 in: tile-local sidecar: tile (tx, tz), origin at write (ox, oz), now
+(nx, nz); lot origin ok|MOVED|unreadable (expected ..; live ..)` (ok = the live lot origin within 0.01 m of
+tile + local + origin now). Self-check `native/atlas/test-tilelocal` 12/12 PASS: 180 write / read shift pairs (whole
+2048 m, 32 m and mixed steps, lots on negative and edge tiles), 900 objects bit-exact at world + shift now, lot origin
+back bit-exact, old `x z` and bad files as the old reader [verified offline]. In the game: unproven; the live check is the
+P1 page-shift job with TileLocal=1 [inferred]. Downgrade note: builds before this read a tile sidecar as (0, 0).
+
+Store inventory (grep of `mods/atlas/src` and `native/atlas` for file writers and stored positions, 2026-12-04):
+
+| Store | Position at rest | Status |
+|---|---|---|
+| P1 pages (`<page>`, EA's lot format) + `<page>.shift` | object transforms in the write frame | changed: TileLocal=1 (above) |
+| `<page>.hdr`, `p1-last.txt`, region store copies (atlas-oop) | none (ids, sizes, crc) | no change [verified in code] |
+| Born sources (world file) + born skip list / manifest / ledger (born.inl) | world frame, no sidecar = (0, 0) = tile origin at shift 0 | tile-local by construction [verified in code] |
+| Region world files, R-7 cell keys, seam stash, strip packs, long-route tiles (`tools/lr-cut.ts` tx / tz) | own frame / cell-keyed | already tile-local (item 2) |
+| Far store (fardesc.cpp, FarDesc*.cs) | none [verified: no Vector3 in FarDesc*.cs] | no change |
+| Seed sims sidecar (seedsims.cpp, SeedCore.cs), freeze sidecar (freeze.cpp) | none (ids, times) | no change [verified in code] |
+| Window sidecar (rebase-p3.inl, rebase-wr.inl) | the shift itself (the frame record of the .sims3) | no change: it is the frame |
+| Houseboat trip sidecar (HouseboatCore.Line, FarDock.cs) | saved hull point + path in the .sims3's window frame | no change: written in the save bracket with the .sims3 and read after window restore puts the save's shift back, so it is in the same frame as EA's own saved positions [inferred]; a slide before the first far-dock tick (1 game minute) makes the trip stale (counted, boat stays where the save put it), never a wrong move |
+| Parked Sims' `Pos0` (Park.cs) | live in the window | registry (parking lane) |
+
 **What stays live outside the window** (the only work "pending outside" can be about) [inferred from a grep of our
 script half and §8.8.28; the registry census counts it live, see below]:
 
