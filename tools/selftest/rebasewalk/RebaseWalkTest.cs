@@ -17,6 +17,9 @@ namespace Fake
     public class Keyed { public Dictionary<Vector3, int> mByPos = new Dictionary<Vector3, int>(); }
     public class NoInit { public static Holder sHolder; public static Vector3 sPoint; }
     public class WithInit { public static Vector3 sPoint = new Vector3(5, 0, 5); public static Holder sHolder = new Holder(); }
+    public struct Guid { public ulong mValue; }
+    public class Effect { public Vector3 mPos; public Guid mParentId; }
+    public class LotLike { public Matrix44 mInv; }
     public class Closure { public static Action Make(Vector3 v, List<string> sink) { return delegate { sink.Add(v.x.ToString()); }; } }
 }
 
@@ -33,8 +36,26 @@ static class RebaseWalkTest
         return w;
     }
 
-    static int Main()
+    // "bench": walk time of a synthetic heap (objects with refs, a position, a list); compares walk builds offline
+    static int Bench()
     {
+        List<object> roots = new List<object>();
+        Fake.Holder prev = null;
+        for (int i = 0; i < 100000; i++)
+        {
+            Fake.Holder h = new Fake.Holder(); h.mPos = new Sims3.SimIFace.Vector3(100 + i % 1000, 0, 100); h.mNext = prev; h.mBoxed = "s" + (i % 7);
+            h.mPath.Add(new Sims3.SimIFace.Vector3(1, 0, 1)); h.mArr = new Sims3.SimIFace.Vector3[2];
+            prev = h; if (i % 10 == 0) roots.Add(h);
+        }
+        Atlas.RebaseWalk w = New(0, 32); w.BudgetMs = 1000; w.Yield = delegate { };
+        int t0 = Environment.TickCount; w.Run(roots, null, null); int ms = Environment.TickCount - t0;
+        Console.WriteLine("bench: " + w.Objects + " objects, " + w.Fields + " fields, " + ms + " ms (" + (ms * 1000.0 / Math.Max(1, w.Objects)).ToString("F2") + " us per object)");
+        return 0;
+    }
+
+    static int Main(string[] args)
+    {
+        if (args.Length > 0 && args[0] == "bench") return Bench();
         Fake.Holder a = new Fake.Holder(), b = new Fake.Holder();
         a.mPos = new Sims3.SimIFace.Vector3(100, 1, 200);
         a.mFar = new Sims3.SimIFace.Vector3(5000, 0, 5000);                   // outside the window: not a hit
@@ -130,6 +151,52 @@ static class RebaseWalkTest
         Atlas.RebaseWalk dd = New(0, 32); dd.MaxDepth = 0; dd.Run(new object[] { b }, null, null);
         Chk(dd.Objects == 1 && dd.DepthCut > 0 && dd.Rows.ContainsKey("Fake.Holder.mPos") && dd.Rows["Fake.Holder.mPos"].Hits == 1, "walk: the depth bound keeps the walk on the roots");
         Atlas.RebaseWalk.Forget(); Chk(Atlas.RebaseWalk.CachedTypes == 0, "walk: the type cache is cleared");
+
+        // the classification table covers every key the live census showed (SV 12-04, two jobs); no key is unclassified
+        string[] live = {
+            "Sims3.Gameplay.Objects.Vehicles.StreetParking+ParkingSpot.Position", "Sims3.Gameplay.Objects.Counters.Cabinetry.mBuildBuyForward",
+            "Sims3.Gameplay.Objects.Counters.Cabinetry.mBuildBuyPosition", "Sims3.Gameplay.Objects.Counters.Cabinetry.mNewForward", "Sims3.SimIFace.Quaternion.v",
+            "Sims3.Gameplay.Core.Corners.mPoints[]", "Sims3.Gameplay.Core.Lot.mLotEntryPnts[]", "ScriptCore.VisualEffect.mFwd", "ScriptCore.VisualEffect.mPos",
+            "ScriptCore.VisualEffect.mTargetPos", "ScriptCore.VisualEffect.mUp", "Sims3.Gameplay.Pools.SkatableTerrain.mOuterRouteVerts[][]",
+            "Sims3.Gameplay.Core.Lot.mPosition", "Sims3.Gameplay.Objects.Vehicles.CarOwnable.mGetInChirpSoundPosition", "Sims3.Gameplay.Pools.SkatableTerrain.mCornerVectors[]",
+            "Sims3.Gameplay.Pools.SkatableTerrain.mInnerRouteVerts[][]", "Sims3.Gameplay.Core.Lot.mWorldToLotTransform", "Sims3.Gameplay.Objects.Environment.SwingSet.mBuildBuyForward",
+            "Sims3.Gameplay.Objects.HobbiesSkills.BandInstrument.mInstrumentFwd", "Sims3.Gameplay.Objects.HobbiesSkills.BandInstrument.mInstrumentPos",
+            "Sims3.Gameplay.CAS.CASFairyData.mWingColor", "Sims3.Gameplay.ActorSystems.PetManager.FavoriteSleepingSpotPosition",
+            "Sims3.Gameplay.ThoughtBalloons.ThoughtBalloonManager+BalloonData.mOffset", "Sims3.Gameplay.Core.DynamicRegionBase.mFootprintPosition",
+            "Sims3.Gameplay.Core.Lot.mBestRouteIntoLotLocation" };
+        Atlas.RebaseWalk tbl = new Atlas.RebaseWalk();
+        int missing = 0, refuse = 0; foreach (string key in live) { Atlas.RebaseWalk.Kind kk; if (!tbl.Table.TryGetValue(key, out kk)) { missing++; Console.WriteLine("unclassified live key " + key); } else if (kk == Atlas.RebaseWalk.Kind.Refuse) refuse++; }
+        Chk(missing == 0 && refuse == 0, "table: all " + live.Length + " live keys classified, none refuse");
+        Chk(tbl.Table["Sims3.Gameplay.Core.Lot.mWorldToLotTransform"] == Atlas.RebaseWalk.Kind.Derived && tbl.Table["ScriptCore.VisualEffect.mPos (mParentId set)"] == Atlas.RebaseWalk.Kind.Leave,
+            "table: the inverse lot transform is derived; a parented effect's mPos is leave");
+        // +d then -d returns every value bit for bit, for every shift value a 2048 m window can hold at the 32 m step
+        // (every float in [0, 2048) at a coarse stride plus every binade edge); a value the step cannot move exactly is
+        // skipped by the walk (Exact), so only exact ones are asserted
+        int exactN = 0, back = 0;
+        for (int i = 0; i < 2048 * 64; i++)
+            foreach (float v0 in new float[] { i / 64f, i / 64f + 1f / 1024f, (float)Math.Pow(2, i % 12) })
+                foreach (int d in new int[] { 32, -32, 256, -2048, 4096 })
+                {
+                    float a1 = (float)(v0 + d); float b1 = (float)(a1 - d);
+                    bool ex = (double)a1 == (double)v0 + d && b1 == v0;
+                    if (!ex) continue;
+                    exactN++; if (BitConverter.ToInt32(BitConverter.GetBytes(b1), 0) == BitConverter.ToInt32(BitConverter.GetBytes(v0), 0)) back++;
+                }
+        Chk(exactN > 100000 && back == exactN, "shift: +d then -d bit-exact for " + exactN + " exact values");
+
+        // derived and unless rows in a walk: derived never moves, an unparented effect shifts, a parented one is left
+        Fake.Effect e1 = new Fake.Effect(), e2 = new Fake.Effect(); e1.mPos = new Sims3.SimIFace.Vector3(100, 0, 100); e2.mPos = new Sims3.SimIFace.Vector3(110, 0, 110); e2.mParentId.mValue = 7;
+        Fake.LotLike lot = new Fake.LotLike(); lot.mInv.pos.x = 120; lot.mInv.pos.z = 120;
+        Atlas.RebaseWalk u = New(2, 32);
+        u.AddRow("shift Fake.Effect.mPos unless mParentId"); u.AddRow("derived Fake.LotLike.mInv");
+        u.Run(new object[] { e1, e2, lot }, null, null);
+        Chk(u.Rows.ContainsKey("Fake.Effect.mPos") && u.Rows["Fake.Effect.mPos"].Hits == 1 && u.Rows["Fake.Effect.mPos"].Kind == Atlas.RebaseWalk.Kind.Shift
+            && u.Rows.ContainsKey("Fake.Effect.mPos (mParentId set)") && u.Rows["Fake.Effect.mPos (mParentId set)"].Kind == Atlas.RebaseWalk.Kind.Leave,
+            "unless: unparented effect is a shift hit, parented one a leave hit");
+        Chk(u.Moved == 1 && u.Mismatches == 0 && e1.mPos.x == 100 && lot.mInv.pos.x == 120 && u.Count(Atlas.RebaseWalk.Kind.Derived) == 1, "derived: counted, never moved; round trip exact (" + u.Line() + ")");
+        Atlas.RebaseWalk u1 = New(0, 32); u1.Record = true; u1.AddRow("shift Fake.Effect.mPos unless mParentId"); u1.AddRow("derived Fake.LotLike.mInv");
+        u1.Run(new object[] { e1, e2, lot }, null, null);
+        Chk(u1.Block() == null && u1.Validate() && u1.Apply() == 1 && e1.mPos.x == 132 && e2.mPos.x == 110 && lot.mInv.pos.x == 120, "one-way: only the unparented effect moves; derived and parented do not block");
 
         Console.WriteLine("rebasewalk selftest: " + (sFails == 0 ? "PASS" : "FAIL") + " (" + sChecks + " checks, " + sFails + " failed)");
         return sFails == 0 ? 0 : 1;
