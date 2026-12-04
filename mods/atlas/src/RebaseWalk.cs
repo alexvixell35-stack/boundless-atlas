@@ -968,8 +968,10 @@ namespace Atlas
         {
             System.Collections.IDictionary d = c as System.Collections.IDictionary;
             Type t = c.GetType();
-            MethodInfo add = d != null ? null : t.GetMethod("Add", new Type[] { t.GetGenericArguments()[0] });
-            if (d != null) d.Clear(); else t.GetMethod("Clear", Type.EmptyTypes).Invoke(c, null);
+            // the reflection branch runs only for System.Collections.Generic.HashSet<T> (KeyColl / IsHashSet); an IDictionary
+            // goes through its interface. HashSet<T> is no ts3fixes swap target (tools/swap-target-check.ts)
+            MethodInfo add = d != null ? null : t.GetMethod("Add", new Type[] { t.GetGenericArguments()[0] });   // not-swapped: HashSet<T>.Add
+            if (d != null) d.Clear(); else t.GetMethod("Clear", Type.EmptyTypes).Invoke(c, null);   // not-swapped: HashSet<T>.Clear
             bool ok = true;
             for (int i = 0; i < ks.Count; i++)
             {
