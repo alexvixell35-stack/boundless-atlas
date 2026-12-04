@@ -143,10 +143,11 @@ function selfCheck() {
   let rows = check({ jobs: [job] }, kinds, () => build);
   ok(rows.length > 0 && rows.every((r) => r.result !== 'FAIL'), 'full queue + full build: no FAIL');
   ok(!rows.some((r) => r.id === 'sidecar'), 'onlyIfSave rows skipped for a job without a save');
+  const gap = kinds.find((k) => k.status === 'gap' && k.runs?.includes('slide') && !k.onlyIfSave)?.id ?? 'none';   // any open slide gap row
   rows = check({ jobs: [{ ...job, holderWaive: {} }] }, kinds, () => build);
-  ok(rows.some((r) => r.result === 'FAIL' && r.id === 'rig-pose'), 'gap without a waiver FAILs');
-  rows = check({ jobs: [{ ...job, holderWaive: { ...waiveAll, 'rig-pose': '  ' } }] }, kinds, () => build);
-  ok(rows.some((r) => r.result === 'FAIL' && r.id === 'rig-pose'), 'blank waiver reason does not count');
+  ok(rows.some((r) => r.result === 'FAIL' && r.id === gap), 'gap without a waiver FAILs');
+  rows = check({ jobs: [{ ...job, holderWaive: { ...waiveAll, [gap]: '  ' } }] }, kinds, () => build);
+  ok(rows.some((r) => r.result === 'FAIL' && r.id === gap), 'blank waiver reason does not count');
   const { [cov[0].regex!]: _drop, ...less } = req;
   rows = check({ jobs: [{ ...job, extraAsi: { ...job.extraAsi, logRequire: less } }] }, kinds, () => build);
   ok(rows.some((r) => r.result === 'FAIL' && /does not require/.test(r.why)), 'a dropped requirement FAILs');

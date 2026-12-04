@@ -84,7 +84,8 @@
 // re-keys ([Rebase] GridKeys), a T5 hash compare after every round trip; switches GridKeys and InferredSlots, default 0.
 // R-7 (rebase-r7.inl, [Rebase] CellKeys, default 0): terrain cells (holder in pass T) move their integer x / z, and seven
 // I-patches at the play-time key builds keep each cell's resource keys at its source x / z (side table).
-// Not built: steering notice, scene sweep, terrain tables, routing portals / world-lot tree / polygons / finished
+// Built 12-04 (docs/070): rig pose roots as object slots (G-687), the steering teleport notice after a one-way slide (G-688).
+// Not built: scene sweep, terrain tables, routing portals / world-lot tree / polygons / finished
 // paths / lot planner matrices, camera copies and speed ring, effects, audio duck (the kUnmapped list).
 //
 // Household Sims: the dev command changes no state for good. Every value it moves comes back bit-exact (proved before
@@ -107,7 +108,7 @@
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
 #include <malloc.h>
 
-#define RB_VERSION 20   // 20: Rd dirty pages (§8.8.46: GetWriteWatch union, icalls DirtyArm, DirtyRead, ObjSpan, StaticSpan, SimFrame; Window 25-27 RdDirty / RdLazy / RdIdle); 19: Rd statics behind type initializers (§8.8.45, icall StaticInit: the Mono init bit, read only, and the watch); 18: owner rule (§8.8.45: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
+#define RB_VERSION 21   // 21: G-687 pose roots shift in pass O, G-688 steering teleport notice after a one-way slide (docs/070); 20: Rd dirty pages (§8.8.46: GetWriteWatch union, icalls DirtyArm, DirtyRead, ObjSpan, StaticSpan, SimFrame; Window 25-27 RdDirty / RdLazy / RdIdle); 19: Rd statics behind type initializers (§8.8.45, icall StaticInit: the Mono init bit, read only, and the watch); 18: owner rule (§8.8.45: an object's shapes and scene models follow its anchor in a one-way slide, straddling objects counted); 17: one-way edge (§8.8.43: rounded slots written, shapes outside the root out of the tree by EA's remove, UH and page-in shift round); 16: round trip at the world edge (§8.8.40: inexact slots back to gate bits, caught items left, root shapes keep their node; one-way binade test skips the dropped column); 15: parked objects tile-local in the sidecar and models / shapes followed at restore (§8.8.29 cases 1 and 6, icalls ParkedTile, ParkFollow, Parked ops 4-8); 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
 extern const int g_verRb = RB_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -178,12 +179,20 @@ static int g_lotCells;      // [Rebase] LotCells (docs/058 option C, lot-only): 
 static int g_wrLoading;     // window restore (rebase-wr.inl): the load-time run is in progress (G is built after load, not moved)
 bool AtlasPaintPagerHolds(const void* blendMap);   // paintpager.cpp: the pager has entries of this map paged
 static int g_uhScene;       // UH-5 (rebase-uh.inl, [Rebase] SceneMaps): SceneModelArray models are left out of V
+// G-687 (docs/070): EA's animation component bit, the global [0x11DC484] (0x941BD8) read at the gate and the page-in; 0 =
+// pose roots not listed. An object with that component keeps its pose block at component +0x24 (0x940448)
+static DWORD g_animBit;
 // slots of an item; [0] and [1] are its key point (x, z) for the window test
 static int Slots(const Item& it, SlotRef* s) {
   int n = 0;
 #define S(o, ax, i) (s[n].addr = it.p + (o), s[n].axis = (ax), s[n].isInt = (i), s[n].off = (WORD)(o), n++)
   switch (it.holder) {
-    case H_OBJ:   S(0x20, 0, 0); S(0x28, 1, 0); break;
+    case H_OBJ:   S(0x20, 0, 0); S(0x28, 1, 0);
+      // G-687: the pose block's root x / z (it.a = the block, EnumObjects), logged as field +0x2400 / +0x2408. 0x940430
+      // copies the transform into the root when they differ (0x9405CC..0x940664) and publishes the root back through
+      // 0x959670 (0x94118B) [verified]: shifted with the transform, the root never differs and the block stays in the frame
+      if (it.a) { s[n].addr = it.a; s[n].axis = 0; s[n].isInt = 0; s[n].off = 0x2400; n++; s[n].addr = it.a + 8; s[n].axis = 1; s[n].isInt = 0; s[n].off = 0x2408; n++; }
+      break;
     case H_SHAPE: S(0x10, 0, 0); S(0x18, 1, 0); break;
     case H_LOT:
       S(0x190, 0, 0); S(0x198, 1, 0);                                   // origin (key)
@@ -434,7 +443,9 @@ static int EnumObjects(DWORD svc, DWORD bit, Item* out, int cap, int* nonRoot) {
       DWORD c = RD(o + 0x34 + 4 * Popcount(mask & (bit - 1)));
       if (!c) continue;
       if (RD(c + 0x30)) { (*nonRoot)++; continue; }
-      if (out) { if (n >= cap) return -3; out[n].p = c; out[n].a = 0; out[n].id = RD(o + 8) | (u64)RD(o + 0xC) << 32; out[n].holder = H_OBJ; }
+      DWORD pose = 0;   // G-687: the animation component's pose block (16-byte aligned: EA moves it with movaps)
+      if (g_animBit && (mask & g_animBit)) { const DWORD ac = RD(o + 0x34 + 4 * Popcount(mask & (g_animBit - 1))); if (ac) pose = RD(ac + 0x24); if (pose & 15) pose = 0; }
+      if (out) { if (n >= cap) return -3; out[n].p = c; out[n].a = pose; out[n].id = RD(o + 8) | (u64)RD(o + 0xC) << 32; out[n].holder = H_OBJ; }
       n++;
     }
   }
@@ -1084,6 +1095,42 @@ static int SnapTake(const Item* it, int n, int only) {
   g_nSnap += m;
   return 0;
 }
+// G-688 (docs/070): the steering avoidance field keeps a history list (+0x14) that only EA's teleport notice 0x85B430 clears
+// (frees the nodes, sets +0xA5) [verified]; after a one-way slide it holds old-frame points. Each live agent of the locomotion
+// list (node at LM+0x40, agent = node - 0x40, live when +0x10, as EnumBodies) is the steering component + 8 [verified:
+// 0x956827 reads the field at agent +0x104 = component +0x10C, 0x9566ED the owner at agent - 4 = component +4]. Only an
+// agent whose component's virtual +0x34 is EA's notice thunk 0x9549B0 and whose owner moved in pass O (an object slot with
+// want != old in the snapshot) gets the notice; an unknown vtable is counted, not called. Household Sims included: the notice
+// is the call EA makes on a teleport and changes nothing but the stale history (bug-fix class). Returns the notices made.
+static const DWORD kSteerThunk = 0x009549B0;
+static void (*g_steerNotice)(DWORD field);
+static int U64Cmp(const void* a, const void* b) { const u64 x = *(const u64*)a, y = *(const u64*)b; return x < y ? -1 : x > y; }
+static int SteerNotices(DWORD lm, const Snap* sn, int ns, int* agents, int* moved, int* other) {
+  *agents = *moved = *other = 0;
+  if (!lm || !g_steerNotice) return 0;
+  u64* ids = (u64*)malloc(((size_t)ns + 1) * sizeof(u64)); int ni = 0;
+  if (!ids) return 0;
+  for (int i = 0; i < ns; i++) if (sn[i].holder == H_OBJ && sn[i].want != sn[i].old && (!ni || ids[ni - 1] != sn[i].id)) ids[ni++] = sn[i].id;
+  qsort(ids, ni, sizeof(u64), U64Cmp);
+  int nn = 0, guard = 0;
+  for (DWORD node = RD(lm + 0x40); node && node != lm + 0x40; node = RD(node)) {
+    if (++guard > 1000000) break;
+    const DWORD ag = node - 0x40;
+    if (!RD(ag + 0x10)) continue;
+    (*agents)++;
+    const DWORD comp = ag - 8, vt = RD(comp);
+    if (!vt || RD(vt + 0x34) != kSteerThunk) { (*other)++; continue; }
+    const DWORD owner = RD(comp + 4);
+    if (!owner) continue;
+    const u64 id = RD(owner + 8) | (u64)RD(owner + 0xC) << 32;
+    if (!bsearch(&id, ids, ni, sizeof(u64), U64Cmp)) continue;
+    (*moved)++;
+    const DWORD field = RD(ag + 0x104);
+    if (field) { g_steerNotice(field); nn++; }
+  }
+  free(ids);
+  return nn;
+}
 // camera values are re-read right before L (main-thread state, moved by frames between the gate and L)
 static void SnapReread(int holder) {
   for (int i = 0; i < g_nSnap; i++) if (g_snap[i].holder == holder) g_snap[i].want = g_snap[i].old = RD(g_snap[i].addr);
@@ -1652,6 +1699,70 @@ static int SiteOk(const BYTE* live, DWORD liveAddr, const BYTE* want, int n, boo
   return isTs3n && isTs3n(t) ? 2 : 0;
 }
 static void SelfCheckDrive(const Item* objItems, int nObj, const Win& w);
+// G-687 / G-688 on fakes: objects with a transform (bit 1) and an animation component (bit 2, pose block +0x24), a one-way
+// snapshot and Apply move the pose root with the transform; the agents whose owner moved get the notice, the others not
+static DWORD g_fkSteer[4]; static int g_fkSteerN;
+static void FakeSteerNotice(DWORD f) { if (g_fkSteerN < 4) g_fkSteer[g_fkSteerN] = f; g_fkSteerN++; }
+static void SelfCheckPoseSteer() {
+  const int NO = 4;   // 0: pose in the window; 1: anim component, no block; 2: misaligned block; 3: outside the window
+  BYTE* svc = Z(0x1040); BYTE* objs = Z(NO * 0x60); BYTE* comps = Z(NO * 0x40); BYTE* anims = Z(NO * 0x40); BYTE* poses = Z(NO * 0x80);
+  BYTE* lm = Z(0x80); BYTE* agents = Z(4 * 0x120); BYTE* vt = Z(0x40); BYTE* vtOther = Z(0x40); BYTE* fields = Z(4 * 0xC0);
+  if (!svc || !objs || !comps || !anims || !poses || !lm || !agents || !vt || !vtOther || !fields) { Chk(false, "G-687: memory"); goto out; }
+  for (int i = 0; i < NO; i++) {
+    BYTE* o = objs + i * 0x60; BYTE* c = comps + i * 0x40; BYTE* an = anims + i * 0x40; BYTE* q = poses + i * 0x20;
+    *(DWORD*)(o + 8) = 9100 + i; *(DWORD*)(o + 0xC) = 3; *(DWORD*)(o + 0x2C) = 3;
+    *(DWORD*)(o + 0x34) = A(c); *(DWORD*)(o + 0x38) = A(an);   // bit 1 -> index 0, bit 2 -> index 1
+    const float x = i == 3 ? -20000.0f : 100.25f + 10.0f * (float)i, z = 300.5f;
+    *(float*)(c + 0x20) = x; *(float*)(c + 0x28) = z;
+    *(DWORD*)(an + 4) = A(o);
+    *(DWORD*)(an + 0x24) = i == 1 ? 0 : i == 2 ? A(q) + 4 : A(q);
+    *(float*)(q + 0) = x; *(float*)(q + 4) = 7.0f; *(float*)(q + 8) = z;
+    const DWORD b = (9100 + i) % 0x409; *(DWORD*)(o + 0x10) = *(DWORD*)(svc + 0x10 + 4 * b); *(DWORD*)(svc + 0x10 + 4 * b) = A(o);
+  }
+  {
+    const DWORD bit0 = g_animBit; int nr = 0; Item it[NO];
+    g_animBit = 0; Chk(EnumObjects(A(svc), 1, it, NO, &nr) == NO && !it[0].a && !it[3].a, "G-687 pose: no animation bit, no pose slot");
+    g_animBit = 2;
+    const int n = EnumObjects(A(svc), 1, it, NO, &nr);
+    int byId[NO] = { -1, -1, -1, -1 }; for (int i = 0; i < n; i++) byId[(int)(it[i].id & 0xFFFF) - 9100] = i;
+    Chk(n == NO && byId[0] >= 0 && it[byId[0]].a == A(poses) && !it[byId[1]].a && !it[byId[2]].a && it[byId[3]].a == A(poses + 0x60), "G-687 pose: block listed (none, misaligned left out)");
+    SlotRef sr[kMaxSlots]; Chk(Slots(it[byId[0]], sr) == 4 && sr[2].addr == A(poses) && sr[3].addr == A(poses) + 8 && Slots(it[byId[1]], sr) == 2, "G-687 pose: root x, z are object slots 3 and 4");
+    // one-way snapshot: the pose slots want old + step exactly when the object's transform is in the window
+    Snap* const snap0 = g_snap; const int cap0 = g_capSnap, n0 = g_nSnap; g_capSnap = 64; g_snap = (Snap*)calloc(g_capSnap, sizeof(Snap));
+    const Win w = { 0, 2048, 0, 2048 };
+    ResetRun(); g_r.oneWay = 1; g_r.win[0] = w; g_r.d[0][0] = 32; g_r.d[0][1] = 0;
+    if (g_snap && SnapTake(it, n, H_OBJ) == 0) {
+      int pw = 0, pk = 0; for (int i = 0; i < g_nSnap; i++) if (g_snap[i].off == 0x2400) { if (g_snap[i].want != g_snap[i].old) pw++; else pk++; }
+      Chk(pw == 1 && pk == 1, "G-687 pose: one-way want moves the root in the window only");
+      // Apply forward and back: root and transform move together, back bit-exact
+      const Item& a0 = it[byId[0]]; const DWORD x0 = RD(a0.p + 0x20), q0 = RD(a0.a), y0 = RD(a0.a + 4), z0 = RD(a0.a + 8);
+      Chk(Apply(a0, w, 32, 0) == 1 && RF(a0.a) == Sh(Flt(q0), 32) && RF(a0.a) == RF(a0.p + 0x20) && RD(a0.a + 4) == y0 && RD(a0.a + 8) == z0, "G-687 pose: root shifts with the transform, y and z kept");
+      Chk(Apply(it[byId[3]], w, 32, 0) == 0 && RF(poses + 0x60) == -20000.0f, "G-687 pose: outside the window nothing moves");
+      // G-688: three agents (owner 0 moved, owner 1 not, an unknown vtable) on the fake locomotion list
+      *(DWORD*)(vt + 0x34) = kSteerThunk; *(DWORD*)(vtOther + 0x34) = 0x00401000;
+      DWORD prev = A(lm) + 0x40;
+      for (int k = 0; k < 3; k++) {
+        BYTE* comp = agents + k * 0x120; BYTE* ag = comp + 8;
+        *(DWORD*)comp = k == 2 ? A(vtOther) : A(vt); *(DWORD*)(comp + 4) = A(objs + (k == 1 ? 3 : 0) * 0x60);
+        *(DWORD*)(ag + 0x10) = 1; *(DWORD*)(ag + 0x104) = A(fields + k * 0xC0);
+        *(DWORD*)(ag + 0x40) = prev; prev = A(ag) + 0x40;   // the list walks node -> [node]: chain backwards, head at LM+0x40
+      }
+      *(DWORD*)(lm + 0x40) = prev;
+      void (*sn0)(DWORD) = g_steerNotice; g_steerNotice = FakeSteerNotice; g_fkSteerN = 0;
+      int ag = 0, mv = 0, ot = 0; const int nn = SteerNotices(A(lm), g_snap, g_nSnap, &ag, &mv, &ot);
+      Chk(nn == 1 && g_fkSteerN == 1 && g_fkSteer[0] == A(fields) && ag == 3 && mv == 1 && ot == 1, "G-688 steer: notice per moved agent only, unknown vtable counted");
+      g_fkSteerN = 0; ResetRun();
+      Chk(SteerNotices(A(lm), g_snap, 0, &ag, &mv, &ot) == 0 && g_fkSteerN == 0 && mv == 0, "G-688 steer: no moved owner, no notice");
+      g_steerNotice = sn0; g_fkSteerN = 0;
+      Chk(Apply(a0, w, -32, 0) == 1 && RD(a0.a) == q0 && RD(a0.p + 0x20) == x0, "G-687 pose: round trip back bit-exact");
+    } else Chk(false, "G-687: snapshot memory");
+    free(g_snap); g_snap = snap0; g_capSnap = cap0; g_nSnap = n0; ResetRun();
+    g_animBit = bit0;
+  }
+out:
+  _aligned_free(svc); _aligned_free(objs); _aligned_free(comps); _aligned_free(anims); _aligned_free(poses);
+  _aligned_free(lm); _aligned_free(agents); _aligned_free(vt); _aligned_free(vtOther); _aligned_free(fields);
+}
 static bool SameItems(const Item* a, const Item* b, int n) {
   for (int i = 0; i < n; i++) if (a[i].p != b[i].p || a[i].a != b[i].a || a[i].id != b[i].id || a[i].holder != b[i].holder) return false;
   return true;
@@ -1904,6 +2015,7 @@ static bool SelfCheck() {
   Item* objItems = (Item*)calloc(nObj + 1, sizeof(Item));
   Chk(EnumObjects(A(svc), 1, objItems, nObj, &nonRoot) == nObj && objItems[0].holder == H_OBJ, "objects: listed");
   Chk(EnumObjects(A(svc), 3, NULL, 0, &nonRoot) == -1, "objects: bit must be one bit");
+  SelfCheckPoseSteer();
 
   // fake realm with shapes
   const int NS = 300;
@@ -2457,6 +2569,7 @@ static const DWORD aPauseSet = 0x00594300, aPauseClear = 0x00594330, aReinsert =
 static const DWORD aLockEnter = 0x004E16F0, aLockLeave = 0x004E17B0;
 static const DWORD aClosedInit = 0x006735C0, aFpFreeNodes = 0x00657650, aEaFree = 0x004E3F70, aFpEmpty = 0x0114C900, aFpLoad = 0x0107A538, aFpGrow = 0x00F98A58;
 static const DWORD kSomPP = 0x011D1CF8, kLocoPP = 0x011D9140, aFlood = 0x0066CE10;
+static const DWORD kAnimBitP = 0x011DC484, aSteerNotice = 0x0085B430;   // G-687 animation component bit, G-688 teleport notice
 
 // every code byte below was read with capstone on the Steam 1.67 copy (2026-11-26); a differing byte = SKIP
 static const struct { DWORD a; BYTE n; BYTE b[14]; const char* what; } kShape[] = {
@@ -2466,6 +2579,11 @@ static const struct { DWORD a; BYTE n; BYTE b[14]; const char* what; } kShape[] 
   { 0x00692720, 8, { 0x8D, 0x51, 0x04, 0x56, 0x8B, 0xF2, 0x83, 0xC8 }, "remote call Release (+4, slot 2 on 0)" },
   { 0x007D9810, 8, { 0x8B, 0xC1, 0x8B, 0x4C, 0x24, 0x04, 0x81, 0xF9 }, "remote call QueryInterface" },
   { 0x00ABD3DA, 4, { 0xC6, 0x46, 0x08, 0x01 }, "remote call result byte +8" },
+  { 0x00941BD8, 5, { 0xA1, 0x84, 0xC4, 0x1D, 0x01 }, "G-687: animation component bit [0x11DC484]" },
+  { 0x009405C3, 3, { 0x8B, 0x77, 0x24 }, "G-687: pose block, animation component +0x24" },
+  { 0x0085B430, 11, { 0x53, 0x56, 0x8B, 0xD9, 0x8B, 0x73, 0x14, 0x57, 0x8D, 0x7B, 0x14 }, "G-688: teleport notice, history list +0x14" },
+  { 0x009549B0, 6, { 0x8B, 0x89, 0x0C, 0x01, 0x00, 0x00 }, "G-688: steering virtual +0x34, field at +0x10C" },
+  { 0x00956827, 6, { 0x8B, 0xBF, 0x04, 0x01, 0x00, 0x00 }, "G-688: agent base +0x104 = field (component +0x10C)" },
   { 0x00594300, 8, { 0x56, 0x68, 0x84, 0x7C, 0xFD, 0x00, 0x8B, 0xF1 }, "GameClock_SetPauseFlags" },
   { 0x00594314, 3, { 0x09, 0x46, 0x40 }, "pause bits clock+0x40" },
   { 0x00594330, 8, { 0x56, 0x68, 0x84, 0x7C, 0xFD, 0x00, 0x8B, 0xF1 }, "GameClock_ClearPauseFlags" },
@@ -2620,6 +2738,10 @@ static void EaLotMoved(DWORD lot, const float* m) { T1(aLotMoved, lot, (DWORD)(D
 static void EaModelWrite(DWORD m, const float* mat) { T1(RD(RD(m) + 0x20), m, (DWORD)(DWORD_PTR)mat); }
 static void EaElemFix(DWORD e) { ((DWORD(__fastcall*)(P, P))(DWORD_PTR)RD(RD(e) + 0x44))((P)(DWORD_PTR)e, 0); }
 static void EaFlood(DWORD R) { T1(aFlood, R + 0x14, R); }
+// G-688: EA's teleport notice 0x85B430 (thiscall on the avoidance field, no argument, ret; the steering component's
+// virtual +0x34 / +0x38 = 0x9549B0 is mov ecx, [ecx + 0x10C]; jmp 0x85B430) [verified]
+static void EaSteerNotice(DWORD field) { ((DWORD(__fastcall*)(P, P))(DWORD_PTR)aSteerNotice)((P)(DWORD_PTR)field, 0); }
+static DWORD AnimBitLive() { const DWORD b = Readable(kAnimBitP, 4) ? RD(kAnimBitP) : 0; return (b & (b - 1)) ? 0 : b; }
 static void EaClosedInit(DWORD W) { T2(aClosedInit, W + 0x18, RD(W + 0x10), RD(W + 0x14)); }
 static void EaFpClear(DWORD W) {
   DWORD b, n;
@@ -2996,6 +3118,7 @@ static int Session(int dx, int dz, int oneWay) {
   else if (!rw || !RD(rw + 0x54 + 8)) why = "no-routing-graph";
   else if (!svc || !bit || !realm || !tree) why = "no-object-or-physics-service";
   if (why) { Log("RESULT REFUSED %s", why); return -1; }
+  g_animBit = AnimBitLive();   // G-687: before the object walk (EnumObjects lists the pose blocks with it)
   // §8.8.33 (R-6): a pending whole-graph rebuild runs before anything of R or G is listed or snapshotted (it reallocates
   // R+8 / R+0xC and rebuilds G); the dry run only reports it
   if (oneWay == 1 && RebuildBeforeSlide(rw, wm) < 0) { Log("RESULT REFUSED routing-rebuild-pending: EA's whole-graph rebuild still pending (RW+0x97C set; safety net); nothing written"); return -12; }
@@ -3062,8 +3185,8 @@ static int Session(int dx, int dz, int oneWay) {
   g_items[2] = cat(W_L, W_C); g_items[4] = cat(W_TR, W_CE);
   for (int k = 0; k < W_N; k++) free(wb[k]);
   const int l = nL, c = nC, tr = nTr, rds = nRd, pd = nPd;
-  // slots per holder at most: object, shape, camera, model 2; track 3; lot 16; road 8; pond 10 (nodes 4); body 6
-  g_capSnap = 2 * (nO + nP + nC + nV) + 8 * nCe + 3 * nTr + 16 * nL + 8 * nRd + 10 * nPd + 6 * nM + 16; g_snap = (Snap*)calloc(g_capSnap, sizeof(Snap));
+  // slots per holder at most: object 4 (G-687 pose root); shape, camera, model 2; track 3; lot 16; road 8; pond 10 (nodes 4); body 6
+  g_capSnap = 4 * nO + 2 * (nP + nC + nV) + 8 * nCe + 3 * nTr + 16 * nL + 8 * nRd + 10 * nPd + 6 * nM + 16; g_snap = (Snap*)calloc(g_capSnap, sizeof(Snap));
   r.rt.R = R; r.rt.lock = rw + 0x918; r.rt.w = w; r.rt.h = h; r.rt.W = RD(rw + 0x960);
   r.rt.tmp = (DWORD*)malloc((size_t)w * h * 4); r.rt.tabCopy = (DWORD*)malloc((size_t)w * h * 4);
   DWORD ib = RD(R + 0x18), ie = RD(R + 0x1C);
@@ -3104,6 +3227,8 @@ static int Session(int dx, int dz, int oneWay) {
   float root = RF(tree + 0xC);
   Log("lists: objects %d roots (%d children left), shapes %d, lots %d (%d other nodes), camera slots %d, chunks %d x %d, colour index %d, slots %d, %.2f ms",
       r.n[PS_O], nonRoot, r.n[PS_P], l, other, c, w, h, r.rt.idxN, g_nSnap, g_now() - t0);
+  { int np = 0; for (int i = 0; i < r.n[PS_O]; i++) np += r.items[PS_O][i].a != 0;
+    Log("G-687 pose roots: %d of %d objects (animation bit 0x%lX) shift with their transform in pass O", np, r.n[PS_O], g_animBit); }
   if (r.rt.idxN && r.rt.idxN != w * h) Log("colour index size %d is not w x h %d: index left as is (not rotated)", r.rt.idxN, w * h);
   // proof before the first write
   Pre pr; memset(&pr, 0, sizeof pr); g_rtN = g_rtOom = g_rtOn = 0;
@@ -3256,6 +3381,11 @@ static int Session(int dx, int dz, int oneWay) {
       RouteMarkChanged(rw);   // R is rotated: EA's next save must carry it
       Log("window: shift (%d, %d), epoch %ld, seam stash %d records (taken %ld, restored %ld, dropped %ld)", g_shift[0], g_shift[1], g_epoch, g_nSeam, g_seamTaken, g_seamRestored, g_seamDropped);
       if (armBg) StripBgArm(dx, dz);
+    }
+    {   // G-688: EA's teleport notice per steering agent whose object moved (one-way only: a round trip puts every position
+        // back bit-exact, so the history is still valid and stays). Sim thread, at the gate, before the next field update.
+      int ag = 0, mv = 0, unk = 0; const int nn = oneWay ? SteerNotices(lm, g_snap, g_nSnap, &ag, &mv, &unk) : 0;
+      Log("G-688 steering: agents %d, owners moved %d, history notices %d, unknown vtables %d (%s)", ag, mv, nn, unk, oneWay ? "one-way" : "round trip: history kept");
     }
     if (g_split && g_holdFb && g_damaged) { Log("RESULT FAIL %s step (%d, %d): S-set slid, R-set %s (damaged; do not save)", mode, dx, dz, fb < 0 ? "stalled" : "damaged"); return -99; }
     Log("RESULT PASS %s step (%d, %d) slots %d%s", mode, dx, dz, slots, !g_split ? "" : g_holdFb ? " (S-set; R-set done on the main thread)" : " (S-set; R-set handed to the main thread)");
@@ -3703,6 +3833,7 @@ static DWORD WINAPI Boot(LPVOID) {
   g_beforeL = BeforeL; g_afterL = AfterL;
   g_now = QpcNow; g_reinsert = EaReinsert; g_remove = EaRemove; g_lotMoved = EaLotMoved; g_lockEnter = EaLockEnter; g_lockLeave = EaLockLeave;
   g_modelWrite = EaModelWrite; g_elemFix = EaElemFix; g_flood = EaFlood; g_closedInit = EaClosedInit; g_fpClear = EaFpClear;
+  g_steerNotice = EaSteerNotice;
   g_gkRbErase = (void(__cdecl*)(DWORD, DWORD))(DWORD_PTR)0x004E0E20; g_gkRbInsert = (void(__cdecl*)(DWORD, DWORD, DWORD, int))(DWORD_PTR)0x004E0C40;
   { int rb = 0; for (int i = 0; i < (int)(sizeof kShapeRebuild / sizeof kShapeRebuild[0]); i++) rb += Readable(kShapeRebuild[i].a, kShapeRebuild[i].n) && !memcmp((const void*)(DWORD_PTR)kShapeRebuild[i].a, kShapeRebuild[i].b, kShapeRebuild[i].n);
     g_eaRebuild = rb == (int)(sizeof kShapeRebuild / sizeof kShapeRebuild[0]) ? EaRebuild : NULL;
@@ -3841,6 +3972,7 @@ static void RbScopeKeep(SelfCheckScope& sc) {
   SC_KEEP(sc, g_rPre); SC_KEEP(sc, g_rPreLive); SC_KEEP(sc, g_inView); SC_KEEP(sc, g_damaged); SC_KEEP(sc, g_job); SC_KEEP(sc, g_hold);
   SC_KEEP(sc, g_kitRelease); SC_KEEP(sc, g_proveBypass); SC_KEEP(sc, g_stubsMapped); SC_KEEP(sc, g_seaTestWm); SC_KEEP(sc, g_elemFix);
   SC_KEEP(sc, g_flood); SC_KEEP(sc, g_closedInit); SC_KEEP(sc, g_fpClear); SC_KEEP(sc, g_eaRebuild); SC_KEEP(sc, g_pondFix);
+  SC_KEEP(sc, g_animBit); SC_KEEP(sc, g_steerNotice);
   
   SC_KEEP(sc, g_ev); SC_KEEP(sc, g_holdKick); SC_KEEP(sc, g_holdIn); SC_KEEP(sc, g_seamTaken);
   SC_KEEP(sc, g_seamRestored); SC_KEEP(sc, g_seamDropped); SC_KEEP(sc, g_seamUndone); SC_KEEP(sc, g_snap); SC_KEEP(sc, g_nSnap);
