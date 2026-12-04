@@ -865,7 +865,9 @@ static bool WrInEntered(const WrHeld& h, const R9Cell* c, int n) {
 // R9Gate, before any write: 0 nothing held enters or every entering entry can come back; < 0 refused (reason in *why)
 static int WrReenterPlan(const R9Cell* c, int n, int dx, int dz, const char** why) {
   g_wr.nPlan = 0; g_wr.nRe = 0; g_wr.reThisRun = 0; *why = NULL;
-  g_wr.reT[0] = (float)(g_ttShift[0] + dx); g_wr.reT[1] = (float)(g_ttShift[1] + dz);
+  // the frame the held content comes back in: the terrain shift after the step; with a mask for part of the grid (MW-2)
+  // the armed slot's, since the entered sources are that slot's cells (the plan c is already the slot's own)
+  g_wr.reT[0] = (float)(MkTtShift(0) + dx); g_wr.reT[1] = (float)(MkTtShift(1) + dz);
   int roads[12] = { 0 }, ponds = 0;
   for (int h = 0; h < g_wr.nHeld; h++) {
     const WrHeld& e = g_wr.held[h];

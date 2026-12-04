@@ -257,6 +257,18 @@ static void SelfCheckWr() {
       Chk(WrReenter() == 0 && g_wrPondRange == r0 + 1 && g_wrFkUnrefs == u0 + 1 && g_wrFkSurf == s0 && RD(A32(wm) + 0x104) == A32(pvec),
           "r9 re-entry: a pond that would leave the signed short range is refused before any write (r9-held-pond-range, G-656)");
       g_wr.reT[0] = sT; WrReenterUndo(); Chk(WrReenterPlan(c, 1, 256, 0, &why) == 0 && g_wr.nPlan == 2, "r9 re-entry: planned again after the range refusal"); }
+    { // MW-2: with a mask for part of the grid, held content comes back in the armed slot's frame (terrain shift + the
+      // slot's extra as at the gate + the step); a slot that has not moved alone, or no mask, gives the frame of before
+      const MkState m0 = g_mk; int* const h0 = g_mkH; int* const hb0 = g_mkHBuf; const int hc0 = g_mkHCols, hr0 = g_mkHRows, set0 = g_r.mkSet, e0 = g_r.mkEx[0], e1x = g_r.mkEx[1], f0 = g_mkForce;
+      const mwm::Rect west = { 0, 0, 2, 4 }, east = { 2, 0, 4, 4 };
+      g_mkForce = 0; g_mkH = NULL; g_mkHBuf = NULL; g_r.mkSet = 0; g_mk.slot = 1; g_mk.r = west; g_mk.cols = 4; g_mk.rows = 4;
+      const bool stepped = MkShiftStep(4, 4, west, -512, 256) == 1;
+      Chk(stepped && WrReenterPlan(c, 1, 256, 0, &why) == 0 && g_wr.nPlan == 2 && g_wr.reT[0] == (float)(g_ttShift[0] - 512 + 256) && g_wr.reT[1] == (float)(g_ttShift[1] + 256),
+          "mask re-entry: held roads and ponds are planned back in the armed slot's terrain frame");
+      g_mk.r = east; g_r.mkSet = 0;
+      Chk(WrReenterPlan(c, 1, 256, 0, &why) == 0 && g_wr.reT[0] == (float)(g_ttShift[0] + 256) && g_wr.reT[1] == (float)g_ttShift[1], "mask re-entry: the other slot, which has no extra, plans in the whole grid's frame");
+      free(g_mkHBuf); g_mkH = h0; g_mkHBuf = hb0; g_mkHCols = hc0; g_mkHRows = hr0; g_mk = m0; g_r.mkSet = set0; g_r.mkEx[0] = e0; g_r.mkEx[1] = e1x; g_mkForce = f0;
+      Chk(WrReenterPlan(c, 1, 256, 0, &why) == 0 && g_wr.nPlan == 2 && g_wr.reT[0] == (float)(g_ttShift[0] + 256), "mask re-entry: without a mask the plan is the one of before"); }
     g_wrFkSurf = g_wrFkPosts = g_wrFkBuilds = 0; g_wrFkRefs = g_wrFkUnrefs = 0;
     Chk(WrReenter() == 1 && g_wr.nHeld == 0 && g_wr.nRe == 2, "r9 re-entry: both came back, nothing held");
     Chk(g_wrFkSurf == 1 && g_wrFkSurfX == 356.0f && g_wrFkPosts == 1 && g_wrFkRect[0] == 336 && g_wrFkRect[2] == 376 && g_wrFkBuilds == 1,
