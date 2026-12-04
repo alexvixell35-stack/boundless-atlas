@@ -13,6 +13,7 @@ the check that settles it.
 |---|---|---|---|---|
 | MW-4 content pager per 64 m square | built, logging only | `mods/atlas/src/MwPageCore.cs` (pure), `MultiWindow.cs` (`Page`, `BuildMap`, `AddRoute`), `multiwindow.cpp` | `[MultiWindow] Pager=0` | `tools/selftest/multiwindow` (`MwPageTest.cs`), 10 mutants |
 | MW-5 budget controller | built, logging only | `mods/atlas/src/MwBudgetCore.cs` (pure), `MultiWindow.cs` (`Budget`), `multiwindow.cpp` (icall `CommitMB`) | `[MultiWindow] Budget=0` | `MwBudgetTest.cs` (28 checks), 13 mutants; native self-check 9 checks |
+| MW-8 sidecar `slots` | built: write after a save, read and verdict at load, logged only | `mods/atlas/src/MwSidecarCore.cs` (pure), `MultiWindow.cs` (`SidecarLoad`, `SidecarRebuild`, `SavePost`), `multiwindow.cpp` (icalls `SlotsLen` / `SlotsChar` / `SlotsWrite`), `SaveBracket.cs` (order note) | `[MultiWindow] Sidecar=0` | `MwSidecarTest.cs` (18 checks), 14 mutants; native self-check 14 checks |
 
 ## 2. MW-4: content pager per 64 m square (G-569 narrowed)
 
@@ -66,7 +67,38 @@ the check that settles it.
   measures; at the high end a 2048 camera window leaves no room for a 1024 secondary (B is at most 600 MB), as §9
   says. Middle instead? (2) the render floor of 768 m (the 1536 m camera window of §9) is a choice.
 
-## 4. Game jobs (none run)
+## 4. MW-8: sidecar `slots`, load rebuild, damaged-session rule (G-574 built offline)
+
+- **File** [verified, self-test]: `<Documents>\Electronic Arts\The Sims 3\ts3native\atlas\<key>.slots.jsonl`, key =
+  `ParkCore.PlaceKey` (game guid + hash of the save id), written through a temp file and a rename by the SaveBracket
+  Post handler `multiwindow` (order 32) only when EA's save result is 0. Never in the `.sims3`. One line:
+  `{"v":1,"key":"..","ticks":N,"moved":0,"slots":[{"id":1,"cam":1,"pocket":0,"tier":2048,"rect":[x0,z0,x1,z1],"off":[ax,az],"sims":["<16 hex>",..]}]}`.
+  `rect` is the slot's live rectangle in EA metres (floats written round-trip exact), `off` the EA -> Atlas offset in
+  whole 256 m cells, `sims` the SimDescription ids of the household-scope Sims in it.
+- **Why its own file, not the `slots` array of `<key>.rebase.jsonl` (docs/049 §7)**: the R-1 line is written by
+  `rebase-p3.inl`, which `feature/slide-next-1204` is changing. Same folder, same key, same clock rule, so folding
+  the array into the R-1 line later is a move of one string. **Owner question.**
+- **Geometry check**: not moved (today, `moved` 0): every offset must be 0, rectangles may overlap (one real world).
+  Moved (MW-2): every rectangle on the cell grid inside Q of the loaded world (read from the extents), any two a
+  256 m guard apart, at most 8 locations.
+- **Load rule (docs/049 §7)**: the line is read at the load step with the save's clock; the verdict is made at the
+  first sample on the loaded positions.
+  - *missing*: no file, a cut or foreign line, another save's key, another clock (a later save without the mod),
+    bad geometry. The tracker clusters the household Sims in EA coordinates as without a sidecar; the line says
+    `mwSidecarMissing=1`.
+  - *DAMAGED*: a line of this very save lists a Sim that now stands outside its slot's rectangle. Only a listed Sim
+    can prove damage: a listed Sim that is gone or has no position proves nothing; an unlisted household-scope Sim
+    joins the slot it stands in (a location before a pocket) or is a stray with its own EA-coordinate location.
+  - *ok*: each slot's members are known.
+- **Not built**: nothing acts on the verdict. A DAMAGED session does not refuse saves yet (the R-1 `WindowCheck` rule):
+  with `moved` always 0 a false verdict would cost the player a save for nothing, so the gate comes with MW-2. On *ok*
+  the tracker is not seeded with the saved ids and slots (it re-clusters; with offsets 0 the result is the same). The
+  no-sidecar collapse mode for block worlds (§7) is not built.
+- **Known limit** [inferred]: the clock is read when `MultiWindowTask.Start` runs. On the fallback start
+  (`ReadyCore.kFallback`) that can be later than the load step, and the line is then *missing (stale)*. Check: the
+  job below on a normal load, plus one forced-fallback load.
+
+## 5. Game jobs (none run)
 
 All on Apex + bridge (Bin state `apex`), s3 current builds, world `AtlasCawStitchedWN_4096.world`, the docs/069 §3
 steps (two household Sims, `place_sim` b far away, then back), ini `[MultiWindow] Track=1 TestTier=512` plus the
@@ -76,3 +108,4 @@ package's switch.
 |---|---|---|---|
 | MW-4 | `Pager=1`, docs/069 steps A-D, then a walk of a across 3 squares | `atlas:mw pager on core 1: map of N lots and M world-lot objects in S squares of 64 m (T ms); logging only`; `atlas:mw pager wanted W squares, loaded L, queue Q, drop queue D \| step +a -b \| lots in X out Y, world-lot objects Z`; `atlas:mw pager quit ...` | N = the world's lot count (461 named lots, docs/063); W near 52 per 512 m location (52 on a grid corner, self-test; the camera target adds its clipped disc), about double at step B; queue reaches 0; at step D drops follow; T under one frame budget is not expected (one scan, report it); `scriptErrorsMax: 0`; no page-in or slide line caused by the pager |
 | MW-5 | `Budget=1` (with `Pager=1` for the queue input), same steps; second arm on an EA world without TestTier (one location) for 20 min of play | `atlas:mw budget B <n> MB pending <n> live <n> high-water <n> headroom <n>; L1* <tier> (required <tier>); ...; fog a..b ring r d1 0 \| free F MB growth G MB queue Q lots; logged, not applied`; `atlas:mw budget quit ...` | growth G rises with play and never below 0; B = min(F - 800, 700 - G) - 100 - pending by hand from the line; no tier below its required tier; with TestTier every tier = 512; the G-572 stress job proper (grow / shrink cycles against the free block) needs the pager to act, so it waits for MW-2 |
+| MW-8 (T-MW5 small) | `Sidecar=1`, steps A-B (two locations), save, quit to menu, load the save, wait 15 s; arms: load an older save of the same game; delete the file and load; edit one `rect` in the file and load | `atlas:mw sidecar write save key=K slots=2 sims=2 ticks=T rc=0`; after the load `atlas:mw sidecar load key=K status=ok slots=2 listed=2 joined=0 strays=0 gone=0 sims=2; logged only`; arms: `status=missing (stale ...)`, `status=missing (no sidecar)`, `status=DAMAGED (Sim .. of slot .. is outside it ...)` | the four verdicts as listed; the file sits beside the other sidecars and the `.sims3` folder holds no file of ours; `sim_at` of both Sims unchanged by the load; `scriptErrorsMax: 0`; the save dialog shows no error (the gate returns 0) |

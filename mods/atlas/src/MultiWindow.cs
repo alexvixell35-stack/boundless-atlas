@@ -14,6 +14,11 @@
 // MW-5 ([MultiWindow] Budget=1, default 0): the budget controller (MwBudgetCore: B from the largest free block and the
 // commit growth since the first sample, the high-water model of G-572, sizing order and rate limits), logging only: the
 // tiers it would pick are logged as "atlas:mw budget" lines; the tracker's tiers stay as they are.
+// MW-8 ([MultiWindow] Sidecar=1, default 0): the `slots` sidecar (MwSidecarCore). After every save that EA reports as
+// good, one line per save goes to <Documents>\Electronic Arts\The Sims 3\ts3native\atlas\<key>.slots.jsonl (key
+// ParkCore.PlaceKey, never in the .sims3): each location's and pocket's rectangle, offset (0: nothing is moved before
+// MW-2) and household-scope Sims. At load the line is read with the save's clock and checked at the first sample: ok,
+// missing (EA-coordinate clusters, as without it) or DAMAGED; logged only, no save is refused by it yet.
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -36,6 +41,11 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void Log(string line);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int FreeMB();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int CommitMB();   // private commit of the process, -1 unknown
+        // MW-8 slots sidecar of key (ParkCore.PlaceKey): length read into the native buffer, -1 no file, -2 refused; one byte of it;
+        // written through a temp file and a rename, 0 ok
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int SlotsLen(string key);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int SlotsChar(int index);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int SlotsWrite(string key, string text);
     }
 
     public class MultiWindowTask : Task
@@ -64,6 +74,15 @@ namespace Atlas
         string mBudgetKey = "";
         int mCommit0 = -1, mBudgetTick, mBudgetLast = -kMinGapMs, mBudgetLines;
         long mBudgetNow;
+        // MW-8
+        const float kPocketHalfM = 96f;   // a 64 m lot at any rotation spans at most 90.5 m on an axis
+        static bool sBracket;
+        static string sSaveId;            // the save-as name of the save in progress (the gate's LoadSaveFileInfo.ID)
+        bool mSidecar, mLoadPending;
+        ulong[] mDesc = new ulong[16];    // the SimDescription id of each mBuf row
+        int mLastN, mScWritten;
+        string mLoadKey = "", mLoadLine, mLoadState = "off";
+        long mLoadTicks;
 
         static void Say(string line)
         {
@@ -80,14 +99,27 @@ namespace Atlas
             bool release;
             try { if (MultiWindowNative.Switch("Track") != 1) return; asked = MultiWindowNative.Switch("TestTier"); release = MultiWindowNative.Switch("Release") == 1; }
             catch (Exception) { return; }
-            bool pager = false, budget = false;
-            try { pager = MultiWindowNative.Switch("Pager") == 1; budget = MultiWindowNative.Switch("Budget") == 1; } catch (Exception) { }
+            bool pager = false, budget = false, sidecar = false;
+            try { pager = MultiWindowNative.Switch("Pager") == 1; budget = MultiWindowNative.Switch("Budget") == 1; sidecar = MultiWindowNative.Switch("Sidecar") == 1; } catch (Exception) { }
             string world = "", why;
             try { world = World.GetWorldFileName() ?? ""; } catch (Exception) { }
             MultiWindowTask t = new MultiWindowTask();
             t.mForced = MwTrackCore.TestTier(asked, world, release, out why);
             t.mPager = pager; t.mBudgetOn = budget; t.mBudgetTick = System.Environment.TickCount;
+            t.mSidecar = sidecar;
             sInstance = t;
+            if (sidecar)
+            {
+                try { t.SidecarLoad(); } catch (Exception x) { t.mLoadState = "fault"; Say("atlas:mw sidecar load fault " + x.GetType().Name); }
+                if (!sBracket)
+                {
+                    sBracket = true;
+                    // the gate only notes the save-as name; it never refuses
+                    string g = SaveBracket.RegisterGate("multiwindow", 32, delegate (string kind, LoadSaveFileInfo info, bool travelling) { sSaveId = info != null ? info.ID : null; return 0; });
+                    string h = SaveBracket.Register("multiwindow", 32, null, SavePost);
+                    if (g != null || h != null) Say("atlas:mw sidecar save hook refused (" + (g ?? h) + "): no slots line will be written");
+                }
+            }
             Simulator.AddObject(t);
             Say("atlas:mw on track " + MwTrackCore.kVersion + " slots " + MwSlotsCore.kVersion + " world '" + world + "' TestTier=" + asked
                 + (why != null ? " REFUSED (" + why + ")" : t.mForced > 0 ? " (honoured: every location " + t.mForced + " m)" : "") + "; logging only");
@@ -104,6 +136,7 @@ namespace Atlas
             if (t.mPager)
                 Say("atlas:mw pager quit loads=" + t.mPage.Loads + " drops=" + t.mPage.Drops + " lots=" + t.mPage.LotsLoaded + " lotsDropped=" + t.mPage.LotsDropped
                     + " worldObjs=" + t.mPage.WorldObjsLoaded + " loaded=" + t.mPage.Loaded.Count + " queue=" + t.mPage.Queue.Count);
+            if (t.mSidecar) Say("atlas:mw sidecar quit written=" + t.mScWritten + " load=" + t.mLoadState);
             if (t.mBudgetOn)
                 Say("atlas:mw budget quit grows=" + t.mBudget.Grows + " shrinks=" + t.mBudget.Shrinks + " limited=" + t.mBudget.Limited + " chargedMB=" + t.mBudget.ChargedMB.ToString("F0")
                     + " highWaterMB=" + t.mBudget.HighWaterMB.ToString("F0") + " liveMB=" + t.mBudget.LiveMB.ToString("F0"));
@@ -135,7 +168,8 @@ namespace Atlas
                 Vector3 p = s.Position;
                 bool hole = s.SimInRabbitHolePosture;
                 Lot lot = hole ? s.LotCurrent : null;
-                if (n == mBuf.Length) { Array.Resize(ref mBuf, n * 2); Array.Resize(ref mSims, n * 2); }
+                if (n == mBuf.Length) { Array.Resize(ref mBuf, n * 2); Array.Resize(ref mSims, n * 2); Array.Resize(ref mDesc, n * 2); }
+                mDesc[n] = s.SimDescription != null ? s.SimDescription.SimDescriptionId : 0;
                 if (mPager && lot != null) mHoleLot[lot.LotId] = lot.GetCenterPosition();
                 mSims[n] = s;
                 mBuf[n++] = new MwTrackCore.SimPos { Id = s.ObjectId.Value, X = p.x, Z = p.z, Selected = s == sel, InHole = hole, HoleLot = lot != null ? lot.LotId : 0 };
@@ -152,6 +186,8 @@ namespace Atlas
             Dictionary<int, MwSlotsCore.Slot> slots = new Dictionary<int, MwSlotsCore.Slot>();
             foreach (MwSlotsCore.Slot sl in plan.Slots) slots[sl.Id] = sl;
             mSlots = slots;
+            mLastN = n;
+            if (mLoadPending) { mLoadPending = false; SidecarRebuild(n, e.Width, e.Height); }
             if (mPager) Page(n);
             if (mBudgetOn) Budget(free, MultiWindowNative.CommitMB(), plan, e.Width, e.Height);
             // positions move every sample; the key leaves them out so walking alone logs nothing
@@ -206,6 +242,75 @@ namespace Atlas
             mPageKey = key; mPageLines++; mPageLast = tick;
             Say("atlas:mw pager wanted " + mPage.Wanted + " squares, loaded " + mPage.Loaded.Count + ", queue " + mPage.Queue.Count + ", drop queue " + mPage.DropQueue.Count
                 + " | step +" + (mPage.Loads - l0) + " -" + (mPage.Drops - d0) + " | lots in " + mPage.LotsLoaded + " out " + mPage.LotsDropped + ", world-lot objects " + mPage.WorldObjsLoaded);
+        }
+
+        static string LoadedSaveId()
+        {
+            try { using (LoadSaveFileInfo info = LoadSaveManager.GetCurrentSaveGameInfo()) return info != null ? info.ID ?? "" : ""; } catch (Exception) { return ""; }
+        }
+
+        // MW-8, at the load step: the line of the loaded save and the clock it must name (ParkCore's stale rule)
+        void SidecarLoad()
+        {
+            if (!AtlasNative.Has(AtlasNative.kMultiWindow)) return; // never call a missing internal call (icall-guard-check)
+            mLoadKey = ParkCore.PlaceKey(LoadSaveManager.GetCurrentGameGuid(), LoadedSaveId());
+            mLoadTicks = SimClock.CurrentTicks;
+            mLoadLine = null;
+            int n = MultiWindowNative.SlotsLen(mLoadKey);
+            if (n < -1) { mLoadState = "refused"; Say("atlas:mw sidecar load key=" + mLoadKey + " status=refused"); return; }
+            if (n > 0)
+            {
+                System.Text.StringBuilder b = new System.Text.StringBuilder(n);
+                for (int i = 0; i < n; i++) b.Append((char)MultiWindowNative.SlotsChar(i));
+                mLoadLine = b.ToString();
+            }
+            mLoadPending = true;
+        }
+
+        // MW-8, at the first sample after the load: the docs/049 §7 rule on the household-scope Sims' loaded positions
+        void SidecarRebuild(int n, float worldX, float worldZ)
+        {
+            MwSidecarCore.SimAt[] at = new MwSidecarCore.SimAt[n];
+            int k = 0;
+            for (int i = 0; i < n; i++) if (mDesc[i] != 0) at[k++] = new MwSidecarCore.SimAt { Id = mDesc[i], X = mBuf[i].X, Z = mBuf[i].Z, Placed = true };
+            MwSidecarCore.Rebuilt r = MwSidecarCore.Rebuild(mLoadLine, mLoadKey, mLoadTicks, at, k, worldX, worldZ);
+            mLoadState = r.State == MwSidecarCore.kOk ? "ok" : r.State == MwSidecarCore.kDamaged ? "damaged" : "missing";
+            Say("atlas:mw sidecar load key=" + mLoadKey + " status=" + (r.State == MwSidecarCore.kOk ? "ok" : r.State == MwSidecarCore.kDamaged ? "DAMAGED (" + r.Why + ")" : "missing (" + r.Why + "), mwSidecarMissing=1: locations from EA coordinates")
+                + " slots=" + (r.File != null ? r.File.Slots.Count : 0) + " listed=" + r.Listed + " joined=" + r.Joined + " strays=" + r.Strays + " gone=" + r.Gone + " sims=" + k + "; logged only");
+        }
+
+        // MW-8, after EA's save (SaveBracket Post): the slots of the last sample, only after a good save
+        static void SavePost(object token, string kind, uint result)
+        {
+            MultiWindowTask t = sInstance;
+            if (t == null || !t.mSidecar) return;
+            if (!AtlasNative.Has(AtlasNative.kMultiWindow)) return; // never call a missing internal call (icall-guard-check)
+            if (result != 0) { Say("atlas:mw sidecar write skipped " + kind + ": save result " + result); return; }
+            string key = ParkCore.PlaceKey(LoadSaveManager.GetCurrentGameGuid(), sSaveId ?? LoadedSaveId());
+            MwSidecarCore.File f = new MwSidecarCore.File { Key = key, Ticks = SimClock.CurrentTicks, Moved = false };   // nothing is moved before MW-2
+            int sims = 0;
+            foreach (MwTrackCore.Location l in t.mTrack.Locations)
+            {
+                MwPageCore.Rect q = MwPageCore.LiveRect(l.MinX, l.MinZ, l.MaxX, l.MaxZ, l.Tier / 2f);
+                MwSidecarCore.Slot s = new MwSidecarCore.Slot { Id = l.Id, Tier = l.Tier, Camera = l.Camera, X0 = q.X0, Z0 = q.Z0, X1 = q.X1, Z1 = q.Z1 };
+                foreach (ulong id in l.Sims)
+                    for (int i = 0; i < t.mLastN; i++)
+                        if (t.mBuf[i].Id == id) { if (t.mDesc[i] != 0) { s.Sims.Add(t.mDesc[i]); sims++; } break; }
+                f.Slots.Add(s);
+            }
+            int pid = 100;
+            foreach (MwTrackCore.Pocket p in t.mTrack.Pockets)
+            {
+                MwSidecarCore.Slot s = new MwSidecarCore.Slot { Id = pid++, Pocket = true, X0 = p.X - kPocketHalfM, Z0 = p.Z - kPocketHalfM, X1 = p.X + kPocketHalfM, Z1 = p.Z + kPocketHalfM };
+                if (!p.Home)
+                    for (int i = 0; i < t.mLastN; i++)
+                        if (t.mBuf[i].InHole && t.mBuf[i].HoleLot == p.Lot && t.mDesc[i] != 0) { s.Sims.Add(t.mDesc[i]); sims++; }
+                f.Slots.Add(s);
+            }
+            string line = MwSidecarCore.Line(f);
+            int rc = line == null ? -1 : MultiWindowNative.SlotsWrite(key, line);
+            if (rc == 0) t.mScWritten++;
+            Say("atlas:mw sidecar write " + kind + " key=" + key + " slots=" + f.Slots.Count + " sims=" + sims + " ticks=" + f.Ticks + " rc=" + rc);
         }
 
         // MW-5: what the budget controller would pick. Logged, not applied: the tracker's tiers and the plan stay.

@@ -2,7 +2,7 @@
 // mods/atlas/src/MwTrackCore.cs), docs/049 §2-§6, docs/069: Q from world extents, packings for 1-8 locations, guard bands,
 // the merge-else-world-switch policy, a fuzz, the small-scale test-mode fit numbers, clustering with hysteresis, pockets,
 // tiers and dwell, the TestTier gate. MW-4 (content pager per 64 m square, MwPageCore.cs; MwPageTest.cs), MW-5 (budget
-// controller, MwBudgetCore.cs; MwBudgetTest.cs).
+// controller, MwBudgetCore.cs; MwBudgetTest.cs), MW-8 (sidecar `slots`, MwSidecarCore.cs; MwSidecarTest.cs).
 // Then mutation runs: each mutant of a core must compile and fail the check.
 //   node tools/selftest/multiwindow/run.ts
 // Windows-only by nature: the .NET Framework C# compiler (TS3_CSC names another).
@@ -15,8 +15,8 @@ const CSC = process.env.TS3_CSC ?? 'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.
 const out = join(ROOT, 'mods', 'atlas', 'out', 'selftest');
 mkdirSync(out, { recursive: true });
 const src = join(ROOT, 'mods', 'atlas', 'src');
-const tests = ['MwTest.cs', 'MwPageTest.cs', 'MwBudgetTest.cs'].map(f => join(import.meta.dirname, f));
-const cores = ['MwSlotsCore.cs', 'MwTrackCore.cs', 'MwPageCore.cs', 'MwBudgetCore.cs'];
+const tests = ['MwTest.cs', 'MwPageTest.cs', 'MwBudgetTest.cs', 'MwSidecarTest.cs'].map(f => join(import.meta.dirname, f));
+const cores = ['MwSlotsCore.cs', 'MwTrackCore.cs', 'MwPageCore.cs', 'MwBudgetCore.cs', 'MwSidecarCore.cs'];
 
 function build(exe: string, swap?: [string, string]) {
   execFileSync(CSC, ['/nologo', '/optimize+', '/platform:x86', '/langversion:5', '/warnaserror+', `/out:${exe}`, ...tests,
@@ -51,6 +51,20 @@ const mutants: [string, string, string, string][] = [
   ['MwBudgetCore.cs', 'Pressure = (Known && BudgetMB - need < 0) ||', 'Pressure =', 'pressure not reported'],
   ['MwBudgetCore.cs', 'else if (cam != null && cam.Tier / 2 - RenderCutM > kRenderFloorM)', 'else if (cam != null && cam.Tier / 2 - RenderCutM > 0)', 'render radius below its floor'],
   ['MwBudgetCore.cs', 'float charge = Math.Max(0f, Live() - HighWaterMB);\n                bool ok', 'float charge = Live() - CostMB(oldTier, w != null && w.Camera, Rate);\n                bool ok', 'regrowth under the mark charged again'],
+  ['MwSidecarCore.cs', 'if (f.Key != key) { r.Why = "another save\'s key"; return r; }', '', 'another save\'s sidecar accepted'],
+  ['MwSidecarCore.cs', 'if (f.Ticks != ticks) {', 'if (f.Ticks != ticks && ticks < 0) {', 'a stale sidecar accepted'],
+  ['MwSidecarCore.cs', 'if (!t.Has(sims[i].X, sims[i].Z))\n                    {', 'if (!t.Has(sims[i].X, sims[i].Z) && s == 0)\n                    {', 'a listed Sim outside its slot not damage'],
+  ['MwSidecarCore.cs', 'if (!sims[i].Placed) { r.Unplaced++; continue; }', '', 'an unplaced listed Sim counted as damage'],
+  ['MwSidecarCore.cs', 'if (t.Ax != 0 || t.Az != 0) return "slot " + t.Id + " has an offset but nothing moved"; continue;', 'continue;', 'offset without a move accepted'],
+  ['MwSidecarCore.cs', 'float g = MwSlotsCore.kGuardM;', 'float g = 0;', 'moved slots without a guard accepted'],
+  ['MwSidecarCore.cs', 'if (v != kVersion) { why = "version"; return null; }', '', 'another version read'],
+  ['MwSidecarCore.cs', 'if (!c.Lit("}") || c.I != c.S.Length) return null;', 'if (!c.Lit("}")) return null;', 'trailing text accepted'],
+  ['MwSidecarCore.cs', 'return x >= X0 && x < X1 && z >= Z0 && z < Z1;', 'return x >= X0 && x <= X1 && z >= Z0 && z <= Z1;', 'closed rectangle'],
+  ['MwSidecarCore.cs', 'if (t.X0 < lx || t.Z0 < lz || t.X1 > lx + qx * c || t.Z1 > lz + qz * c) return "slot " + t.Id + " outside Q";', '', 'a moved slot outside Q accepted'],
+  ['MwSidecarCore.cs', 'if (real > MwSlotsCore.kCap) return real + " locations over the cap";', '', 'over the cap accepted'],
+  ['MwSidecarCore.cs', 'foreach (ulong s in t.Sims) { if (sims.ContainsKey(s)) return "a Sim in two slots"; sims[s] = true; }', 'foreach (ulong s in t.Sims) sims[s] = true;', 'a Sim in two slots accepted'],
+  ['MwSidecarCore.cs', 'if (t.Has(sims[i].X, sims[i].Z) && (home == null || (home.Pocket && !t.Pocket))) home = t;', 'if (t.Has(sims[i].X, sims[i].Z) && home == null) home = t;', 'an unlisted Sim joins the pocket, not the location'],
+  ['MwSidecarCore.cs', 'return sims > kMaxSims || s.Length > kMaxChars ? null : s.ToString();', 'return s.ToString();', 'a line over the limits written'],
 ];
 let caught = 0;
 for (const [i, [core, from, to, what]] of mutants.entries()) {
