@@ -1,4 +1,4 @@
-// Offline self-check of the dropped-column parking rule (mods/atlas/src/SlideParkCore.cs, docs/022 §8.8.29): smaller-step
+// Offline self-check of the dropped-column parking rule (mods/atlas/src/SlideParkCore.cs, docs/022 §8.8.31): smaller-step
 // targets, household points never dropped, parked positions follow the slides and come back once inside the window.
 //   node tools/selftest/slidepark/run.ts
 // Windows-only by nature: the .NET Framework C# compiler (TS3_CSC names another).

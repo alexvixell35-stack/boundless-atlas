@@ -73,7 +73,7 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int StripHash(int x0, int z0, int x1, int z1, int ox, int oz);
         // window restore test plant: 0 set, < 0 refused
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int WindowPlant(int dx, int dz);
-        // §8.8.35: op 0 clear the parked object ids, 1 add one (count, -1 full), 2 count the loaded save's sidecar named,
+        // §8.8.37: op 0 clear the parked object ids, 1 add one (count, -1 full), 2 count the loaded save's sidecar named,
         // 3 that list's id at index id (native rebase 14+)
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern long Parked(int op, ulong id);
     }
@@ -119,7 +119,7 @@ namespace Atlas
         {
             while (mRunning)
             {
-                try { Rebase.RunQueued(); }
+                try { Rebase.RunQueued(); Rebase.CensusTick(); }
                 catch (Exception e) { Rebase.Say("RESULT FAIL command threw " + e.GetType().Name + ": " + e.Message); }
                 Simulator.Sleep(10);
             }
@@ -178,7 +178,7 @@ namespace Atlas
             try { sResult = Execute(text); }
             catch (Exception e) { sResult = "RESULT FAIL " + e.GetType().Name + ": " + e.Message; Say(sResult); }
             finally { sBusy = false; }
-            // §8.8.35: objects parked for a slide that did not happen are still inside the window: back into the world
+            // §8.8.37: objects parked for a slide that did not happen are still inside the window: back into the world
             if (sParkedObj.Count > 0) { string back = RestoreParkedObjects(0, 0); if (back != null) Say("hub: after '" + text + "': " + back); }
         }
 
@@ -232,7 +232,7 @@ namespace Atlas
             if (Sims3.Gameplay.GameStates.IsEditTownState) return Refuse("edit-town (Edit Town holds its own copies of lot positions)");
             if (slide)
             {
-                // docs/022 §8.8.29: a household, selected or unknown-scope Sim is never dropped: the largest smaller step
+                // docs/022 §8.8.31: a household, selected or unknown-scope Sim is never dropped: the largest smaller step
                 // that keeps them all inside, or wait (no timeout while the player can still move the Sim)
                 int[] step = null; long waitedFrom = 0;
                 while ((step = HouseholdStep(dx, dz)) == null)
@@ -248,14 +248,21 @@ namespace Atlas
                 string why = SlideRefusal(dx, dz, true);
                 if (why != null) return Refuse(why);
             }
-            Say("hub: '" + text + "' black layer on, draining the route worker");
+            // §8.8.29 BlackLayerSkipMs: no black layer when the previous in-window part was under N ms (first slide: black)
+            int skipMs = (int)RebaseNative.Window(11);
+            bool useBlack = !(skipMs > 0 && sLastInWindowMs >= 0 && sLastInWindowMs < skipMs);
+            Say("hub: '" + text + "' black layer " + (useBlack ? "on" : "skipped (last in-window part " + sLastInWindowMs + " ms < " + skipMs + ")") + ", draining the route worker");
             bool black = false;
             int r = -1;
             string tail = "";
+            long t0 = ClockUs(), tIn = -1;
             try
             {
-                UIManager.BlackBackground(true); black = true;
-                Simulator.Sleep(1); Simulator.Sleep(1);   // the layer is drawn by the main thread before the gate
+                if (useBlack)
+                {
+                    UIManager.BlackBackground(true); black = true;
+                    Simulator.Sleep(1); Simulator.Sleep(1);   // the layer is drawn by the main thread before the gate
+                }
                 int d = Drain();
                 if (d != 0) return Refuse(d == 1 ? "route-worker-busy" : "drain " + d);
                 if (slide)
@@ -272,7 +279,7 @@ namespace Atlas
                     for (int tries = 1; tries <= 3; tries++)
                     {
                         long print = RootPrint();
-                        pre = Walk(dx, dz, 0, "precheck", true);
+                        pre = RdWalk(dx, dz, 0, "precheck", true);
                         string b = pre.Block();
                         if (b != null) { block = b; break; }
                         if (RootPrint() == print && pre.Validate()) { block = null; break; }
@@ -289,19 +296,25 @@ namespace Atlas
                     if (r == 1)
                     {
                         int moved = pre.Apply();
-                        tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + PageInEntered(dx, dz) + ", " + RestoreParked(dx, dz) + ", " + (RestoreParkedObjects(dx, dz) ?? "parked objects: none");
-                        if (moved != pre.Recorded || pre.Errors > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", errors " + pre.Errors + " (native side already moved: session damaged)"); }
+                        int bad; string derived = Derived(null, out bad);   // same tick: the sim never sees the old cache
+                        tIn = ClockUs();
+                        tail = ", script half: shifted " + moved + " of " + pre.Recorded + " recorded holders, " + derived + ", " + PageInEntered(dx, dz) + ", " + RestoreParked(dx, dz) + ", " + (RestoreParkedObjects(dx, dz) ?? "parked objects: none");
+                        if (moved != pre.Recorded || pre.Errors > 0 || bad > 0) { r = 0; Say("MISMATCH script half after a one-way slide: shifted " + moved + " of " + pre.Recorded + ", errors " + pre.Errors + ", " + derived + " (native side already moved: session damaged)"); }
                     }
                 }
                 else
                 {
+                    Dictionary<ulong, Matrix44> before = LotTransforms();
                     r = RebaseNative.Run(dx, dz);
                     if (r == 1)
                     {
-                        RebaseWalk m = Walk(dx, dz, dx != 0 || dz != 0 ? 2 : 0, "round trip");
-                        tail = ", script half: " + m.Line();
+                        // derived rows: the native round trip must give every lot transform back bit for bit (nothing written)
+                        int bad; string derived = Derived(before, out bad);
+                        RebaseWalk m = RdWalk(dx, dz, dx != 0 || dz != 0 ? 2 : 0, "round trip", false);
+                        tIn = ClockUs();
+                        tail = ", script half: " + m.Line() + ", " + derived;
                         // a walk that did not finish under the fade checked only part of the heap
-                        if (m.Mismatches > 0 || m.Truncated) r = 0;
+                        if (m.Mismatches > 0 || m.Truncated || bad > 0) r = 0;
                     }
                 }
             }
@@ -309,6 +322,11 @@ namespace Atlas
             {
                 try { RebaseNative.Drain(0); } catch (Exception) { }
                 if (black) try { UIManager.BlackBackground(false); } catch (Exception) { }
+                long t1 = ClockUs();
+                if (tIn >= 0) sLastInWindowMs = (int)((tIn - t0) / 1000);
+                // cost (§8.8.29): the in-window part (drain + native gate + in-window Rd), the black layer as shown
+                Say("Rd cost: in-window " + (tIn >= 0 ? ((tIn - t0) / 1000).ToString() : "-") + " ms, black layer " + (black ? ((t1 - t0) / 1000) + " ms" : "skipped")
+                    + ", registry " + (sCensus == null ? "none" : sCensus.HitRoots.Count + " root types, depth " + sCensus.HitDepth + ", census " + sCensusAgeLine()) + ", pending at commit 0 (LazyOutside not built)");
             }
             // -5: the binade or physics-root precheck (nothing written; allowed for a round trip on a 2048 m world)
             string line = r == 1 ? "RESULT PASS " + text + tail : r == 0 ? "RESULT FAIL " + text + tail : r == -99 ? "RESULT FAIL fault (damaged)"
@@ -346,7 +364,7 @@ namespace Atlas
         // household, selected and unknown-scope Sims count as household (sims3-modernization PlayerSims.cs rule, no lift)
         internal static bool HouseholdScope(Sim s) { return Scope.HouseholdExempt(s); }   // the shared predicate (AtlasNative.cs); LongRoute.cs too (G-654)
 
-        // §8.8.29 parking: non-household Sims that a slide drops leave the world the way EA's GoToVirtualHome does it
+        // §8.8.31 parking: non-household Sims that a slide drops leave the world the way EA's GoToVirtualHome does it
         // (the actor destroyed, its SimDescription kept) and are instantiated again once their position is back inside
         // the window. Cleared at world teardown (ForgetTypes); nothing goes into the save (EA keeps the descriptions).
         static readonly List<SlideParkCore.Parked> sParked = new List<SlideParkCore.Parked>();
@@ -401,7 +419,7 @@ namespace Atlas
             return n;
         }
 
-        // §8.8.35 objects outside lots: a non-Sim object of the world lot in the dropped column that is in no inventory,
+        // §8.8.37 objects outside lots: a non-Sim object of the world lot in the dropped column that is in no inventory,
         // not parented, not in use and not owned (SlideParkCore.ObjectRule) leaves the world through EA's RemoveFromWorld
         // (InWorld off, hidden flags all set; the object, its model and its shape stay in EA's lists, so the native slide
         // still moves them and its precheck lets their items leave: RebaseNative.Parked). Back with AddToWorld once its
@@ -675,7 +693,7 @@ namespace Atlas
         // ---- Rd: the script-held positions (P3: RebaseWalk, a bounded heap walk from the live objects and the statics) ----
 
         static List<Type> sStaticTypes;
-        internal static void ForgetTypes() { sParked.Clear(); sParkedObj.Clear(); sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
+        internal static void ForgetTypes() { ForgetRegistry(); sParked.Clear(); sParkedObj.Clear(); sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
 
         // EA's microsecond StopWatch for the walk's slices (the game's System.dll has no Stopwatch); freed at Halt
         static StopWatch sClock;
@@ -723,24 +741,118 @@ namespace Atlas
         // Sims are roots of their own); statics count as household inside RebaseWalk
         static bool RootScope(object r) { Sim s = r as Sim; return s != null && HouseholdScope(s); }
 
-        // mode 0 count, 1 one-way shift rows, 2 round trip; only the "dry run" command yields (a precheck must not: the
-        // world may change between the census and the slide)
-        // slices: 8 ms of walking per tick, at most 20 s in all (the black layer stays on for the round trip and the
-        // precheck); the dry run command walks the same way with the world running
-        const int kSliceMs = 8;
+        // ---- derived rows (RebaseWalk kTable "derived"): refetched from the native side, never shifted ----
+        // Lot.mWorldToLotTransform is EA's cache of World.LotGetWorldToLotTransform (set in UpdateCornersAndPosition; no
+        // script reader besides the public getter) [verified]. Its pos row is an inverse translation, so it is often
+        // outside the window and the walk cannot see it: every non-world lot is refetched, whether the walk hit it or not.
+        static FieldInfo sW2L;
+        static FieldInfo W2L() { if (sW2L == null) sW2L = typeof(Lot).GetField("mWorldToLotTransform", BindingFlags.Instance | BindingFlags.NonPublic); return sW2L; }
+        static Dictionary<ulong, Matrix44> LotTransforms()
+        {
+            Dictionary<ulong, Matrix44> d = new Dictionary<ulong, Matrix44>();
+            foreach (Lot lot in LotManager.AllLots) if (lot != null && !lot.IsWorldLot) d[lot.LotId] = World.LotGetWorldToLotTransform(lot.LotId);
+            return d;
+        }
+        static bool Same(Vector4 a, Vector4 b) { return Bits(a.x) == Bits(b.x) && Bits(a.y) == Bits(b.y) && Bits(a.z) == Bits(b.z) && Bits(a.w) == Bits(b.w); }
+        static bool Same(Matrix44 a, Matrix44 b) { return Same(a.right, b.right) && Same(a.up, b.up) && Same(a.at, b.at) && Same(a.pos, b.pos); }
+        static int Bits(float f) { return BitConverter.ToInt32(BitConverter.GetBytes(f), 0); }
+        // before == null (one-way slide): write the native transform into every lot's cache, in the slide's tick.
+        // before != null (round trip): compare the native transforms with the ones read before the native pass, write nothing.
+        // bad: a lot missing or differing on the round trip, or the cache field gone (safety nets)
+        internal static string Derived(Dictionary<ulong, Matrix44> before, out int bad)
+        {
+            bad = 0;
+            FieldInfo f = W2L();
+            if (f == null) { bad = 1; return "derived: Lot.mWorldToLotTransform not found"; }
+            int n = 0, changed = 0;
+            foreach (Lot lot in LotManager.AllLots)
+            {
+                if (lot == null || lot.IsWorldLot) continue;   // EA never sets the world lot's (UpdateLotPosition world branch)
+                n++;
+                Matrix44 now = World.LotGetWorldToLotTransform(lot.LotId);
+                if (before != null)
+                {
+                    Matrix44 was;
+                    if (!before.TryGetValue(lot.LotId, out was) || !Same(was, now)) bad++;
+                    continue;
+                }
+                if (!Same((Matrix44)f.GetValue(lot), now)) changed++;
+                f.SetValue(lot, now);
+            }
+            if (before != null && n != before.Count) bad++;
+            return before != null ? "derived: lot transforms " + n + ", round trip differs " + bad : "derived: lot transforms " + n + " refetched, changed " + changed;
+        }
+
+        // mode 0 count, 1 one-way shift rows, 2 round trip; the precheck re-validates its record in the slide's tick
+        // slices: under the black layer (precheck, round trip) 50 ms of walking per tick, at most 60 s; the dry run command
+        // walks with the world running, 8 ms per tick, at most 120 s (a census, nothing written). The live SV round trip
+        // spent two thirds of its 20 s cap in 758 yields of 8 ms slices and stopped at 236k objects (12-04).
+        const int kSliceMs = 8, kBlackSliceMs = 50;
+
+        // ---- registry (§8.8.29, [Rebase] RdRegistry): a background census (world running, small slices) finds the root
+        // types and depth where non-leave script positions live; a slide walks only those (plus root types the census never
+        // saw). RdRegistry=2 also runs the full walk and compares (debug). No census yet: the full walk, which then serves
+        // as the census.
+        static RebaseWalk sCensus;
+        static long sCensusAtUs = -1;
+        static int sLastInWindowMs = -1;
+        const int kCensusSliceMs = 4, kCensusEveryMs = 300000;
+        static string sCensusAgeLine() { return sCensusAtUs < 0 ? "-" : ((ClockUs() - sCensusAtUs) / 1000000) + " s old"; }
+        internal static void ForgetRegistry() { sCensus = null; sCensusAtUs = -1; sLastInWindowMs = -1; }
+
+        internal static void CensusTick()
+        {
+            if (sQueued != null || !AtlasNative.Has(AtlasNative.kRebase)) return;
+            if ((int)RebaseNative.Window(10) == 0) return;
+            if (sCensus != null && ClockUs() - sCensusAtUs < (long)kCensusEveryMs * 1000) return;
+            float[] b = Box();
+            RebaseWalk w = new RebaseWalk();
+            w.X0 = b[0]; w.X1 = b[1]; w.Z0 = b[2]; w.Z1 = b[3]; w.Mode = 0;
+            w.BudgetMs = kCensusSliceMs; w.MaxTotalMs = 600000; w.NowUs = ClockUs;
+            // a queued command ends the census at its next slice (truncated: the old registry stays)
+            w.Yield = delegate { Simulator.Sleep(0); if (sQueued != null) w.MaxTotalMs = 0; };
+            w.Run(Roots(), RootScope, StaticTypes());
+            if (w.Truncated) { Say("Rd registry census: cut short (" + w.Ms + " ms), registry kept"); sCensusAtUs = ClockUs(); return; }
+            sCensus = w; sCensusAtUs = ClockUs();
+            Say("Rd registry census: " + w.HitRoots.Count + " root types with positions, depth " + w.HitDepth + ", root types seen " + w.RootTypes.Count + ", " + w.Line());
+        }
+
+        // the slide's Rd: the registry walk when RdRegistry >= 1 and a census exists, else the full walk
+        static RebaseWalk RdWalk(int dx, int dz, int mode, string what, bool record)
+        {
+            int reg = AtlasNative.Has(AtlasNative.kRebase) ? (int)RebaseNative.Window(10) : 0;
+            if (reg == 0 || sCensus == null)
+            {
+                RebaseWalk f = Walk(dx, dz, mode, what, record);
+                if (reg != 0 && !f.Truncated) { sCensus = f; sCensusAtUs = ClockUs(); }
+                return f;
+            }
+            RebaseWalk w = Walk(dx, dz, mode, what + " (registry)", record, RebaseWalk.RegistryRoots(Roots(), sCensus), RebaseWalk.RegistryStatics(StaticTypes(), sCensus), sCensus.HitDepth);
+            if (reg == 2)
+            {
+                RebaseWalk full = Walk(dx, dz, mode, what + " (full, registry check)", record);
+                string d = RebaseWalk.Diff(full, w);
+                Say("Rd registry check: " + (d == null ? "equal" : "DIFF " + d));
+                if (d != null) { sCensus = full; sCensusAtUs = ClockUs(); return full; }   // the full walk is the authority
+            }
+            return w;
+        }
         static RebaseWalk Walk(int dx, int dz, int mode, string what) { return Walk(dx, dz, mode, what, false); }
-        static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record)
+        static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record) { return Walk(dx, dz, mode, what, record, Roots(), StaticTypes(), int.MaxValue); }
+        static RebaseWalk Walk(int dx, int dz, int mode, string what, bool record, List<object> roots, List<Type> statics, int maxDepth)
         {
             float[] b = Box();
             RebaseWalk w = new RebaseWalk();
+            bool dry = what == "dry run";
             w.X0 = b[0]; w.X1 = b[1]; w.Z0 = b[2]; w.Z1 = b[3]; w.Dx = dx; w.Dz = dz; w.Mode = mode;
-            w.Record = record; w.BudgetMs = kSliceMs; w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); };
-            w.Run(Roots(), RootScope, StaticTypes());
+            w.Record = record; w.BudgetMs = dry ? kSliceMs : kBlackSliceMs; w.MaxTotalMs = dry ? 120000 : 60000;
+            w.NowUs = ClockUs; w.Yield = delegate { Simulator.Sleep(0); }; w.MaxDepth = maxDepth;
+            w.Run(roots, RootScope, statics);
             Say("pass Rd " + what + " (script half): " + w.Line());
             int n = 0;
             foreach (RebaseWalk.Row r in w.Sorted())
             {
-                if (++n > 40) { Say("Rd row: and " + (w.Rows.Count - 40) + " more keys"); break; }
+                if (++n > 200) { Say("Rd row: and " + (w.Rows.Count - 200) + " more keys"); break; }   // every key the census saw (25 on SV 12-04)
                 Say("Rd row: " + r.Kind.ToString().ToLowerInvariant() + " " + r.Key + " hits " + r.Hits + " (household scope " + r.Household + ", dropped column " + r.Dropped
                     + ", inexact " + r.Inexact + ") first (" + r.X + ", " + r.Z + ")");
             }

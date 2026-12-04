@@ -58,7 +58,7 @@ static class SlideParkTest
         due = SlideParkCore.TakeDue(parked, b);
         Chk(due.Count == 2 && parked.Count == 0 && due[0].Id == 7 && due[0].X == 11f && due[1].X == 20f && due[0].Y == 3f, "back in the window: both due at their old positions, the list empties");
 
-        // §8.8.35 objects: world-lot, nobody's: parked; household-owned or in use: held (smaller step / wait); Sims,
+        // §8.8.37 objects: world-lot, nobody's: parked; household-owned or in use: held (smaller step / wait); Sims,
         // inventory, parented, lot and already-out objects: not this rule's (never moved by it)
         SlideParkCore.ObjAction P = SlideParkCore.ObjAction.Park, H = SlideParkCore.ObjAction.Hold, L = SlideParkCore.ObjAction.Leave;
         Chk(SlideParkCore.ObjectRule(false, true, false, false, true, false, false) == P, "object: world lot, in the world, nobody's: parked");

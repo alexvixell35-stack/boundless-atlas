@@ -2,7 +2,7 @@ using System.Collections.Generic;
 
 namespace Atlas
 {
-    // Dropped-column parking for one-way slides (docs/022 §8.8.29). Pure, offline-tested (tools/selftest/slidepark).
+    // Dropped-column parking for one-way slides (docs/022 §8.8.31). Pure, offline-tested (tools/selftest/slidepark).
     // Household, selected and unknown-scope Sims are never moved: the hub takes a smaller step
     // that leaves none of them in the dropped column, or waits. Non-household Sims in the dropped column are parked
     // (EA's own leave-the-world pattern) and come back when their position is inside the window again.
@@ -55,7 +55,7 @@ namespace Atlas
             for (int i = list.Count - 1; i >= 0; i--) if (InBox(b, list[i].X, list[i].Z)) { due.Insert(0, list[i]); list.RemoveAt(i); }
             return due;
         }
-        // §8.8.35: what a one-way slide does with a non-Sim object in its dropped column. Leave: not this rule's (a Sim:
+        // §8.8.37: what a one-way slide does with a non-Sim object in its dropped column. Leave: not this rule's (a Sim:
         // its own rule; in an inventory or parented: never moved, its holder's rule; on an ordinary lot: the lot's page-out;
         // already out of the world: not ours). Hold: used by any Sim or owned by a household-scope Sim: never moved, the
         // hub takes a smaller step or waits, as for a household Sim. Park: a world-lot object nobody uses or owns leaves the

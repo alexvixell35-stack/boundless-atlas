@@ -4,7 +4,12 @@
 //   node tools/world-build.ts stitch [--sources <dir>] [--sims3 <dir>]       step 1 only: stitch + carry, report checks (minutes)
 //   node tools/world-build.ts build  [--name <world name>] [--sources <dir>] [--sims3 <dir>] [--caw <CAW install>] [--install] [--force]
 //                                                                           everything; CAW runs for about 1.5-2 h (save 7 min, routing up to 90 min)
-//   node tools/world-build.ts --self-check                                  names, report checks, move-aside rule; no game data
+//   node tools/world-build.ts slide-set --root <dir> [--staging] [--carry <dir>] [--work <dir>] [--run-caw]
+//                                                                           the AtlasSlide4096 world set (docs/067); run it again after
+//                                                                           each CAW job it prints: plan -> CAW roads -> pack -> split ->
+//                                                                           CAW region routing -> finish -> strip-pack -> check
+//                                                                           --run-caw: runs the CAW jobs too, unattended, to the check
+//   node tools/world-build.ts --self-check                                  names, report checks, move-aside rule, slide-set order; no game data
 // Layout = the WN2 world (docs/063): Isla Paradiso Bridges (0,1), France (1,1), Great Sunset Valley (1,0), Setra (0,0), i.e.
 // world-stitch --layout 3,2,0,1 on [Isla, France, GSV, Setra], seam 96, max height 300, sea levels read from the files.
 // Steps: stitch -> CAW copy + 4096 size patch + host (caw-setup, once) -> CAW job stitched-4096-wn2 (terrain from the PNG, our 459 lots
@@ -12,11 +17,12 @@
 // -> optional install into <Documents>\Electronic Arts\The Sims 3\InstalledWorlds. Needs the sims3-modernization checkout beside this
 // repo (S3M_ROOT), Node >= 22.18, Windows (CAW is a Windows tool), Create a World installed, and a quiet machine (no game running).
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { pathToFileURL } from 'node:url';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const NODE = process.execPath;
@@ -104,8 +110,23 @@ function build(o: { name?: string; sources: string; sims3?: string; caw?: string
   console.log(`[${new Date().toLocaleTimeString()}] CAW job ${JOB}: about 1.5-2 h, do not touch the CAW window`);
   const verdict = run('caw/caw-run.ts', [join('tools', 'caw', 'jobs', `${JOB}.json`), '--var', `carry=${carry}`], 'CAW job');
   if (!/^PASS: /m.test(verdict)) throw new Error(`CAW job did not pass:\n${verdict.split('\n').slice(-6).join('\n')}`);
+  const left = packJob(lastJobDir(JOB)!, out);
+  if (o.install) {
+    const dest = join(process.env.TS3_USER ?? join(homedir(), 'Documents', 'Electronic Arts', 'The Sims 3'), 'InstalledWorlds');
+    mkdirSync(dest, { recursive: true });
+    if (existsSync(join(dest, `${name}.world`)) && !o.force) throw new Error('already installed: use --force');
+    copyFileSync(out, join(dest, `${name}.world`));
+    console.log(`installed to ${dest}`);
+  }
+  return left;
+}
+// newest probe-out/caw/<job id>-<stamp> folder of a CAW job (caw-run.ts), or undefined
+function lastJobDir(job: string): string | undefined {
   const base = join(ROOT, 'probe-out', 'caw');
-  const jobDir = readdirSync(base).filter(d => d.startsWith(`${JOB}-`)).sort().map(d => join(base, d)).pop()!;
+  return existsSync(base) ? readdirSync(base).filter(d => new RegExp(`^${job}-\\d{8}-\\d{6}$`).test(d)).sort().map(d => join(base, d)).pop() : undefined;
+}
+const jobPassed = (dir: string | undefined) => !!dir && existsSync(join(dir, 'result.json')) && JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')).verdict === 'PASS';
+function packJob(jobDir: string, out: string) {
   // CAW rewrote every lot under its own name; our injected copies would be duplicates of the same ids.
   const lots = join(jobDir, CAW_WORLD, 'Lots'), aside = join(jobDir, 'ours-replaced');
   mkdirSync(aside, { recursive: true });
@@ -114,12 +135,97 @@ function build(o: { name?: string; sources: string; sims3?: string; caw?: string
   if (left !== EXPECT.lots) throw new Error(`${left} lot files after CAW, expected ${EXPECT.lots}`);
   run('world-pack.ts', ['pack', join(jobDir, `${CAW_WORLD}.world`), out], 'pack');
   console.log(`built ${out} (${(statSync(out).size / 1048576).toFixed(0)} MB), ${left} lots`);
-  if (o.install) {
-    const dest = join(process.env.TS3_USER ?? join(homedir(), 'Documents', 'Electronic Arts', 'The Sims 3'), 'InstalledWorlds');
-    mkdirSync(dest, { recursive: true });
-    if (existsSync(join(dest, `${name}.world`)) && !o.force) throw new Error('already installed: use --force');
-    copyFileSync(out, join(dest, `${name}.world`));
-    console.log(`installed to ${dest}`);
+  return left;
+}
+
+// ---- slide-set: the AtlasSlide4096 world set for the sliding 4096 release (docs/067)
+export const SLIDE = { set: 'AtlasSlide4096', job: 'slide-4096-roads', walkFillMax: 30 }; // walkFillMax: Rodney 2026-12-04, second land crossing for the sliding 4096 release set (x=2048 south seam)
+export type SlideState = { job: boolean; cawPass: boolean; world: boolean; manifest: boolean; stale: number; routedPass: boolean; strip: boolean };
+// The next step from what is on disk; caw-roads and caw-routing are CAW jobs the user runs (the command is printed).
+export const slideStep = (s: SlideState) => !s.job ? 'plan' : !s.world && !s.cawPass ? 'caw-roads' : !s.world ? 'pack' : !s.manifest ? 'split'
+  : s.stale && !s.routedPass ? 'caw-routing' : s.stale ? 'finish' : !s.strip ? 'strip' : 'check';
+// --run-caw (Rodney 2026-12-04: the set build runs after the night's s3 chain, unattended, never beside a game run): waits until
+// every s3 chain live at its start has ended and s3 track.ts shows no job, game or queue, then holds s3's chain-run.lock (the lock
+// chain.ts takes before each queue) for the whole build, so no chain starts a game queue meanwhile; checks again before each CAW
+// start (a game started by hand). shortcut: queue.ts started by hand ignores the lock; run it through chain.ts while this runs.
+const S3M = resolve(process.env.S3M_ROOT ?? join(ROOT, '..', 'sims-3-modernization'));
+const QDIR = process.env.TS3_QUEUE_DIR ? resolve(process.env.TS3_QUEUE_DIR) : join(S3M, 'probe-out', 'queue');
+// s3 track.ts status text -> what is busy ('' = idle); the same reading as s3 chain.ts busyFrom
+export const s3Busy = (status: string) => ['job', 'game', 'queues'].map(k => { const m = new RegExp(`^${k}:\\s+(.*)$`, 'm').exec(status); return !m ? `no "${k}:" line in track.ts status` : m[1].trim() !== '-' ? `${k} ${m[1].trim()}` : ''; }).filter(Boolean).join('; ');
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
+const liveChains = () => !existsSync(QDIR) ? [] : readdirSync(QDIR).filter(f => /^chain-.+\.json$/.test(f)).flatMap(f => {
+  try { const c = JSON.parse(readFileSync(join(QDIR, f), 'utf8')); return !c.ended && !c.stopped && alive(c.pid) ? [String(c.name)] : []; } catch { return []; }
+});
+const takeLock = (d: string) => { // chain.ts protocol: a directory with the holder's pid; a dead holder's lock is taken over
+  try { mkdirSync(d); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    try { const pid = Number(readFileSync(join(d, 'pid'), 'utf8').trim()); if (pid && alive(pid)) return false; } catch { return false; }
+    rmSync(d, { recursive: true, force: true }); try { mkdirSync(d); } catch { return false; }
+  }
+  writeFileSync(join(d, 'pid'), String(process.pid)); return true;
+};
+async function waitQuiet(wr: { refuseIfBusy: () => void }, chainsBefore: string[] = []) {
+  for (let n = 0; ; n++) {
+    const chains = liveChains().filter(c => chainsBefore.includes(c)); let why = chains.length ? `chain(s) ${chains.join(', ')} still running` : '';
+    if (!why) { const r = spawnSync(NODE, [join(S3M, 'tools', 'harness', 'track.ts'), 'status'], { cwd: S3M, encoding: 'utf8', windowsHide: true, timeout: 90000 }); why = r.status !== 0 ? `s3 track.ts status failed (${r.error?.message ?? `exit ${r.status}`})` : s3Busy(r.stdout); }
+    if (!why) try { wr.refuseIfBusy(); } catch (e) { why = (e as Error).message; }
+    if (!why) return;
+    if (n % 20 === 0) console.log(`[${new Date().toLocaleTimeString()}] --run-caw waiting: ${why}`);
+    await new Promise(r => setTimeout(r, 30000));
+  }
+}
+async function slideSet(o: { root: string; staging: boolean; carry: string; work: string; runCaw?: boolean }) {
+  const wr = await import(pathToFileURL(join(ROOT, 'tools', 'world-regions.ts')).href);
+  if (o.runCaw) {
+    const lock = join(QDIR, 'chain-run.lock'), before = liveChains();
+    for (;;) { await waitQuiet(wr, before); if (takeLock(lock)) break; console.log('--run-caw: chain-run.lock held, waiting'); await new Promise(r => setTimeout(r, 30000)); }
+    process.on('exit', () => { try { if (readFileSync(join(lock, 'pid'), 'utf8').trim() === String(process.pid)) rmSync(lock, { recursive: true, force: true }); } catch { /* gone */ } });
+    console.log(`[${new Date().toLocaleTimeString()}] --run-caw: holding ${lock}`);
+  } else wr.refuseIfBusy(); // every step writes; CAW or the game holds files open
+  const work = resolve(o.work), carry = resolve(o.carry), world = join(work, `${SLIDE.set}_4096.world`), jobFile = join(work, `${SLIDE.job}.json`);
+  const mf = join(wr.NAMES.setDir(resolve(o.root), SLIDE.set), wr.NAMES.manifest(SLIDE.set)), routingId = `region-routing-${SLIDE.set}`;
+  mkdirSync(work, { recursive: true });
+  let finished = false, lastCaw = '';
+  for (;;) {
+    const m = existsSync(mf) ? wr.readManifest(mf) : undefined;
+    // split never overwrites (docs/027 rule 8): a set split from an older world is moved aside by hand, never deleted here
+    if (m && existsSync(world) && statSync(mf).mtimeMs < statSync(world).mtimeMs) throw new Error(`${mf} is older than ${world}: move the old set aside (its folder ${dirname(mf)} and ${wr.NAMES.worldsDir(resolve(o.root))}\${SLIDE.set}*.world), then run slide-set again`);
+    const stale = m ? m.regions.filter((r: { routing: string; closed?: boolean }) => r.routing === 'stale' && !r.closed) : [];
+    const step = slideStep({ job: existsSync(jobFile), cawPass: jobPassed(lastJobDir(SLIDE.job)), world: existsSync(world), manifest: !!m, stale: stale.length,
+      // only a routing run after this split counts: an older run's routed-<file> copies are of an older set
+      routedPass: !!m && jobPassed(lastJobDir(routingId)) && statSync(join(lastJobDir(routingId)!, 'result.json')).mtimeMs > statSync(mf).mtimeMs, strip: !!m && existsSync(join(dirname(mf), `${SLIDE.set}.strip.package`)) });
+    console.log(`[${new Date().toLocaleTimeString()}] slide-set step: ${step}`);
+    if (step === 'plan') {
+      if (!existsSync(join(carry, 'lots.csv'))) throw new Error(`no stitch carry at ${carry}: run node tools/world-build.ts stitch first (or pass --carry)`);
+      const sea = /sea level ([\d.]+) m/.exec(readFileSync(join(carry, 'report.txt'), 'utf8'))?.[1];
+      if (!sea) throw new Error(`${join(carry, 'report.txt')}: no sea level line`);
+      console.log(run('seam-roads.ts', ['plan', carry, '--sea', sea, '--out', work, '--template', join(ROOT, 'tools', 'caw', 'jobs', `${JOB}.json`), '--id', SLIDE.job, '--gates', '--walk-fill-max', String(SLIDE.walkFillMax)], 'seam roads'));
+      // shortcut: 360 min is a guess for ~800 road/junction steps on top of the WN2 build (no timed road job yet); set it from the first run
+      const job = JSON.parse(readFileSync(jobFile, 'utf8')); job.timeoutMin = 360; writeFileSync(jobFile, JSON.stringify(job, null, 2) + '\n');
+    } else if (step === 'caw-roads' || step === 'caw-routing') {
+      let f = jobFile, vars = ` --var carry=${carry}`, cawArgs = ['--var', `carry=${carry}`];
+      if (step === 'caw-routing') {
+        const rc = await import(pathToFileURL(join(ROOT, 'tools', 'caw', 'region-chain.ts')).href);
+        f = join(work, `${routingId}.json`); vars = ''; cawArgs = [];
+        writeFileSync(f, JSON.stringify(rc.routingJob(mf, m, stale), null, 1) + '\n');
+      }
+      if (o.runCaw) {
+        if (step === lastCaw) throw new Error(`${step}: the CAW job ran but slide-set still asks for it (see probe-out/caw); stopping`);
+        lastCaw = step; await waitQuiet(wr);
+        console.log(`[${new Date().toLocaleTimeString()}] --run-caw: node tools/caw/caw-run.ts ${f}${vars}`);
+        const r = spawnSync(NODE, [join(ROOT, 'tools', 'caw', 'caw-run.ts'), f, ...cawArgs], { cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true, timeout: 12 * 3600e3 });
+        if (r.status !== 0) throw new Error(`caw-run ${f}: ${r.error?.message ?? `exit ${r.status}`}`);
+        continue;
+      }
+      console.log(`CAW job ${f} (${step === 'caw-roads' ? 'terrain + lots + roads + whole-world routing, hours' : `${stale.length} regions, about 5 min each`}). Next, on a quiet machine:\n  node tools/caw/caw-run.ts ${f}${vars}\nthen run slide-set again.`);
+      return;
+    } else if (step === 'pack') packJob(lastJobDir(SLIDE.job)!, world);
+    else if (step === 'split') console.log(run('world-stitch.ts', ['split', world, '--set', SLIDE.set, '--root', resolve(o.root), ...(o.staging ? ['--staging'] : [])], 'split'));
+    else if (step === 'finish') {
+      if (finished) throw new Error(`regions still stale after finish: ${stale.map((r: { file: string }) => r.file).join(', ')}`);
+      console.log(run('caw/region-chain.ts', ['finish', mf, '--routed', lastJobDir(routingId)!], 'finish')); finished = true;
+    } else if (step === 'strip') console.log(run('strip-pack.ts', ['pack', mf], 'strip-pack'));
+    else { console.log(run('world-stitch.ts', ['check', mf], 'check')); return; }
   }
 }
 
@@ -137,18 +243,36 @@ function selfCheck() {
   assert.equal(checkReport(ok.replace('keep 459', 'keep 458')).length, 1);
   assert.equal(checkReport('nothing').length, 2);
   assert.ok(isInjected('Stitched4096W_08f300519ec0e440.lot') && !isInjected('100RueDesRoses_Owna_b1280029a446cbb0.lot') && !isInjected('Stitched4096W_x.layer'));
+  // slide-set order: each state's next step, from nothing to the final check
+  const st: SlideState = { job: false, cawPass: false, world: false, manifest: false, stale: 0, routedPass: false, strip: false };
+  const seq = [{}, { job: true }, { cawPass: true }, { world: true }, { manifest: true, stale: 4 }, { routedPass: true }, { stale: 0 }, { strip: true }]
+    .map(d => slideStep(Object.assign(st, d)));
+  assert.deepEqual(seq, ['plan', 'caw-roads', 'pack', 'split', 'caw-routing', 'finish', 'strip', 'check']);
+  assert.equal(slideStep({ ...st, world: true, cawPass: false }), 'check', 'a packed world does not need the roads job result again');
+  assert.equal(slideStep({ ...st, stale: 1, routedPass: false }), 'caw-routing', 'a stale region after a new edit asks for routing again');
+  // --run-caw reads s3 track.ts status like chain.ts busyFrom
+  const ts = (j: string, g: string, q: string) => `job:      ${j}
+game:     ${g}
+queues:   ${q}
+`;
+  assert.equal(s3Busy(ts('-', '-', '-')), '');
+  assert.equal(s3Busy(ts('-', 'TS3W.exe 4', 'a.json pid 9')), 'game TS3W.exe 4; queues a.json pid 9');
+  assert.match(s3Busy('garbage'), /no "job:" line/);
   console.log('world-build self-check: PASS');
 }
 
 if (import.meta.main) {
   const { values: o, positionals: [cmd] } = parseArgs({ allowPositionals: true, options: {
     'self-check': { type: 'boolean' }, sources: { type: 'string', default: join(ROOT, 'game-copy', 'world-sources') }, sims3: { type: 'string' },
-    caw: { type: 'string' }, name: { type: 'string' }, install: { type: 'boolean' }, force: { type: 'boolean' } } });
+    caw: { type: 'string' }, name: { type: 'string' }, install: { type: 'boolean' }, force: { type: 'boolean' },
+    root: { type: 'string' }, staging: { type: 'boolean' }, 'run-caw': { type: 'boolean' }, carry: { type: 'string', default: join(ROOT, 'game-copy', 'world-build', 'carry') },
+    work: { type: 'string', default: join(ROOT, 'game-copy', 'slide-build') } } });
   try {
     if (o['self-check']) selfCheck();
     else if (cmd === 'check') process.exitCode = check(o.sources!, o.sims3) ? 0 : 1;
     else if (cmd === 'stitch') { mkdirSync(join(ROOT, 'game-copy', 'world-build'), { recursive: true }); stitch(o.sources!, o.sims3, join(ROOT, 'game-copy', 'world-build')); }
     else if (cmd === 'build') build({ name: o.name, sources: o.sources!, sims3: o.sims3, caw: o.caw, install: !!o.install, force: !!o.force });
-    else throw new Error('usage: check | stitch | build | --self-check (see the file header)');
+    else if (cmd === 'slide-set') { if (!o.root) throw new Error('slide-set needs --root <Documents\\Electronic Arts\\The Sims 3, or a staging root with --staging>'); await slideSet({ root: o.root, staging: !!o.staging, runCaw: !!o['run-caw'], carry: o.carry!, work: o.work! }); }
+    else throw new Error('usage: check | stitch | build | slide-set | --self-check (see the file header)');
   } catch (e) { console.error(String((e as Error).message ?? e)); process.exitCode = 1; }
 }

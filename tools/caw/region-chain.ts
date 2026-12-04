@@ -139,7 +139,7 @@ function packChecked(src: string, allowNoLots: boolean, log: string[]): Buffer {
   if (left.length) throw new Error(`the packed ${basename(src)} still carries stand-in traces (${left.join('; ')}): not installed. Remove the ${NAMES.standinLayer} layer in CAW and save again`);
   return p.out;
 }
-function routingJob(mf: string, m: Manifest, stale: RegionEntry[]) {
+export function routingJob(mf: string, m: Manifest, stale: RegionEntry[]) {
   const job = {
     id: `region-routing-${m.set}`,
     note: `docs/047 §3.4 per-region routing (2048 m: 4,096 chunks, exact): each stale region opened in stock CAW, routing rebuilt, saved as a CAW source world. Then: node tools/caw/region-chain.ts finish ${mf} --routed <this job's folder>. Quiet machine, about 5 min per region.`,

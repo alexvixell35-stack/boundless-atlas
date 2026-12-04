@@ -14,7 +14,10 @@
 // field that holds the collection plus "[]". Each key has a kind from the classification table:
 //   shift   a world position: moved by the step after the native passes (exact by the binade rule, else refused)
 //   leave   not a world position (an offset, a UI point, a sentinel): left as it is
-//   refuse  a position the walk cannot move correctly (a dictionary key, a cached inverse transform): refuses a slide
+//   derived recomputed from the native side after the slide by the caller (a cached inverse transform): left here
+//   refuse  a position the walk cannot move correctly (a dictionary key): refuses a slide
+// A shift row may carry "unless <field>": a hit whose holder has that sibling field set (not its default value) is a
+// relative value (an effect parented to a slot) and is left, under its own row "<key> (<field> set)".
 // A key not in the table is unclassified and refuses a one-way slide; once classified it no longer blocks. A position
 // used as a dictionary or set key is always refuse (moving it breaks the hash). Household scope: a root the caller
 // marks household (household, selected or unknown-scope Sim) and every static root count as household; a shift hit
@@ -38,28 +41,63 @@ namespace Atlas
 {
     public sealed class RebaseWalk
     {
-        public enum Kind { Unclassified, Shift, Leave, Refuse }
+        public enum Kind { Unclassified, Shift, Leave, Refuse, Derived }
         public delegate bool Scope(object root);   // true: household, selected or unknown scope
         public delegate void Tick();               // a slice ended: lets the caller yield
-        delegate void Setter(object value);
-        delegate object Getter();
-        sealed class Rec { public Getter Get; public Setter Set; public float X, Z; }
+        // where a value lives: a field of H (H null: a static), element I of array H (F null), or field F of the struct at P
+        // (a struct inside a struct, written back through it). Built only for hits: no allocation per walked field.
+        sealed class LocBox { public Loc L; }
+        struct Loc { public object H; public FieldInfo F; public int I; public LocBox P; }
+        sealed class Rec { public Loc L; public float X, Z; }
+        // per type: the walked fields, their keys and whether a collection field name says "key"
+        sealed class TypeInfo { public FieldInfo[] F; public string[] Key; public bool[] KeyName; public bool Inner; }
 
         public sealed class Row { public string Key; public Kind Kind; public int Hits, Dropped, Inexact, Household; public float X, Z; }
 
-        // [verified] = meaning read in the decompile (Steam 1.67 scripts), file and line in docs/022 §8.8.12
+        // Every key the live census showed (SV 12-04, two jobs, docs/022 §8.8.28) plus same-pattern siblings read in the
+        // decompile (Steam 1.67 scripts). [verified] = meaning read in the decompile: writers and readers of the field.
         public static readonly string[] kTable = {
             "shift Sims3.Gameplay.Objects.Vehicles.CarNpcManager.mTargetMatrix",                  // V-038-5: pos row applied to a car [verified]
             "shift Sims3.Gameplay.Interactions.InteractionInstance.mSavedTargetPosition",        // target position, lot lookup [verified]
-            "refuse Sims3.Gameplay.Core.Lot.mWorldToLotTransform",                               // inverse lot transform: refetch after L not built [verified field]
+            "derived Sims3.Gameplay.Core.Lot.mWorldToLotTransform",                              // World.LotGetWorldToLotTransform(lot id), refetched [verified]
+            "shift Sims3.Gameplay.Core.Lot.mPosition",                                           // corner average, Position [verified]
+            "shift Sims3.Gameplay.Core.Lot.mLotEntryPnts[]",                                     // edge midpoints toward the road [verified]
+            "shift Sims3.Gameplay.Core.Lot.mBestRouteIntoLotLocation",                           // route target into the lot [verified]
+            "shift Sims3.Gameplay.Core.Corners.mPoints[]",                                       // built from LotCorners / Rect / world points only [verified]
+            "shift Sims3.Gameplay.Core.DynamicRegionBase.mFootprintPosition",                    // region centroid, footprint SetPosition [verified]
+            "shift Sims3.Gameplay.Objects.Vehicles.StreetParking+ParkingSpot.Position",          // spot position, car matrix pos row [verified]
+            "shift Sims3.Gameplay.Objects.Vehicles.CarOwnable.mGetInChirpSoundPosition",         // car position, Audio.StartSound [verified]
+            "shift Sims3.Gameplay.Objects.Counters.Cabinetry.mBuildBuyPosition",                 // compared with Position after build-buy [verified]
+            "shift Sims3.Gameplay.Objects.Seating.ChairSectional.mBuildBuyPosition",             // same pattern as Cabinetry [verified]
+            "shift Sims3.Gameplay.Objects.HobbiesSkills.BandInstrument.mInstrumentPos",          // Position or actor position + offset, SetPosition [verified]
+            "shift Sims3.Gameplay.ActorSystems.PetManager.FavoriteSleepingSpotPosition",         // compared with object Position [verified]
+            "shift Sims3.Gameplay.Pools.SkatableTerrain.mOuterRouteVerts[][]",                   // skate lane points from Position [verified]
+            "shift Sims3.Gameplay.Pools.SkatableTerrain.mInnerRouteVerts[][]",                   // [verified]
+            "shift Sims3.Gameplay.Pools.SkatableTerrain.mCornerVectors[]",                       // rink bounds from Position [verified]
+            "shift Sims3.Gameplay.Pools.SkatableTerrain.mShorelinePoints[]",                     // world shoreline points [inferred: name, same class]
+            "shift Sims3.Gameplay.Objects.SkatingRink.mOuterRouteVerts[][]",                     // CreateRinkBounds(Position) / lanes [verified]
+            "shift Sims3.Gameplay.Objects.SkatingRink.mInnerRouteVerts[][]",                     // [verified]
+            "shift Sims3.Gameplay.Objects.SkatingRink.mCornerVectors[]",                         // [verified]
+            "shift ScriptCore.VisualEffect.mPos unless mParentId",                               // world position, or slot offset when parented [verified]
+            "leave ScriptCore.VisualEffect.mTargetPos",                                          // offset from the target slot or bone [verified]
+            "leave ScriptCore.VisualEffect.mFwd",                                                // direction [verified]
+            "leave ScriptCore.VisualEffect.mUp",                                                 // direction [verified]
+            "leave Sims3.SimIFace.Quaternion.v",                                                 // rotation vector part [verified]
+            "leave Sims3.Gameplay.Objects.Counters.Cabinetry.mBuildBuyForward",                  // ForwardVector [verified]
+            "leave Sims3.Gameplay.Objects.Counters.Cabinetry.mNewForward",                       // SetForward argument [verified]
+            "leave Sims3.Gameplay.Objects.Environment.SwingSet.mBuildBuyForward",                // ForwardVector [verified]
+            "leave Sims3.Gameplay.Objects.HobbiesSkills.BandInstrument.mInstrumentFwd",          // ForwardVector [verified]
+            "leave Sims3.Gameplay.CAS.CASFairyData.mWingColor",                                  // an RGB colour [verified]
+            "leave Sims3.Gameplay.ThoughtBalloons.ThoughtBalloonManager+BalloonData.mOffset",    // added to a slot position [verified]
         };
+        readonly Dictionary<string, string> mUnless = new Dictionary<string, string>();
 
         sealed class RefEq : IEqualityComparer<object>
         {
             public new bool Equals(object a, object b) { return ReferenceEquals(a, b); }
             public int GetHashCode(object o) { return RuntimeHelpers.GetHashCode(o); }
         }
-        struct Work { public object O; public string Label; public bool Hh, Keyed; public int Depth; }
+        struct Work { public object O; public string Label; public bool Hh, Keyed; public int Depth; public Type R; }
 
         // settings
         public float X0, X1, Z0, Z1;
@@ -73,6 +111,13 @@ namespace Atlas
         // results
         public int Objects, Roots, StaticTypes, StaticFields, UnreadTypes, UnreadFields, Fields, InWindow, Moved, Skipped, Mismatches, Errors, DepthCut;
         int mDepth = -1;   // depth of the object being visited; roots and statics are pushed at depth 0
+        // Registry (docs/022 §8.8.29, [Rebase] RdRegistry): the root (or static) type every queued object was first
+        // reached from, the types and the deepest object depth where a non-leave hit was found, and every root type seen.
+        // A walk of only those root types (plus types not seen) and statics, to that depth, sees the same hits on the same
+        // heap: every object on the census path from its root lies at depth <= the hit's depth (BFS), so it is reached.
+        Type mRoot;
+        public readonly Dictionary<Type, bool> HitRoots = new Dictionary<Type, bool>(), RootTypes = new Dictionary<Type, bool>();
+        public int HitDepth;
         public bool Truncated;
         public readonly Dictionary<string, Row> Rows = new Dictionary<string, Row>();
         public int Ms, Slices = 1, MaxSliceMs;
@@ -83,21 +128,27 @@ namespace Atlas
         int SliceMs() { return (int)((Now() - mSlice0) / 1000); }
         int TotalMs() { return (int)((Now() - mTotal0) / 1000); }
 
-        static readonly Dictionary<Type, FieldInfo[]> sFields = new Dictionary<Type, FieldInfo[]>();
+        static readonly Dictionary<Type, TypeInfo> sFields = new Dictionary<Type, TypeInfo>();
         public static void Forget() { sFields.Clear(); }
         public static int CachedTypes { get { return sFields.Count; } }
 
         readonly Dictionary<object, bool> mSeen = new Dictionary<object, bool>(new RefEq());
         readonly Queue<Work> mQ = new Queue<Work>();
+        int mTick;   // objects since the last clock read
 
         public RebaseWalk()
         {
-            foreach (string s in kTable)
-            {
-                int sp = s.IndexOf(' ');
-                string k = s.Substring(0, sp), key = s.Substring(sp + 1);
-                Table[key] = k == "shift" ? Kind.Shift : k == "leave" ? Kind.Leave : Kind.Refuse;
-            }
+            foreach (string s in kTable) AddRow(s);
+        }
+
+        // one table row: "<kind> <key>" or "shift <key> unless <field>"
+        public void AddRow(string s)
+        {
+            int sp = s.IndexOf(' ');
+            string k = s.Substring(0, sp), key = s.Substring(sp + 1);
+            int u = key.IndexOf(" unless ");
+            if (u > 0) { string g = key.Substring(u + 8); key = key.Substring(0, u); mUnless[key] = g; Table[key + " (" + g + " set)"] = Kind.Leave; }
+            Table[key] = k == "shift" ? Kind.Shift : k == "leave" ? Kind.Leave : k == "derived" ? Kind.Derived : Kind.Refuse;
         }
 
         public static bool IsPos(Type t) { return t != null && (t.FullName == "Sims3.SimIFace.Vector3" || t.FullName == "Sims3.SimIFace.Matrix44"); }
@@ -112,6 +163,7 @@ namespace Atlas
                 Roots++;
                 bool hh = true;
                 try { hh = scope == null || scope(r); } catch (Exception) { hh = true; }
+                mRoot = r.GetType(); RootTypes[mRoot] = true;
                 Push(r, null, hh, false);
             }
             Drain();
@@ -128,16 +180,18 @@ namespace Atlas
             if (mDepth + 1 > MaxDepth) { DepthCut++; return; }
             if (mSeen.Count >= MaxObjects) { Truncated = true; return; }
             mSeen[o] = true;
-            Work w; w.O = o; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Depth = mDepth + 1;
+            Work w; w.O = o; w.Label = label; w.Hh = hh; w.Keyed = keyed; w.Depth = mDepth + 1; w.R = mRoot;
             mQ.Enqueue(w);
         }
 
         // ends the slice when it has run its budget: yield, then false when the walk is past MaxTotalMs (truncated)
         bool Slice()
         {
+            if (Yield == null || BudgetMs < 0) return true;
+            if (BudgetMs > 0 && (++mTick & 63) != 0) return true;   // the game's clock is an internal call: read it every 64 objects
             if (Truncated && TotalMs() > MaxTotalMs) return false;
             int ms = SliceMs();
-            if (Yield == null || BudgetMs < 0 || ms < BudgetMs) return true;
+            if (ms < BudgetMs) return true;
             if (ms > MaxSliceMs) MaxSliceMs = ms;
             Slices++; Yield();
             mSlice0 = Now();
@@ -153,15 +207,15 @@ namespace Atlas
                 Work w = mQ.Dequeue();
                 Objects++;
                 if (!Slice()) { mQ.Clear(); return; }
-                mDepth = w.Depth;
+                mDepth = w.Depth; mRoot = w.R;
                 try { Visit(w); } catch (Exception) { Errors++; }
                 mDepth = -1;
             }
         }
 
-        static FieldInfo[] FieldsOf(Type t)
+        static TypeInfo FieldsOf(Type t)
         {
-            FieldInfo[] r;
+            TypeInfo r;
             if (sFields.TryGetValue(t, out r)) return r;
             List<FieldInfo> l = new List<FieldInfo>();
             for (Type k = t; k != null && k != typeof(object); k = k.BaseType)
@@ -171,9 +225,23 @@ namespace Atlas
                     if (ft.IsPrimitive || ft.IsEnum || ft.IsPointer || ft == typeof(string) || ft == typeof(IntPtr) || ft == typeof(UIntPtr)) continue;
                     l.Add(f);
                 }
-            r = l.ToArray();
+            r = new TypeInfo(); r.F = l.ToArray(); r.Inner = Inner(t);
+            r.Key = new string[r.F.Length]; r.KeyName = new bool[r.F.Length];
+            for (int i = 0; i < r.F.Length; i++) { r.Key[i] = r.F[i].DeclaringType.FullName + "." + r.F[i].Name; r.KeyName[i] = r.F[i].Name.ToLowerInvariant().Contains("key"); }
             sFields[t] = r;
             return r;
+        }
+
+        static Loc At(object h, FieldInfo f, int i, LocBox p) { Loc l; l.H = h; l.F = f; l.I = i; l.P = p; return l; }
+        static object Get(Loc l)
+        {
+            if (l.P != null) return l.F.GetValue(Get(l.P.L));
+            return l.F == null ? ((Array)l.H).GetValue(l.I) : l.F.GetValue(l.H);
+        }
+        static void Set(Loc l, object v)
+        {
+            if (l.P != null) { object pb = Get(l.P.L); l.F.SetValue(pb, v); Set(l.P.L, pb); return; }
+            if (l.F == null) ((Array)l.H).SetValue(v, l.I); else l.F.SetValue(l.H, v);
         }
 
         void Visit(Work w)
@@ -200,42 +268,50 @@ namespace Atlas
                 {
                     object v = a.GetValue(lo + i);
                     if (v == null) continue;
-                    int idx = lo + i;
-                    Value(v, delegate(object nv) { a.SetValue(nv, idx); }, delegate { return a.GetValue(idx); }, lab, w.Hh, w.Keyed, 0);
+                    Value(v, At(a, null, lo + i, null), lab, w.Hh, w.Keyed, 0);
                 }
                 return;
             }
-            bool inner = Inner(t);
-            foreach (FieldInfo f in FieldsOf(t))
+            TypeInfo ti = FieldsOf(t);
+            string innerKey = ti.Inner ? (w.Label ?? t.FullName) + "[]" : null;
+            for (int i = 0; i < ti.F.Length; i++)
             {
                 Fields++;
-                object v = f.GetValue(o);
+                object v = ti.F[i].GetValue(o);
                 if (v == null) continue;
-                string key = inner ? (w.Label ?? t.FullName) + "[]" : f.DeclaringType.FullName + "." + f.Name;
-                bool keyed = w.Keyed || (inner && f.Name.ToLowerInvariant().Contains("key"));
-                FieldInfo ff = f;
-                Value(v, delegate(object nv) { ff.SetValue(o, nv); }, delegate { return ff.GetValue(o); }, key, w.Hh, keyed, 0);
+                Value(v, At(o, ti.F[i], 0, null), ti.Inner ? innerKey : ti.Key[i], w.Hh, w.Keyed || (ti.Inner && ti.KeyName[i]), 0);
             }
         }
 
         // one value found in a field, an element or a static: a position, a struct to walk, or a reference to queue
-        // get reads the current box from its container (a struct inside a struct is written back through it)
-        void Value(object v, Setter set, Getter get, string key, bool hh, bool keyed, int depth)
+        // l is where it lives (a struct inside a struct is written back through it)
+        void Value(object v, Loc l, string key, bool hh, bool keyed, int depth)
         {
             Type vt = v.GetType();
-            if (IsPos(vt)) { Hit(v, set, get, key, hh, keyed); return; }
+            if (IsPos(vt)) { Hit(v, l, key, hh, keyed); return; }
             if (!vt.IsValueType) { Push(v, key, hh, keyed); return; }
             if (vt.IsPrimitive || vt.IsEnum || depth >= 4) return;
-            bool inner = Inner(vt);
-            foreach (FieldInfo g in FieldsOf(vt))
+            TypeInfo ti = FieldsOf(vt);
+            if (ti.F.Length == 0) return;
+            LocBox pb = new LocBox(); pb.L = l;
+            for (int i = 0; i < ti.F.Length; i++)
             {
-                object gv = g.GetValue(v);
+                object gv = ti.F[i].GetValue(v);
                 if (gv == null) continue;
-                FieldInfo gg = g;
-                string k = inner ? key : g.DeclaringType.FullName + "." + g.Name;
-                bool kd = keyed || (inner && g.Name.ToLowerInvariant().Contains("key"));
-                Value(gv, delegate(object nv) { object pb = get(); gg.SetValue(pb, nv); set(pb); }, delegate { return gg.GetValue(get()); }, k, hh, kd, depth + 1);
+                Value(gv, At(null, ti.F[i], 0, pb), ti.Inner ? key : ti.Key[i], hh, keyed || (ti.Inner && ti.KeyName[i]), depth + 1);
             }
+        }
+
+        // "shift <key> unless <field>": the holder's sibling field is set (not its type's default value)
+        string Unless(string key, Loc l)
+        {
+            string g;
+            if (!mUnless.TryGetValue(key, out g) || l.P != null || l.F == null || l.H == null) return key;
+            FieldInfo f = F(l.H.GetType(), g);
+            if (f == null) return key;   // no such sibling: the row's own kind
+            object v = f.GetValue(l.H);
+            object zero = f.FieldType.IsValueType ? Activator.CreateInstance(f.FieldType) : null;
+            return (v == null ? zero == null : v.Equals(zero)) ? key : key + " (" + g + " set)";
         }
 
         static FieldInfo F(Type t, string n) { return t.GetField(n, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic); }
@@ -244,7 +320,7 @@ namespace Atlas
         static bool Exact(float v, float d) { if (d == 0f) return true; float a = (float)(v + d); float b = (float)(a - d); return b == v && (double)a == (double)v + (double)d; }
 
         // box: a boxed Vector3 or Matrix44; for a Matrix44 the pos row (a Vector4 box) carries x, z
-        void Hit(object box, Setter set, Getter get, string key, bool hh, bool keyed)
+        void Hit(object box, Loc l, string key, bool hh, bool keyed)
         {
             Type bt = box.GetType();
             bool mat = bt.FullName == "Sims3.SimIFace.Matrix44";
@@ -256,6 +332,7 @@ namespace Atlas
             float x = (float)fx.GetValue(p), z = (float)fz.GetValue(p);
             if (!In(x, z)) return;
             InWindow++;
+            key = Unless(key, l);
             Row row;
             if (!Rows.TryGetValue(key, out row))
             {
@@ -266,24 +343,25 @@ namespace Atlas
             }
             row.Hits++;
             if (hh) row.Household++;
+            if (row.Kind != Kind.Leave && mRoot != null) { HitRoots[mRoot] = true; if (mDepth > HitDepth) HitDepth = mDepth; }
             bool exact = Exact(x, Dx) && Exact(z, Dz);
             if (!exact) row.Inexact++;
             if (!In((float)(x + Dx), (float)(z + Dz))) row.Dropped++;
-            if (Mode == 0) { if (Record && row.Kind == Kind.Shift && exact) { Rec r = new Rec(); r.Get = get; r.Set = set; r.X = x; r.Z = z; mRec.Add(r); } return; }
-            if (row.Kind == Kind.Leave || row.Kind == Kind.Refuse) return;
+            if (Mode == 0) { if (Record && row.Kind == Kind.Shift && exact) { Rec r = new Rec(); r.L = l; r.X = x; r.Z = z; mRec.Add(r); } return; }
+            if (row.Kind == Kind.Leave || row.Kind == Kind.Refuse || row.Kind == Kind.Derived) return;
             if (!exact) { Skipped++; return; }
-            Write(box, posF, p, fx, fz, set, (float)(x + Dx), (float)(z + Dz));
+            Write(box, posF, p, fx, fz, l, (float)(x + Dx), (float)(z + Dz));
             // round trip: back by the step, then the bits must be the ones read
-            Write(box, posF, p, fx, fz, set, (float)((float)(x + Dx) - Dx), (float)((float)(z + Dz) - Dz));
+            Write(box, posF, p, fx, fz, l, (float)((float)(x + Dx) - Dx), (float)((float)(z + Dz) - Dz));
             if ((float)fx.GetValue(p) == x && (float)fz.GetValue(p) == z && Bits((float)fx.GetValue(p)) == Bits(x) && Bits((float)fz.GetValue(p)) == Bits(z)) Moved++;
-            else { Mismatches++; Write(box, posF, p, fx, fz, set, x, z); }
+            else { Mismatches++; Write(box, posF, p, fx, fz, l, x, z); }
         }
         static int Bits(float f) { return BitConverter.ToInt32(BitConverter.GetBytes(f), 0); }
 
         // the position row of a recorded hit as it is now; false = gone or not a position
         static bool Read(Rec r, out object box, out FieldInfo posF, out object p, out FieldInfo fx, out FieldInfo fz)
         {
-            box = r.Get(); posF = null; p = null; fx = fz = null;
+            box = Get(r.L); posF = null; p = null; fx = fz = null;
             if (box == null || !IsPos(box.GetType())) return false;
             if (box.GetType().FullName == "Sims3.SimIFace.Matrix44") { posF = F(box.GetType(), "pos"); p = posF.GetValue(box); } else p = box;
             fx = F(p.GetType(), "x"); fz = F(p.GetType(), "z");
@@ -309,18 +387,18 @@ namespace Atlas
             foreach (Rec r in mRec)
             {
                 object box, p; FieldInfo posF, fx, fz;
-                try { if (!Read(r, out box, out posF, out p, out fx, out fz)) { Errors++; continue; } Write(box, posF, p, fx, fz, r.Set, (float)(r.X + Dx), (float)(r.Z + Dz)); n++; }
+                try { if (!Read(r, out box, out posF, out p, out fx, out fz)) { Errors++; continue; } Write(box, posF, p, fx, fz, r.L, (float)(r.X + Dx), (float)(r.Z + Dz)); n++; }
                 catch (Exception) { Errors++; }
             }
             Moved += n;
             return n;
         }
 
-        static void Write(object box, FieldInfo posF, object p, FieldInfo fx, FieldInfo fz, Setter set, float x, float z)
+        static void Write(object box, FieldInfo posF, object p, FieldInfo fx, FieldInfo fz, Loc l, float x, float z)
         {
             fx.SetValue(p, x); fz.SetValue(p, z);
             if (posF != null) posF.SetValue(box, p);
-            set(box);
+            Set(l, box);
         }
 
         void Statics(Type t)
@@ -330,6 +408,7 @@ namespace Atlas
             try { fs = t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly); }
             catch (Exception) { Errors++; return; }
             bool any = false, init = t.TypeInitializer != null, unread = false;
+            mRoot = t;
             foreach (FieldInfo f in fs)
             {
                 if (f.IsLiteral) continue;
@@ -349,11 +428,42 @@ namespace Atlas
                 object v;
                 try { v = f.GetValue(null); } catch (Exception) { Errors++; continue; }
                 if (v == null) continue;
-                FieldInfo ff = f;
-                Value(v, delegate(object nv) { ff.SetValue(null, nv); }, delegate { return ff.GetValue(null); }, key, true, false, 0);
+                Value(v, At(null, f, 0, null), key, true, false, 0);
             }
             if (any) StaticTypes++;
             if (unread) UnreadTypes++;
+        }
+
+        // ---- registry (§8.8.29) ----
+
+        // the roots a registry walk visits: types with a hit in the census, and types the census never saw as a root
+        // shortcut: a holder created later under a root type the census saw without a hit is missed until the next
+        // census (the background census reruns; RdRegistry=2 compares with the full walk). Upgrade: per-type create hooks.
+        public static List<object> RegistryRoots(IEnumerable<object> all, RebaseWalk census)
+        {
+            List<object> l = new List<object>();
+            foreach (object o in all) { if (o == null) continue; Type t = o.GetType(); if (census.HitRoots.ContainsKey(t) || !census.RootTypes.ContainsKey(t)) l.Add(o); }
+            return l;
+        }
+        public static List<Type> RegistryStatics(IEnumerable<Type> all, RebaseWalk census)
+        {
+            List<Type> l = new List<Type>();
+            if (all != null) foreach (Type t in all) if (census.HitRoots.ContainsKey(t)) l.Add(t);
+            return l;
+        }
+        // the same verdict: every row with the same kind and the same hit, dropped, inexact and household counts; null = equal
+        public static string Diff(RebaseWalk a, RebaseWalk b)
+        {
+            foreach (Row r in a.Rows.Values)
+            {
+                Row o; if (!b.Rows.TryGetValue(r.Key, out o)) return "row " + r.Key + " only in the first walk";
+                if (o.Kind != r.Kind || o.Hits != r.Hits || o.Dropped != r.Dropped || o.Inexact != r.Inexact || o.Household != r.Household)
+                    return "row " + r.Key + ": hits " + r.Hits + " vs " + o.Hits + ", dropped " + r.Dropped + " vs " + o.Dropped + ", household " + r.Household + " vs " + o.Household;
+            }
+            foreach (string k in b.Rows.Keys) if (!a.Rows.ContainsKey(k)) return "row " + k + " only in the second walk";
+            if (a.mRec.Count != b.mRec.Count) return "recorded " + a.mRec.Count + " vs " + b.mRec.Count;
+            if (a.UnreadFields != b.UnreadFields) return "unread statics " + a.UnreadFields + " vs " + b.UnreadFields;
+            return null;
         }
 
         // ---- verdict ----
@@ -379,7 +489,7 @@ namespace Atlas
         public string Line()
         {
             return "objects " + Objects + " (roots " + Roots + ", statics read " + StaticFields + " in " + StaticTypes + " types, unread " + UnreadFields + " in " + UnreadTypes
-                + " types), fields " + Fields + ", in the window " + InWindow + " (shift " + Count(Kind.Shift) + ", leave " + Count(Kind.Leave) + ", refuse " + Count(Kind.Refuse)
+                + " types), fields " + Fields + ", in the window " + InWindow + " (shift " + Count(Kind.Shift) + ", leave " + Count(Kind.Leave) + ", derived " + Count(Kind.Derived) + ", refuse " + Count(Kind.Refuse)
                 + ", unclassified " + Count(Kind.Unclassified) + " in " + Keys(Kind.Unclassified) + " fields), moved " + Moved + ", skipped " + Skipped + ", mismatches " + Mismatches
                 + ", errors " + Errors + (DepthCut > 0 ? ", depth cut " + DepthCut : "") + (Truncated ? ", TRUNCATED" : "") + ", " + Ms + " ms in " + Slices + " slices (max " + MaxSliceMs + " ms)"
                 + (Record ? ", recorded shift holders " + mRec.Count : "");

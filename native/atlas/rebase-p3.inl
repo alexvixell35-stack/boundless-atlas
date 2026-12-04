@@ -6,7 +6,7 @@
 //        bounds scan of R mirrors the decode of the flood 0x66CE10 and A* 0x67659B (c + dz * w + dx, no bounds and no
 //        count check, V-022-61): after the clear it may find no more bad references than before the slide.
 //   R-6  EA's whole-graph rebuild 0x8349C0 replaces R and G: when it is pending (routing world +0x97C), a one-way slide
-//        runs it first (§8.8.31) and drops the stash; WM+0x46 alone is dirty lots (per-lot rebuilds at the save), not a
+//        runs it first (§8.8.33) and drops the stash; WM+0x46 alone is dirty lots (per-lot rebuilds at the save), not a
 //        refusal. A graph whose offset table, record area or table hash changed since the last slide counts as rebuilt,
 //        and the stash is dropped as stale (counted).
 //   R-1  save in window coordinates (docs/038 §7.1 T1): the shift (window = world + shift) and the slide epoch go to the
@@ -19,7 +19,7 @@
 //   §7.4 integer-keyed G maps ([Rebase] GridKeys, default 0): the shorelineMap keys (chunk << 16 | waypoint) move with
 //        the chunk table, the blockedNodeMap nodes move to the bucket of their new cell index; run in pass Rt of a round
 //        trip under the routing lock and undone by the rollback. A one-way slide erases the entries of the dropped
-//        column first with EA's own primitives and the rollback inserts them again (§8.8.30); the reverse shoreline
+//        column first with EA's own primitives and the rollback inserts them again (§8.8.32); the reverse shoreline
 //        map's key copy (+0x14) moves with the others. Payload cells of the trees (lot shorelines, high-cost footprints)
 //        are R-8's.
 // Layouts [verified, capstone on the Steam 1.67 copy, 2026-11-26]: R records s3 docs/99 §1.2; G = routing world + 0x8C,
@@ -188,7 +188,7 @@ static Fp FpOf(DWORD R, int n) {
 }
 static bool FpSame(const Fp& a, const Fp& b) { return a.tab == b.tab && a.area == b.area && a.size == b.size && a.hash == b.hash; }
 
-// §8.8.31: EA's whole-graph rebuild 0x8349C0 (thiscall routing world, push 0, ret 4) runs only while RW+0x97C and
+// §8.8.33: EA's whole-graph rebuild 0x8349C0 (thiscall routing world, push 0, ret 4) runs only while RW+0x97C and
 // RW+0x964 are set and clears +0x97C itself; it frees and refills R+8 / R+0xC, floods, and rebuilds G [verified,
 // capstone, Steam 1.67, 2026-12-04]. NULL = its entry bytes did not match (a pending rebuild then refuses, -12).
 static void (*g_eaRebuild)(DWORD rw);
@@ -276,7 +276,7 @@ template <class F> static int RbWalk(DWORD anchor, F fn) {
   return n;
 }
 // one direction of the G re-key: shoreline keys by whole chunks, blocked nodes by whole cells. 1 done, 0 refused.
-// The reverse shoreline map G+0x48 holds the same key at node +0x14 (§8.8.30); R-8's TtGrid moves it when it runs.
+// The reverse shoreline map G+0x48 holds the same key at node +0x14 (§8.8.32); R-8's TtGrid moves it when it runs.
 static int GridApply(DWORD G, int w, int h, float dx, float dz, int* nShore, int* nBlocked) {
   int dcx = (int)(dx / 32.0f), dcz = (int)(dz / 32.0f);
   DWORD add = (DWORD)(dcz * w + dcx) << 16;
@@ -293,7 +293,7 @@ static DWORD GridHash(DWORD G, int* nShore, int* nBlocked) {
   return hs ^ (hb * 31u) ^ (DWORD)*nShore ^ ((DWORD)*nBlocked << 16);
 }
 
-// ---- §8.8.30: G entries of the dropped column (one-way slide), erased with EA's primitives, re-inserted by the rollback ----
+// ---- §8.8.32: G entries of the dropped column (one-way slide), erased with EA's primitives, re-inserted by the rollback ----
 // shorelineMap G+0x2C (anchor +0x30, size +0x40, allocator +0x44; the build copies the size to G+0x18 at 0x6704EF),
 // reverse map G+0x48 (anchor +0x4C, size +0x5C, allocator +0x60; u8 key +0x10, shoreline key +0x14), both 0x20-byte
 // nodes with the value at +0x10..+0x1F; blockedNodeMap G+0x35C (allocator +0x1C) [verified, capstone, Steam 1.67,
@@ -496,7 +496,7 @@ static int WindowSaveImpl(int op, const char* key, u64 ticks, const char* witnes
   }
   int n = FormatWindow(b, sizeof b, key, ticks, witness);
   if (n < 0) return 2;
-  // §8.8.35: a second line names the objects parked out of the world (ids, hex), so the load puts them back
+  // §8.8.37: a second line names the objects parked out of the world (ids, hex), so the load puts them back
   static char pk[16 + kParkMax * 19 + 8]; int m = 0;
   if (g_nPark) {
     m = _snprintf(pk, sizeof pk, "{\"parked\":[");
@@ -517,7 +517,7 @@ static bool ReadLine(const wchar_t* path, char* b, DWORD cap) {   // true: read 
   DWORD got = 0; ReadFile(f, b, cap - 1, &got, NULL); b[got] = 0; CloseHandle(f);
   return true;
 }
-// §8.8.35: the parked ids of the sidecar's second line into g_parkLoad; returns their count (0: no line or no file)
+// §8.8.37: the parked ids of the sidecar's second line into g_parkLoad; returns their count (0: no line or no file)
 static int ParkedParse(const char* s) {
   const char* p = strstr(s, "{\"parked\":["); int n = 0; u64 v;
   if (!p) return 0;
@@ -552,7 +552,7 @@ static int WindowCheckImpl(const char* key, u64 ticks, const char* witness) {
   }
   Log("window: load check key %s: sidecar shift (%d, %d), this world (%d, %d), load resets %ld", key, sx, sz, g_shift[0], g_shift[1], g_loadResets);
   if (sx == g_shift[0] && sz == g_shift[1]) {
-    g_nParkLoad = ParkedRead(path);   // §8.8.35: only from a sidecar that names this save and whose frame applies
+    g_nParkLoad = ParkedRead(path);   // §8.8.37: only from a sidecar that names this save and whose frame applies
     if (g_nParkLoad) Log("window: the sidecar names %d objects parked out of the world at the save (the script half puts them back)", g_nParkLoad);
     WrIdentity(key, ticks, witness); return WrKeyCheck(key);
   }   // window restore: the map read at H1 names this save
@@ -568,7 +568,7 @@ static LONG g_fakeLoadCalls, g_fakeRebuilds, g_fakeRebuildClears;
 static void FakeRebuild(DWORD rw) { g_fakeRebuilds++; if (g_fakeRebuildClears) *(BYTE*)(DWORD_PTR)(rw + 0x97C) = 0; }
 static void __cdecl FakeLoadPre() { g_fakeLoadCalls++; }
 
-// §8.8.30 fakes of EA's primitives: a plain (unbalanced) binary tree with EASTL's links (right +0, left +4, parent +8,
+// §8.8.32 fakes of EA's primitives: a plain (unbalanced) binary tree with EASTL's links (right +0, left +4, parent +8,
 // the root's parent = the anchor) and a chained hash map (buckets +4, count +8, size +0xC)
 static LONG g_fkErase, g_fkFree, g_fkBadSlot;
 static void FkRelink(DWORD anchor, DWORD x, DWORD y) {   // x's parent points to y instead
@@ -624,11 +624,11 @@ static BYTE* FakeR(int w, int h, BYTE** rec, DWORD** tab) {
 
 static void SelfCheckP3() {
   int s0 = g_shift[0], s1 = g_shift[1];
-  { // §8.8.35: the sidecar's parked line read back (first line untouched, ids in order, no line = 0)
+  { // §8.8.37: the sidecar's parked line read back (first line untouched, ids in order, no line = 0)
     const int savedL = g_nParkLoad;
     const char* two = "{\"atlasRebase\":2,\"key\":\"k\"}\n{\"parked\":[\"f87500f5f88b72f0\",\"0000000000000010\"]}\n";
-    Chk(ParkedParse(two) == 2 && g_parkLoad[0] == 0xF87500F5F88B72F0ull && g_parkLoad[1] == 0x10, "§8.8.35: sidecar parked line: two ids read back");
-    Chk(ParkedParse("{\"atlasRebase\":2,\"shift\":[0,0]}\n") == 0 && ParkedParse("{\"parked\":[]}") == 0, "§8.8.35: no parked line or an empty one: 0 ids");
+    Chk(ParkedParse(two) == 2 && g_parkLoad[0] == 0xF87500F5F88B72F0ull && g_parkLoad[1] == 0x10, "§8.8.37: sidecar parked line: two ids read back");
+    Chk(ParkedParse("{\"atlasRebase\":2,\"shift\":[0,0]}\n") == 0 && ParkedParse("{\"parked\":[]}") == 0, "§8.8.37: no parked line or an empty one: 0 ids");
     g_nParkLoad = savedL; }
   g_shift[0] = g_shift[1] = 0;
   // R-3: 8 x 2 chunks, slide +2 chunks east: dropped columns x 6, 7; band x 3..5
@@ -668,7 +668,7 @@ static void SelfCheckP3() {
     SeamUndoRun(A3(R)); SeamCommit();
     Chk(g_nSeam == 4 && g_seam[0].state == 0 && g_seam[3].state == 0, "seam: undo of a restore compacts again");
     SeamFreeAll("self-check"); *(WORD*)(area + 6 * 40) = 1;
-    // §8.8.31: a pending whole-graph rebuild runs once before the slide and drops the stash
+    // §8.8.33: a pending whole-graph rebuild runs once before the slide and drops the stash
     { auto rb0 = g_eaRebuild; BYTE* rw = Z3(0xA00); BYTE* wm = Z3(0x50);
       g_eaRebuild = FakeRebuild; g_fakeRebuilds = 0; g_fakeRebuildClears = 1;
       SeamGrow(); memset(&g_seam[0], 0, sizeof g_seam[0]); g_seam[0].orig = (BYTE*)malloc(8); g_nSeam = 1;   // one stashed record
@@ -714,7 +714,7 @@ static void SelfCheckP3() {
     int bd = 0; BlockedRekey(A3(G), 0, 33, 32, 1, 0, &bd, NULL);
     Chk(bd == 0, "G: no blocked cell in the dropped column of a 4 m step");
     _aligned_free(G); _aligned_free(nodes); _aligned_free(bk); _aligned_free(bn); }
-  // §8.8.30: the dropped column's G entries erased through EA's primitives (faked) and inserted again by the rollback
+  // §8.8.32: the dropped column's G entries erased through EA's primitives (faked) and inserted again by the rollback
   { auto e0 = g_gkRbErase; auto i0 = g_gkRbInsert; auto a0 = g_gkAlloc; auto f0 = g_gkFree; auto be0 = g_gkBlkErase; auto bi0 = g_gkBlkInsert;
     g_gkRbErase = FkRbErase; g_gkRbInsert = FkRbInsert; g_gkAlloc = FkAlloc; g_gkFree = FkFree; g_gkBlkErase = FkBlkErase; g_gkBlkInsert = FkBlkInsert;
     BYTE* G = Z3(0x800); BYTE* bk = Z3(6 * 4); const DWORD g = A3(G);

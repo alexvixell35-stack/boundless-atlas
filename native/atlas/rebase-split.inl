@@ -4,7 +4,7 @@
 // thread itself (budget 0, one go); P, T and L (lots), whose EA follow-ups (realm reinsert, road recompute, lot post)
 // are main-thread callers or have main-thread readers that walk the structures, run in ONE main-thread job (budget 0)
 // while the sim thread waits in the gate. Verify and rollback of the S-set run as before.
-// R-set (render-only: root scene models of pass V, UH-6 effects and UH-5 fog [verified, docs/022 §8.8.34]; the camera
+// R-set (render-only: root scene models of pass V, UH-6 effects and UH-5 fog [verified, docs/022 §8.8.36]; the camera
 // has sim readers and stays S-set in the main S job, docs/022 §8.8.26 table): never read or written by the sim thread
 // while SplitRender is on. Effects and fog run in the R-set's first chunk, before the first model. After the S-set verified, the gate hands it to the main thread
 // through g_rq and returns; the main thread's frame-begin hook (SplitTick) walks the camera and the models, writes the
@@ -23,7 +23,7 @@ struct SplitCost { double sSimMs, sMainMs, rMs, rFirstMs, holdMs, uhMs; int rFra
 static SplitCost g_sc;
 static float g_camX, g_camZ;             // the camera point the R-set sorts by (slot +0x650 of the first controller [inferred])
 static int g_rRes;
-// [Rebase] HoldFallback (default 0; docs/022 §8.8.28): the gate waits for the R-set; a split run that cannot finish
+// [Rebase] HoldFallback (default 0; docs/022 §8.8.30): the gate waits for the R-set; a split run that cannot finish
 // cleanly is rolled back (S and the R models written so far, to their gate values) and runs again under HoldMain.
 // Triggers: 1 an R write that did not land after its retry, 2 R-set code entered off the main thread, 3 the model list
 // changed while the R-set ran, 4 a worker thread woke while the R-set was pending, 5 the frame-begin hook did not fire
@@ -37,7 +37,7 @@ static const char* const kFbName[6] = { "-", "r-readback", "r-from-sim", "list-c
 static bool FbForced(int n) { if (g_forceFb != n) return false; g_forceFb = 0; Log("fallback: ForceFallback=%d forces %s once (test only)", n, kFbName[n]); return true; }
 static DWORD g_rSomPP = 0x011D1CF8, g_rCamPP = 0x011E9400;   // kSomPP, kCamSvcPP (the self-check points them at fakes)                       // the gate's result, printed on the cost line at the R-set end
 
-// view test (docs/022 §8.8.34) [verified, capstone on the Steam 1.67 copy]: F = 0x96B850() (cdecl; the camera's frustum
+// view test (docs/022 §8.8.36) [verified, capstone on the Steam 1.67 copy]: F = 0x96B850() (cdecl; the camera's frustum
 // camera+0x280 via [0x11E9400] -> +0x14 -> +0x8C -> +0xC, null without a camera); sphere test 0x68D130 (thiscall ecx = F,
 // one arg: 16-byte-aligned {x, y, z, r}, ret 4, al = 1 inside every plane; no lock). At the frame-begin hook the frustum
 // is the last consume's (pre-slide), so a model is tested at its gate position and at gate + step; in view if either is.
@@ -156,7 +156,7 @@ static void SplitStep() {
     r.items[PS_V] = v; r.n[PS_V] = nV; g_sc.rModels = nV;
     r.dir = r.step = r.cursor = 0; r.done = 0; r.abortWhy = NULL;
     g_passMask = 1 << PS_V;
-    // UH-6 effects and UH-5 fog, every direction, before the first model (R-class, §8.8.34)
+    // UH-6 effects and UH-5 fog, every direction, before the first model (R-class, §8.8.36)
     const double tu = g_now();
     for (int d = 0; !r.load && d < r.nDirs; d++) if (SplitUhR(r, d) < 0) { SplitEnd(r.abortWhy); return; }   // unknown shape: damaged
     g_sc.uhMs = g_now() - tu;
@@ -252,7 +252,7 @@ static void SelfCheckSplit() {
     const int all = (1 << PS_N) - 1;
     Chk((kSplitSimPasses | kSplitMainPasses | 1 << PS_V) == all && !(kSplitSimPasses & kSplitMainPasses) && !((kSplitSimPasses | kSplitMainPasses) & 1 << PS_V),
         "split: every pass in exactly one phase (sim S, main S job, R)"); }
-  { // §8.8.34 view order: in view (gate or gate + step) first, each part nearest the camera first; no frustum = distance only
+  { // §8.8.36 view order: in view (gate or gate + step) first, each part nearest the camera first; no frustum = distance only
     DWORD (*vf)() = g_viewF; bool (*iv)(DWORD, const float*) = g_inView; const float cx = g_camX, cz = g_camZ;
     BYTE* mm = Z(0x100 * 5); Item it[5]; const float xs[5] = { 100.0f, 310.0f, 250.0f, 900.0f, 50.0f };
     ResetRun(); g_r.d[0][0] = 64.0f; g_r.d[0][1] = 0.0f; g_camX = g_camZ = 0.0f;
@@ -286,7 +286,7 @@ static void SelfCheckSplit() {
     reset();
     // split: handed to the fake main thread, small budget so it takes several chunks
     plan(nDirs); g_splitBudgetMs = 1; g_sc = SplitCost(); g_rRetried = 0; const LONG fs0 = g_rFromSim, dm0 = g_rDamaged;
-    // §8.8.34: UH-5 fog runs in the R-set (one fake record of the fog map SOM+0x1188)
+    // §8.8.36: UH-5 fog runs in the R-set (one fake record of the fog map SOM+0x1188)
     BYTE* fog = Z(0x80); DWORD fogBk = A(fog); const int uhs = g_uhScene, spl = g_split; UhFree(); g_uhScene = 1; g_split = 1;   // g_split: pass V leaves UH to the R-set
     RD(A(som) + 0x1188 + 4) = A(&fogBk); RD(A(som) + 0x1188 + 8) = 1; RD(A(fog)) = 0x51; RF(A(fog) + 0x10) = 100.0f; RF(A(fog) + 0x18) = 200.0f;
     InterlockedExchange(&g_rq, 1);

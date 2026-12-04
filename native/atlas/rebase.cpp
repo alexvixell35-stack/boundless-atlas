@@ -73,11 +73,11 @@
 //       the four road partitions and the terrain road records marked dirty; ponds (WM+0x100): seed +0x230, lookup
 //       rect +0x524..+0x530, int rect +0x21C..+0x228 and the lookup nodes (rect +0x00..+0x0C [inferred]).
 //   M   locomotion bodies of the agent list [0x11D9140]+0x40: rail target +0x100 / +0x108 / +0x10C, stairs motion
-//       rows +0xD0 and +0xF0 (x, z and the x copy in lane 3). The factory's other five kinds hold no position (§8.8.32);
+//       rows +0xD0 and +0xF0 (x, z and the x copy in lane 3). The factory's other five kinds hold no position (§8.8.34);
 //       only an unknown vtable is counted (unmapped, safety net).
 //   Rd  nothing native: the script half shifts script-held positions after the gate (lag shim, Rebase.cs).
 // P3 (rebase-p3.inl): seam-link compaction and the bounds scan in Rt of a one-way slide (R-3), EA's whole-graph rebuild
-// run first when pending (R-6, §8.8.31), the window shift in the sidecar and the load hook at 0xC6CF80 (R-1, T1), the G map
+// run first when pending (R-6, §8.8.33), the window shift in the sidecar and the load hook at 0xC6CF80 (R-1, T1), the G map
 // re-keys ([Rebase] GridKeys), a T5 hash compare after every round trip; switches GridKeys and InferredSlots, default 0.
 // R-7 (rebase-r7.inl, [Rebase] CellKeys, default 0): terrain cells (holder in pass T) move their integer x / z, and seven
 // I-patches at the play-time key builds keep each cell's resource keys at its source x / z (side table).
@@ -103,7 +103,7 @@
 #include "worldlots.h"  // the lots of EA's world tree (one walk for every file)
 #include <malloc.h>
 
-#define RB_VERSION 14   // 14: parked objects outside lots (§8.8.35, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
+#define RB_VERSION 14   // 14: parked objects outside lots (§8.8.37, icall Parked, sidecar parked line); 13: sea and pond in the window (G-656 pond range gate, G-680 SeaWindow, G-681 SeaRange, G-682 SeaLocal) and the lot footprint (G-661 LotCornerAny, G-662 LotCells); 12: window restore (10) and the gap sweep (G-610 / G-612 / G-613 / G-627) on the review fixes (11): one window identity path (WindowSave / WindowCheck); 11: review fixes (sidecar v2 key / ticks / witness, -9 born page-in, r9-grid-not-square); 10: window restore at load (rebase-wr.inl, [Rebase] WindowRestore)
 extern const int g_verRb = RB_VERSION;  // atlas.cpp start line
 typedef unsigned __int64 u64;
 typedef void* P;
@@ -113,7 +113,7 @@ typedef void* P;
 static wchar_t g_dir[MAX_PATH];
 static int g_verbose, g_quiet;
 // [Rebase] InferredSlots (default 0): the pond lookup nodes are [inferred] slots (off = not shifted). The sticker's +0x40
-// is its rotation angle and is never shifted (§8.8.32)
+// is its rotation angle and is never shifted (§8.8.34)
 static int g_inferred;   // g_quiet: the self-check's own runs log nothing but its FAIL and result lines
 void AtlasLogV(const char* fmt, va_list a);  // atlas.cpp: the one writer of atlas.log
 static void Log(const char* fmt, ...) {
@@ -152,6 +152,8 @@ struct Item { DWORD p, a; u64 id; BYTE holder; DWORD ox, oz; };
 struct SlotRef { DWORD addr; BYTE axis, isInt; WORD off; };  // axis 0 = x, 1 = z; off = field offset for the log
 static int g_ttActive;      // R-8 (rebase-tt.inl): terrain tables move this run (TerrainSlide=1, whole-cell step)
 static int g_ttShift[2];    // metres the terrain tables stand shifted (site H subtracts it); 0 at world load
+static int g_rdRegistry;    // [Rebase] RdRegistry (docs/022 §8.8.29): 0 full heap walk, 1 registry walk, 2 registry + full walk compared
+static int g_blackSkipMs;   // [Rebase] BlackLayerSkipMs (§8.8.29): 0 always black; N: no black layer when the last measured in-window part took < N ms
 static int g_lotCells;      // [Rebase] LotCells (docs/058 option C, lot-only): the script R-9 pre-page tests a lot by its footprint
 static int g_wrLoading;     // window restore (rebase-wr.inl): the load-time run is in progress (G is built after load, not moved)
 bool AtlasPaintPagerHolds(const void* blendMap);   // paintpager.cpp: the pager has entries of this map paged
@@ -227,7 +229,7 @@ struct Stats { int items, shifted; double ms; int slices; };
 static Win g_modelWin;   // window of the first direction: a model's key is its gate value (ox, oz)
 static int g_modelBack;  // 1 in the second direction of a round trip: models go back to their gate value
 
-static void PondMoved(DWORD pd, int dx, int dz);   // §8.8.32, after RunState: the pond follow-up and its net step
+static void PondMoved(DWORD pd, int dx, int dz);   // §8.8.34, after RunState: the pond follow-up and its net step
 // one-way: the camera bounds box +0x840 / +0x850 (0xAB4040) is the world box, which the slide does not move
 static bool CamFixed(int holder, DWORD off);
 // shifts one item when its key point is in the window, then EA's follow-up call. Returns 1 when shifted.
@@ -253,7 +255,7 @@ static int Apply(const Item& it, const Win& w, float dx, float dz) {
   }
   if (it.holder == H_SHAPE && g_reinsert && RD(it.p + 0x48)) g_reinsert(it.a, it.p);  // only shapes that are in the tree
   if (it.holder == H_ROAD && g_elemFix) g_elemFix(it.p);   // box, curve terms, samples or corners again from the points
-  if (it.holder == H_POND) PondMoved(it.p, (int)dx, (int)dz);   // §8.8.32: clamp, +0x22C, surface buffer, scene entry
+  if (it.holder == H_POND) PondMoved(it.p, (int)dx, (int)dz);   // §8.8.34: clamp, +0x22C, surface buffer, scene entry
   if (it.holder == H_CELL) { R7Moved(it.p); g_r7Shifted++; }   // the key sites keep the source key (R-7)
   if (it.holder == H_LOT && g_lotMoved) {
     __declspec(align(16)) float m[16];
@@ -518,7 +520,7 @@ static int EnumPonds(DWORD wm, Item* out, int cap) {
   }
   return n;
 }
-// §8.8.32 pond follow-up once its slots moved (pass T, rollback), as Pond_Activate does after its rect (0xB632E0..
+// §8.8.34 pond follow-up once its slots moved (pass T, rollback), as Pond_Activate does after its rect (0xB632E0..
 // 0xB6332A): EA's terrain clamp 0xC29C10 (ecx = [[pond+0x214]+0x54], arg &pond+0x21C, ret 4), +0x22C = x1 - x0 + 1; the
 // surface vertex buffer (holder G+0x3C, G = pond+0x480, record count [G+0], 12-byte records, built flag G+0xB5: 0xB5E810)
 // shifted in place through EA's lock 0x619E80 (ret 0xC) / unlock 0x616C10; the scene entry on [0x11D1860] removed
@@ -571,7 +573,7 @@ static const struct { DWORD a; BYTE n; BYTE b[12]; } kPondSites[] = {
 
 // M: locomotion agents, circular list with its head node at LM+0x40, link agent+0x40, agent = node - 0x40, live when
 // [agent+0x10] (0x83CEF3..0x83CF40); body = [agent+0x30] (0x839D75); rail body vtable 0x1027690, stairs (the 0x160
-// motion object) 0x1027390 [verified]. §8.8.32: the body factory 0x956850 makes six kinds (animated Sim 0x1027294, car
+// motion object) 0x1027390 [verified]. §8.8.34: the body factory 0x956850 makes six kinds (animated Sim 0x1027294, car
 // 0x10274DC, bicycle 0x10273D0, paddle boat 0x10275D4, rail 0x1027690, simple 0x102770C) [verified]; their +0xD0..+0xF4
 // writes are rig-bone lookups (0x575E30), the paddle boat and simple body hold velocities only, so the five besides rail
 // hold no world position and are accepted unshifted [inferred: they read the owner's position]. Only an unknown vtable
@@ -656,7 +658,7 @@ struct RunState {
   DWORD wm;            // for the lot index dirty byte (0 in the self-check unless faked)
   DWORD rn;            // road network (T follow-up)
   int cleared, velZeroed; BYTE velOld[3][32]; DWORD velCam[3];  // one-way: Rt chunks cleared, camera velocities
-  struct { DWORD p; int dx, dz; } pondNet[512]; int nPondNet;      // §8.8.32: net step of each pond buffer (rollback)
+  struct { DWORD p; int dx, dz; } pondNet[512]; int nPondNet;      // §8.8.34: net step of each pond buffer (rollback)
   // cursor
   int dir, step, cursor; volatile LONG done, fault;
   Stats st[2][PS_N];
@@ -668,7 +670,7 @@ struct RunState {
   int wrote, simSlices, rollingBack, rbMainWait; const char* abortWhy;
   // P3: seam compaction (one-way), bounds scan before / after, records restored; G re-key per direction; T5 hashes
   int seamRecs, seamRefs, seamBad0, seamBad, seamAlias, seamBack; DWORD G; int gridDone[2], gridShore, gridBlocked; volatile LONG rbDone, rbOk, rbFault;
-  int gkErased;             // §8.8.30: G entries of the dropped column erased in pass Rt
+  int gkErased;             // §8.8.32: G entries of the dropped column erased in pass Rt
   int stripStep, stripOk;   // R-9: the strip step after Verify is the job of the next Drive (main thread only)
   int nPFull;               // R-9 (G-621): pass P with the leaving cells' shapes, which wait after the slice for the strip step
   int load;                 // window restore at load (rebase-wr.inl): world-file holders only; no effects, fog or camera hooks
@@ -708,7 +710,7 @@ static bool CamFixed(int holder, DWORD off) { return g_r.oneWay && holder == H_C
 static int PassAt(int dir, int step) { return dir == 0 ? step : PS_N - 1 - step; }
 
 #include "rebase-r7.inl"
-// §8.8.35: objects outside lots parked by the script half (GameObject.RemoveFromWorld: InWorld off and hidden flags only,
+// §8.8.37: objects outside lots parked by the script half (GameObject.RemoveFromWorld: InWorld off and hidden flags only,
 // the object, its scene model and its physics shape stay in EA's lists and are shifted as usual). Their items leave the
 // window without counting as dropped. Ids sorted (binary search); the script sets the whole list before each slide
 // (RebaseNative.Parked). g_parkLoad: the ids the window sidecar of the loaded save names (WindowCheckImpl).
@@ -762,7 +764,7 @@ static int RouteApply(RunState& r, float dx, float dz) {
       SeamScan(r.rt.R, r.rt.w, r.rt.h, &r.seamBad, &r.seamAlias);
       if (r.seamBad > r.seamBad0) rc = 2;
       else if (g_flood) g_flood(r.rt.R);
-      // §8.8.30: the dropped column's G entries erased (recorded for the rollback), then the kept ones move with it
+      // §8.8.32: the dropped column's G entries erased (recorded for the rollback), then the kept ones move with it
       if (rc == 1 && r.G) {
         const int e = GkErase(r.G, r.rt.w, r.rt.h, dcx, dcz, (int)dx / 4, (int)dz / 4);
         if (e >= 0) r.gkErased = e; else { rc = 3; Log("ERROR pass Rt: G erase of the dropped column %s (%d recorded for the rollback)", e == -1 ? "out of memory or map shape" : "read-back failed", g_nGk); }
@@ -987,7 +989,7 @@ static void Precheck(const Item* it, int n, const Win& w, float dx, float dz, in
     // world lot (WM+0xB0, bounds over the whole world) keeps the origin test only
     const bool lotDrop = it[i].holder == H_LOT && !(g_r.wm && it[i].p == RD(g_r.wm + 0xB0)) && LotCornerAny(it[i].p, [&](int x, int z) { return In(w, (float)x, (float)z) && !In(w, (float)x + dx, (float)z + dz); });
     if (g_r.oneWay && it[i].holder != H_CAM && !shell && !r9 && ((In(w, kx, kz) && !In(w, Sh(kx, dx), Sh(kz, dz))) || lotDrop)) {
-      if (ParkedItem(it[i])) pr->parked++;   // §8.8.35: out of the world, leaves with the step
+      if (ParkedItem(it[i])) pr->parked++;   // §8.8.37: out of the world, leaves with the step
       else { pr->dropped++; if (!pr->firstDrop) pr->firstDrop = &it[i]; }
     }
     if (!In(w, kx, kz)) {
@@ -1164,7 +1166,7 @@ static int RollbackBody() {
       if (g_ttActive && !TtGridUndo(r.rt.w, r.d)) ok = 0;   // R-8 G before the P3 keys (the reverse of the run)
       if (!UhUndo()) ok = 0;
       for (int d = 1; d >= 0; d--) if (r.gridDone[d] && r.G) { int a, b; if (GridApply(r.G, r.rt.w, r.rt.h, -r.d[d][0], -r.d[d][1], &a, &b)) r.gridDone[d] = 0; else ok = 0; }
-      if (r.G && g_nGk) { const int n = g_nGk, b = GkReinsert(r.G); Log("rollback: G entries of the dropped column inserted again %d of %d", b < 0 ? n - g_nGk : b, n); if (b < 0) ok = 0; }   // §8.8.30, old keys
+      if (r.G && g_nGk) { const int n = g_nGk, b = GkReinsert(r.G); Log("rollback: G entries of the dropped column inserted again %d of %d", b < 0 ? n - g_nGk : b, n); if (b < 0) ok = 0; }   // §8.8.32, old keys
       if (r.oneWay && r.cleared) { if (g_flood) g_flood(r.rt.R); r.cleared = 0; }
       else if (r.rt.idxCopy && (int)((RD(r.rt.R + 0x1C) - RD(r.rt.R + 0x18)) / 4) == r.rt.idxN) memcpy((void*)(DWORD_PTR)RD(r.rt.R + 0x18), r.rt.idxCopy, (size_t)r.rt.idxN * 4);
       RouteAfterMove(r.rt, "rollback");
@@ -1180,7 +1182,7 @@ static int RollbackBody() {
   }
   for (int i = 0; i < r.n[PS_T]; i++) { const Item& it = r.items[PS_T][i]; if ((it.holder == H_ROAD || it.holder == H_BRIDGE) && g_elemFix) { g_elemFix(it.p); roads++; } }
   if (roads) RoadsDirty(r.rn);
-  for (int k = 0; k < r.nPondNet; k++) if (g_pondFix && (r.pondNet[k].dx || r.pondNet[k].dz)) {   // §8.8.32: slots are back
+  for (int k = 0; k < r.nPondNet; k++) if (g_pondFix && (r.pondNet[k].dx || r.pondNet[k].dz)) {   // §8.8.34: slots are back
     if (g_pondFix(r.pondNet[k].p, -r.pondNet[k].dx, -r.pondNet[k].dz) < 0) ok = 0; else r.pondNet[k].dx = r.pondNet[k].dz = 0; }
   if (g_uhFx) UhFxUndo(r.oneWay);
   if (g_uhScene) { int fb = UhFogUndo(RD(kUhSomPP)); if (fb) Log("UH-5 rollback: fog records written back %d", fb); }
@@ -1227,7 +1229,7 @@ static int Unmapped(int otherBodies, int ponds, int stickers, char* out, size_t 
   // UH: a covered entry leaves the list (docs/022 §8.8.17); what is left of it is a note, logged, not counted (G-624)
   if (!g_stubsMapped) for (int i = 0; i < (int)(sizeof kUnmapped / sizeof kUnmapped[0]); i++) if (UhCovers(i) && UhLeft(i)) Log("unmapped note (entry covered, not counted): %s", UhLeft(i));
   char b[96];
-  // §8.8.32: known body kinds, ponds (with their EA sites) and stickers are mapped; what stays is the safety net
+  // §8.8.34: known body kinds, ponds (with their EA sites) and stickers are mapped; what stays is the safety net
   if (otherBodies) { _snprintf(b, sizeof b, "%d locomotion bodies of unknown kinds (vtable not one of the factory's six)", otherBodies); b[95] = 0; ADD(b); }
   if (ponds && !g_pondFix) { _snprintf(b, sizeof b, "%d ponds: pond follow-up EA sites differ (clamp, buffer, scene)", ponds); b[95] = 0; ADD(b); }
   (void)stickers;
@@ -1313,7 +1315,7 @@ static void SelfCheckLotFoot() {
     g_r.wm = 0; memset(&pr, 0, sizeof pr); Precheck(&it, 1, w, -256.0f, 0.0f, -1, &pr);
     Chk(asWorld == 0 && pr.dropped == 1, "G-661: the world lot keeps the origin test; the same bounds on an ordinary lot drop");
     _aligned_free(wm); }
-  { // §8.8.35: a parked object's items (object by id, scene model by id, physics shape by its owner id +0x40 / +0x44) leave
+  { // §8.8.37: a parked object's items (object by id, scene model by id, physics shape by its owner id +0x40 / +0x44) leave
     // without counting; the same items of a non-parked object still count; a round trip ignores the list
     BYTE* m = Z(0x400); Item pi[6]; memset(pi, 0, sizeof pi);
     for (int q = 0; q < 6; q++) {
@@ -1326,12 +1328,12 @@ static void SelfCheckLotFoot() {
     }
     const int savedN = g_nPark; g_nPark = 0;
     ResetRun(); g_r.oneWay = 1; Pre pr; memset(&pr, 0, sizeof pr); Precheck(pi, 6, w, 0.0f, -256.0f, -1, &pr);
-    Chk(pr.dropped == 6 && pr.parked == 0, "§8.8.35: no parked ids: object, model and shape of both objects dropped");
-    Chk(ParkAdd(0xF87500F5F88B72F0ull) == 1 && ParkAdd(0x10) == 2 && ParkAdd(0xF87500F5F88B72F0ull) == 2 && g_parkIds[0] == 0x10, "§8.8.35: parked list sorted, one entry per id");
+    Chk(pr.dropped == 6 && pr.parked == 0, "§8.8.37: no parked ids: object, model and shape of both objects dropped");
+    Chk(ParkAdd(0xF87500F5F88B72F0ull) == 1 && ParkAdd(0x10) == 2 && ParkAdd(0xF87500F5F88B72F0ull) == 2 && g_parkIds[0] == 0x10, "§8.8.37: parked list sorted, one entry per id");
     memset(&pr, 0, sizeof pr); Precheck(pi, 6, w, 0.0f, -256.0f, -1, &pr);
-    Chk(pr.dropped == 3 && pr.parked == 3 && pr.firstDrop == &pi[3], "§8.8.35: the parked object's three items leave uncounted, the other object's three still count");
+    Chk(pr.dropped == 3 && pr.parked == 3 && pr.firstDrop == &pi[3], "§8.8.37: the parked object's three items leave uncounted, the other object's three still count");
     ResetRun(); memset(&pr, 0, sizeof pr); Precheck(pi, 6, w, 0.0f, -256.0f, -1, &pr);
-    Chk(pr.dropped == 0 && pr.parked == 0, "§8.8.35: round trip: no dropped-column test, parked list unused");
+    Chk(pr.dropped == 0 && pr.parked == 0, "§8.8.37: round trip: no dropped-column test, parked list unused");
     g_nPark = savedN; ResetRun(); _aligned_free(m); }
   { // I-058-5 / I-058-6 audit line: lot a leaves with int bounds inside its corner box, lot b leaves with bounds outside
     // it, lot c stays, lot d is the world lot (left out)
@@ -1420,7 +1422,7 @@ static void SelfCheckGate(DWORD svc, const Item* objItems, int nObj, const Item*
   int bad = 0; for (int i = 0; i < 4096; i++) { const float x = 1024.0f + (float)i * 0.1875f + u13 * (float)(i & 7); if (x + 256.0f < 2048.0f && !Exact(x, 256.0f)) bad++; }
   Chk(bad == 0, "inverse: every sampled value of [1024, 1792) + 256 is exact");
 }
-// §8.8.32 self-checks on fake memory: body kinds, pond buffer shift / overflow / rollback, sticker angle
+// §8.8.34 self-checks on fake memory: body kinds, pond buffer shift / overflow / rollback, sticker angle
 static int g_fakePondCalls, g_fakePondDx, g_fakePondDz;
 static int FakePondFix(DWORD, int dx, int dz) { g_fakePondCalls++; g_fakePondDx += dx; g_fakePondDz += dz; return 1; }
 static void Chk(bool ok, const char* what);
@@ -1880,7 +1882,7 @@ static void SelfCheckP2(Item* objItems, int nObj, Item* shItems, int nSh, Item* 
     g_stubsMapped = 0; Chk(Unmapped(0, 0, 0, list, sizeof list) == (int)(sizeof kUnmapped / sizeof kUnmapped[0]), "slide: static unmapped list counted");
     Chk(Unmapped(1, 1, 0, list, sizeof list) == (int)(sizeof kUnmapped / sizeof kUnmapped[0]) + 2 && strstr(list, "unknown kinds"), "slide: unknown bodies and ponds without their sites counted");
     g_stubsMapped = 1; Chk(Unmapped(0, 0, 0, list, sizeof list) == 0, "slide: nothing unmapped when the list is mapped");
-    { int inf = g_inferred; g_inferred = 0; Chk(Unmapped(0, 0, 2, list, sizeof list) == 0, "slide: stickers mapped (angle +0x40 not a slot, §8.8.32)");
+    { int inf = g_inferred; g_inferred = 0; Chk(Unmapped(0, 0, 2, list, sizeof list) == 0, "slide: stickers mapped (angle +0x40 not a slot, §8.8.34)");
       int (*pf)(DWORD, int, int) = g_pondFix; g_pondFix = FakePondFix; Chk(Unmapped(0, 3, 0, list, sizeof list) == 0, "slide: ponds mapped with their sites"); g_pondFix = pf; g_inferred = inf; }
     KnownCasesCheck();
     g_fakeFloods = 0;
@@ -2044,7 +2046,7 @@ static const struct { DWORD a; BYTE n; BYTE b[14]; const char* what; } kShapeGri
   { 0x00D38B08, 14, { 0x8B, 0x30, 0x33, 0xD2, 0x57, 0x8B, 0x79, 0x08, 0x8B, 0xC6, 0xF7, 0xF7, 0x8B, 0x49 }, "blocked find: key mod count +0x364, buckets +0x360" },
   { 0x00D38B1F, 13, { 0x74, 0x0B, 0x3B, 0x30, 0x74, 0x2E, 0x8B, 0x40, 0x08, 0x85, 0xC0, 0x75, 0xF5 }, "blocked find: key +0, next +8" },
   { 0x0066FC44, 13, { 0x8B, 0x49, 0x04, 0x8B, 0x7E, 0x08, 0x0F, 0xAF, 0xC8, 0x03, 0x4C, 0x24, 0x0C }, "G cell index z * width (+4) + x" },
-  // §8.8.30: EA's primitives for the erase of the dropped column and the rollback's insert (entries, 2026-12-04)
+  // §8.8.32: EA's primitives for the erase of the dropped column and the rollback's insert (entries, 2026-12-04)
   { 0x004E0E20, 8, { 0x8B, 0x4C, 0x24, 0x04, 0x8B, 0x51, 0x04, 0x85 }, "rbtree erase (node, anchor) cdecl" },
   { 0x004E0C40, 8, { 0x8B, 0x44, 0x24, 0x04, 0x8B, 0x4C, 0x24, 0x08 }, "rbtree insert (node, parent, anchor, side) cdecl" },
   { 0x004E3F90, 8, { 0x8B, 0x44, 0x24, 0x0C, 0x8B, 0x4C, 0x24, 0x04 }, "EA alloc (size, allocator, ...) cdecl" },
@@ -2055,7 +2057,7 @@ static const struct { DWORD a; BYTE n; BYTE b[14]; const char* what; } kShapeGri
   { 0x006704E6, 12, { 0x8B, 0x46, 0x40, 0x8D, 0x8E, 0xA0, 0x07, 0x00, 0x00, 0x89, 0x46, 0x18 }, "shoreline size +0x40 copied to G+0x18" },
 };
 static int g_gridShape;
-// §8.8.31: EA's whole-graph rebuild and its flag (Steam 1.67, capstone, 2026-12-04); a mismatch leaves g_eaRebuild NULL
+// §8.8.33: EA's whole-graph rebuild and its flag (Steam 1.67, capstone, 2026-12-04); a mismatch leaves g_eaRebuild NULL
 static const struct { DWORD a; BYTE n; BYTE b[14]; const char* what; } kShapeRebuild[] = {
   { 0x008349C0, 14, { 0x83, 0xEC, 0x50, 0x56, 0x8B, 0xF1, 0x80, 0xBE, 0x7C, 0x09, 0x00, 0x00, 0x00, 0x0F }, "rebuild entry: test RW+0x97C" },
   { 0x008349D3, 9, { 0x83, 0xBE, 0x64, 0x09, 0x00, 0x00, 0x00, 0x0F, 0x84 }, "rebuild: test RW+0x964" },
@@ -2376,7 +2378,7 @@ static int DrainImpl(int op) {
     Log("world quit P3: seam stash %d records (taken %ld, restored %ld, dropped %ld, undone %ld), shift (%d, %d), epoch %ld, R-6 rebuilds seen %ld, load resets %ld",
         g_nSeam, g_seamTaken, g_seamRestored, g_seamDropped, g_seamUndone, g_shift[0], g_shift[1], g_epoch, g_r6Seen, g_loadResets);
     SeamFreeAll("world quit"); g_shift[0] = g_shift[1] = 0; g_epoch = 0; g_fpSet = 0;
-    g_nPark = g_nParkLoad = 0;   // §8.8.35: parked ids belong to this world
+    g_nPark = g_nParkLoad = 0;   // §8.8.37: parked ids belong to this world
     if (g_r7On) { R7Counters("world quit"); R7Reset("world quit"); }
     TtCounters("world quit");
     R9Counters("world quit");
@@ -2451,7 +2453,7 @@ static Cost g_cost;
 // oneWay: 0 identity or round trip, 1 slide, 2 slide dry run (stops after the precheck)
 static int Session(int dx, int dz, int oneWay) {
   if (SplitWaitIdle() < 0) { Log("RESULT REFUSED split-r-pending: the last run's R-set did not finish in %.0f ms (main thread not running frames)", kCeilingMs); return -6; }
-  GkFree();   // §8.8.30: erase records live for one run
+  GkFree();   // §8.8.32: erase records live for one run
   RunState& r = g_r; memset(&r, 0, sizeof r); r.lastAtomic = -1; g_mis = 0; g_nSnap = 0; r.oneWay = oneWay;
   memset(&g_sc, 0, sizeof g_sc); g_holdMs = 0;
   const char* why = NULL;
@@ -2465,7 +2467,7 @@ static int Session(int dx, int dz, int oneWay) {
   else if (!rw || !RD(rw + 0x54 + 8)) why = "no-routing-graph";
   else if (!svc || !bit || !realm || !tree) why = "no-object-or-physics-service";
   if (why) { Log("RESULT REFUSED %s", why); return -1; }
-  // §8.8.31 (R-6): a pending whole-graph rebuild runs before anything of R or G is listed or snapshotted (it reallocates
+  // §8.8.33 (R-6): a pending whole-graph rebuild runs before anything of R or G is listed or snapshotted (it reallocates
   // R+8 / R+0xC and rebuilds G); the dry run only reports it
   if (oneWay == 1 && RebuildBeforeSlide(rw, wm) < 0) { Log("RESULT REFUSED routing-rebuild-pending: EA's whole-graph rebuild still pending (RW+0x97C set; safety net); nothing written"); return -12; }
   if (oneWay == 2 && *(volatile BYTE*)(DWORD_PTR)(rw + 0x97C)) Log("routing: whole-graph rebuild pending (RW+0x97C): the slide runs EA's rebuild first");
@@ -2495,7 +2497,7 @@ static int Session(int dx, int dz, int oneWay) {
   int nonRoot = 0, other = 0, attached = 0, otherBodies = 0;
   DWORD som = RD(kSomPP), lm = RD(kLocoPP), rn = RD(wm + 0x5C);
   r.rn = rn;
-  // R-7: terrain cells join T only with every key site on; the owner is read live from WM+0x58 (§8.8.33), 0 = vtable mismatch
+  // R-7: terrain cells join T only with every key site on; the owner is read live from WM+0x58 (§8.8.35), 0 = vtable mismatch
   DWORD cellOwner = g_r7On ? R7OwnerLive(wm) : 0;
   enum { W_O, W_P, W_L, W_C, W_V, W_TR, W_RD, W_PD, W_CE, W_M, W_N };
   static int s_hint[W_N];   // the last run's counts: the first walk fits
@@ -2582,7 +2584,7 @@ static int Session(int dx, int dz, int oneWay) {
   }
   Log("precheck: exact %d, inexact %d, caught on the way back %d, outside the window %d, physics root %g m, outside the root after the step %d",
       pr.exact, pr.inexact, pr.caught, pr.outside, root, rootOut);
-  { int bad = 0; DWORD first = 0;   // §8.8.32 safety net: a pond buffer the step would push past int16 quarter metres
+  { int bad = 0; DWORD first = 0;   // §8.8.34 safety net: a pond buffer the step would push past int16 quarter metres
     for (int i = 0; i < r.n[PS_T]; i++) { const Item& it = r.items[PS_T][i]; if (it.holder != H_POND || !In(win, RF(it.p + 0x230), RF(it.p + 0x234))) continue;
       if (!PondRangeOk(it.p, dx, dz)) { if (!bad++) first = it.p; } }
     if (bad) { Log("RESULT REFUSED pond-buffer-range: %d ponds would leave int16 quarter metres (first 0x%08lX; safety net); nothing written", bad, first); return -1; } }
@@ -2619,7 +2621,7 @@ static int Session(int dx, int dz, int oneWay) {
       return -9;
     }
     // R-6: a graph changed since the last slide was rebuilt by EA (the stash refers to records that are gone); a pending
-    // whole-graph rebuild already ran at the gate's start (§8.8.31)
+    // whole-graph rebuild already ran at the gate's start (§8.8.33)
     Fp fp = FpOf(R, w * h);
     if (g_fpSet && !FpSame(fp, g_fp)) {
       g_r6Seen++; g_fpSet = 0;
@@ -2627,7 +2629,7 @@ static int Session(int dx, int dz, int oneWay) {
       SeamFreeAll("stale after an EA rebuild (R-6)");
     }
     SeamScan(R, w, h, &r.seamBad0, &r.seamAlias);
-    // §8.8.30: G entries of the dropped column are erased in pass Rt (EA's primitives) and re-inserted by the rollback;
+    // §8.8.32: G entries of the dropped column are erased in pass Rt (EA's primitives) and re-inserted by the rollback;
     // the refusal stays only for maps of unexpected shape (a walk failed or a count differs from the size field)
     int gs = 0, gr = 0, gb = 0, gShape = r.G ? GkCount(r.G, w, h, dx / 32, dz / 32, dx / 4, dz / 4, &gs, &gr, &gb) : 0;
     Log("precheck slide P3: seam bounds scan bad %d, aliasing %d; seam stash %d; G keys %s, in the dropped column (erased in pass Rt): shoreline %d, reverse shoreline %d, blocked %d%s",
@@ -2696,7 +2698,7 @@ static int Session(int dx, int dz, int oneWay) {
   }
   if (oneWay) Log("slide: routing chunks cleared %d (entered column empty, colours flooded), camera velocities zeroed %d", r.cleared, r.velZeroed);
   bool ok = ran && !mis && drops == drops0 && !r.workerWoke;
-  int fb = 0;   // HoldFallback (docs/022 §8.8.28): the R-set runs before the commit, while the gate can still roll back
+  int fb = 0;   // HoldFallback (docs/022 §8.8.30): the R-set runs before the commit, while the gate can still roll back
   if (ok && g_split && g_holdFb) {
     g_rRes = 1; InterlockedExchange(&g_fbTrig, 0); g_rFromSim0 = g_rFromSim;
     InterlockedExchange(&g_rWait, 1); InterlockedExchange(&g_rq, 1);
@@ -2782,7 +2784,7 @@ static int RunImpl(int dx, int dz, int oneWay) {
     __try { r = Session(dx, dz, oneWay); }
     __except (Fault("gate", GetExceptionInformation())) { r = -99; Log("RESULT FAIL fault in the gate (damaged; do not save)"); }
     HoldRelease();
-    if (r == kFbRerun) {   // HoldFallback (docs/022 §8.8.28): rolled back clean; the same slide once more under HoldMain
+    if (r == kFbRerun) {   // HoldFallback (docs/022 §8.8.30): rolled back clean; the same slide once more under HoldMain
       const int fb = g_fbTrig;
       FreeRun(); R9Free();
       g_split = 0; g_holdMain = 1;
@@ -2902,7 +2904,7 @@ static void SelfCheckDrive(const Item* objItems, int nObj, const Win& w) {
   g_now = now0; g_frame = fr0; g_post = po0; g_sliceMs = sm0; g_fallbackMs = fb0; g_firstSliceMs = fs0;
 }
 
-// HoldFallback (docs/022 §8.8.28): case 0 no trigger; 1..5 ForceFallback=n; 6 a real R-from-sim call; 7 a real list change
+// HoldFallback (docs/022 §8.8.30): case 0 no trigger; 1..5 ForceFallback=n; 6 a real R-from-sim call; 7 a real list change
 // (a model erased after the first chunk). Each: the R-set ends with its trigger, the rollback puts every listed model back
 // to its gate value (the erased one is never written again), and pass V again under the hold (fake main thread) equals
 // the serial pass V. Then HoldFallback=0 with a writer that drops writes: damaged, as before.
@@ -3015,7 +3017,9 @@ static float __cdecl IcWindow(int i) {
   if (i == 6) return (float)g_epoch;
   if (i == 7) return (float)g_nSeam;
   if (i == 8) return g_stripBuild && g_terrainSlide ? 1.0f : 0.0f;   // R-9: the script half classifies leaving-strip lots
-  if (i == 9) return g_lotCells ? 1.0f : 0.0f;   // [Rebase] LotCells (docs/058 option C): the script half tests lot footprints
+  if (i == 9) return g_lotCells ? 1.0f : 0.0f;
+  if (i == 10) return (float)g_rdRegistry;   // §8.8.29 script half switches
+  if (i == 11) return (float)g_blackSkipMs;   // [Rebase] LotCells (docs/058 option C): the script half tests lot footprints
   if (!wm || !rw || i < 0 || i > 3) return 0.0f;
   int w = (int)RD(rw + 0x54), h = (int)RD(rw + 0x58);
   float ox = RF(wm + 0xB4), oz = RF(wm + 0xB8);
@@ -3034,7 +3038,7 @@ static int __cdecl IcStripHash(int x0, int z0, int x1, int z1, int ox, int oz) {
 }
 static int __cdecl IcWindowCheck(const void* key, u64 ticks, const void* wit) { char k[32], w[48]; Str(key, k, sizeof k); Str(wit, w, sizeof w); int r = 9; __try { r = WindowCheckImpl(k, ticks, w); } __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; } return r; }
 // window restore, test only (WindowRestore=1 and StripProve=1): the next window save writes this shift (rebase-wr.inl)
-// §8.8.35: op 0 clear the parked ids, 1 add id (count, -1 full), 2 the count the loaded save's sidecar named, 3 that
+// §8.8.37: op 0 clear the parked ids, 1 add id (count, -1 full), 2 the count the loaded save's sidecar named, 3 that
 // list's id at index id (0 past the end)
 static __int64 __cdecl IcParked(int op, u64 id) {
   if (op == 0) { g_nPark = 0; return 0; }
@@ -3070,6 +3074,8 @@ static DWORD WINAPI Boot(LPVOID) {
   g_terrainSlide = (int)GetPrivateProfileIntW(L"Rebase", L"TerrainSlide", 0, ini) == 1;
   g_stripBuild = (int)GetPrivateProfileIntW(L"Rebase", L"StripBuild", 0, ini) == 1;
   g_lotCells = (int)GetPrivateProfileIntW(L"Rebase", L"LotCells", 0, ini) == 1;
+  g_rdRegistry = (int)GetPrivateProfileIntW(L"Rebase", L"RdRegistry", 0, ini); if (g_rdRegistry < 0 || g_rdRegistry > 2) g_rdRegistry = 0;
+  g_blackSkipMs = (int)GetPrivateProfileIntW(L"Rebase", L"BlackLayerSkipMs", 0, ini); if (g_blackSkipMs < 0 || g_blackSkipMs > 1000) g_blackSkipMs = 0;
   g_holdMain = (int)GetPrivateProfileIntW(L"Rebase", L"HoldMain", 0, ini) == 1;
   g_offload = (int)GetPrivateProfileIntW(L"Rebase", L"Offload", 0, ini);
   g_split = (int)GetPrivateProfileIntW(L"Rebase", L"SplitRender", 0, ini) == 1;
@@ -3107,7 +3113,7 @@ static DWORD WINAPI Boot(LPVOID) {
   { int ps = 0; for (int i = 0; i < (int)(sizeof kPondSites / sizeof kPondSites[0]); i++) ps += Readable(kPondSites[i].a, kPondSites[i].n) && !memcmp((const void*)(DWORD_PTR)kPondSites[i].a, kPondSites[i].b, kPondSites[i].n);
     g_pondFix = ps == (int)(sizeof kPondSites / sizeof kPondSites[0]) ? EaPondFix : NULL;
     Log("ponds: follow-up sites %d/%d (%s)", ps, (int)(sizeof kPondSites / sizeof kPondSites[0]), g_pondFix ? "clamp, surface buffer and scene entry follow a slide" : "off: a one-way slide with ponds is refused"); }
-  g_gkAlloc = EaGkAlloc; g_gkFree = (void(__cdecl*)(DWORD))(DWORD_PTR)aEaFree; g_gkBlkErase = EaBlkErase; g_gkBlkInsert = EaBlkInsert;   // §8.8.30
+  g_gkAlloc = EaGkAlloc; g_gkFree = (void(__cdecl*)(DWORD))(DWORD_PTR)aEaFree; g_gkBlkErase = EaBlkErase; g_gkBlkInsert = EaBlkInsert;   // §8.8.32
   g_rcVt[0] = aAddRef; g_rcVt[1] = aRelease; g_rcVt[2] = (DWORD)(DWORD_PTR)RcDtor; g_rcVt[3] = aQuery; g_rcVt[4] = (DWORD)(DWORD_PTR)RcRun;
   g_rc.vt = g_rcVt; g_rc.ref = 1;                // our own reference: EA's Release never reaches 0
   g_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -3125,6 +3131,7 @@ static DWORD WINAPI Boot(LPVOID) {
         g_gridKeys && !g_gridShape ? ", off: shape" : "", r7, kR7N, g_cellKeys, g_inferred);
     if (g_terrainSlide && (!g_cellKeys || !g_gridKeys || !g_gridShape)) { Log("R-8 off: TerrainSlide=1 needs CellKeys=1 and GridKeys=1 (G shape %s); terrain tables not moved", g_gridShape ? "ok" : "bad"); g_terrainSlide = 0; }
     g_r7Sites = kR7N + (g_terrainSlide ? 1 : 0);   // R-8: site H joins the R-7 install (all eight or none)
+    Log("RdRegistry=%d BlackLayerSkipMs=%d (docs/022 §8.8.29: script Rd by the registry, black layer skipped under N ms)", g_rdRegistry, g_blackSkipMs);
     Log("LotCells=%d (docs/058: script R-9 pre-page by the lot footprint; the one-way test always tests it)", g_lotCells);
     Log("R-8: TerrainSlide=%d (terrain tables move on whole-cell steps; one-way slides stay refused: entered strip)", g_terrainSlide);
     R9Start();
