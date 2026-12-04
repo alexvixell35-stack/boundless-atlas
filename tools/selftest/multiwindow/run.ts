@@ -1,19 +1,91 @@
 // Offline self-check of multi-window MW-1 (slot packer, mods/atlas/src/MwSlotsCore.cs) and MW-3 (location tracker,
 // mods/atlas/src/MwTrackCore.cs), docs/049 §2-§6, docs/069: Q from world extents, packings for 1-8 locations, guard bands,
 // the merge-else-world-switch policy, a fuzz, the small-scale test-mode fit numbers, clustering with hysteresis, pockets,
-// tiers and dwell, the TestTier gate.
+// tiers and dwell, the TestTier gate. MW-4 (content pager per 64 m square, MwPageCore.cs; MwPageTest.cs), MW-5 (budget
+// controller, MwBudgetCore.cs; MwBudgetTest.cs), MW-8 (sidecar `slots`, MwSidecarCore.cs; MwSidecarTest.cs),
+// MW-10 first piece (InSameSlot, MwSameSlotCore.cs; MwSameSlotTest.cs).
+// Then mutation runs: each mutant of a core must compile and fail the check.
 //   node tools/selftest/multiwindow/run.ts
 // Windows-only by nature: the .NET Framework C# compiler (TS3_CSC names another).
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..', '..', '..');
 const CSC = process.env.TS3_CSC ?? 'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe';
 const out = join(ROOT, 'mods', 'atlas', 'out', 'selftest');
 mkdirSync(out, { recursive: true });
-const exe = join(out, 'multiwindow-test.exe');
 const src = join(ROOT, 'mods', 'atlas', 'src');
-execFileSync(CSC, ['/nologo', '/optimize+', '/platform:x86', '/langversion:5', '/warnaserror+', `/out:${exe}`,
-  join(import.meta.dirname, 'MwTest.cs'), join(src, 'MwSlotsCore.cs'), join(src, 'MwTrackCore.cs')], { stdio: 'inherit' });
+const tests = ['MwTest.cs', 'MwPageTest.cs', 'MwBudgetTest.cs', 'MwSidecarTest.cs', 'MwSameSlotTest.cs'].map(f => join(import.meta.dirname, f));
+const cores = ['MwSlotsCore.cs', 'MwTrackCore.cs', 'MwPageCore.cs', 'MwBudgetCore.cs', 'MwSidecarCore.cs', 'MwSameSlotCore.cs'];
+
+function build(exe: string, swap?: [string, string]) {
+  execFileSync(CSC, ['/nologo', '/optimize+', '/platform:x86', '/langversion:5', '/warnaserror+', `/out:${exe}`, ...tests,
+    ...cores.map(c => swap && swap[0] === c ? swap[1] : join(src, c))], { stdio: 'inherit' });
+}
+const exe = join(out, 'multiwindow-test.exe');
+build(exe);
 execFileSync(exe, [], { stdio: 'inherit' });
+
+// [core, from, to, what]: each `from` must occur exactly once in its core
+const mutants: [string, string, string, string][] = [
+  ['MwPageCore.cs', 'if (dist > rk) continue;', 'if (dist > w.R) continue;', 'hysteresis lost: kept = wanted'],
+  ['MwPageCore.cs', 'keep[k] = true;\n                                if (dist > w.R) continue;', 'keep[k] = true;', 'wanted out to R + 64 m'],
+  ['MwPageCore.cs', 'Class = dist <= kNearM ? 0 : 2', 'Class = 2', 'squares around a household Sim not first'],
+  ['MwPageCore.cs', 'Class = 1, Order = along + t * len', 'Class = 2, Order = along + t * len', 'corridor not ahead of the sides'],
+  ['MwPageCore.cs', 'if (w.Clip && !w.Rect.Has(sx, sz)) continue;', '', 'live rectangle not applied'],
+  ['MwPageCore.cs', 'return Compare(b, a); });', 'return Compare(a, b); });', 'drops nearest first'],
+  ['MwPageCore.cs', 'if (lots > 0 && lots + n > maxLots) break;\n                    lots += n; LotsLoaded += n; Loads++;', 'if (lots + n > maxLots) break;\n                    lots += n; LotsLoaded += n; Loads++;', 'a dense square stalls the queue'],
+  ['MwPageCore.cs', 'if (lots > 0 && lots + n > maxLots) break;\n                    lots += n; LotsDropped += n; Drops++;', 'lots += n; LotsDropped += n; Drops++;', 'drops ignore the budget'],
+  ['MwPageCore.cs', 'Get(x, z).WorldObjs.Add(id); WorldObjs++;', 'WorldObjs++;', 'world-lot objects in no square (G-569)'],
+  ['MwPageCore.cs', 'if (w.R <= 0f) { long pk = KeyAt(cx, cz); keep[pk] = true; want[pk] = new Pick { Key = pk }; continue; }', 'if (w.R <= 0f) continue;', 'a pocket wants nothing'],
+  ['MwBudgetCore.cs', 'LiveMB = Live();\n                if (Known && BudgetMB + Headroom < 0 && !Shrinkable()) Pressure = true;', 'LiveMB = Live(); HighWaterMB = LiveMB;\n                if (Known && BudgetMB + Headroom < 0 && !Shrinkable()) Pressure = true;', 'a shrink returns address space (G-572)'],
+  ['MwBudgetCore.cs', 'if (w.Tier < w.Required) w.Tier = w.Required;', '', 'required tier not served'],
+  ['MwBudgetCore.cs', 'BudgetMB - spent - charge > kGrowKeepMB)', 'BudgetMB - spent - charge > 0)', 'grow margin lost'],
+  ['MwBudgetCore.cs', 'if (inp.NowMs - mNegSince >= kShrinkAfterMs) Shrink(inp.NowMs);', 'Shrink(inp.NowMs);', 'shrink without the 10 s wait'],
+  ['MwBudgetCore.cs', 'if (!fresh && now - clock.LastStepMs < kStepGapMs) { Limited++; return false; }', '', 'two grow steps of a window within 20 s'],
+  ['MwBudgetCore.cs', 'if (now - pick.LastStepMs < kStepGapMs) { Limited++; return; }', '', 'two shrink steps of a window within 20 s'],
+  ['MwBudgetCore.cs', 'if (Known && !inp.Busy)', 'if (Known)', 'optional steps while Busy'],
+  ['MwBudgetCore.cs', 'BudgetMB = Known ? raw - (int)Math.Ceiling(PendingMB) : 0;', 'BudgetMB = Known ? raw : 0;', 'queued content not taken off B'],
+  ['MwBudgetCore.cs', 'return a.Tier != b.Tier ? a.Tier - b.Tier : a.Id - b.Id; });   // smallest first', 'return a.Tier != b.Tier ? b.Tier - a.Tier : a.Id - b.Id; });', 'largest secondary grows first'],
+  ['MwBudgetCore.cs', 'mb -= kSaveMarginMB;', '', 'save margin lost'],
+  ['MwBudgetCore.cs', 'Pressure = (Known && need > 0f && BudgetMB - need < 0) ||', 'Pressure =', 'pressure not reported for required growth'],
+  ['MwBudgetCore.cs', 'Pressure = (Known && need > 0f && BudgetMB - need < 0) ||', 'Pressure = (Known && BudgetMB - need < 0) ||', 'pressure while optional tiers can still shrink'],
+  ['MwBudgetCore.cs', 'if (Known && BudgetMB + Headroom < 0 && !Shrinkable()) Pressure = true;', '', 'no pressure when nothing optional is left'],
+  ['MwBudgetCore.cs', 'else if (cam != null && cam.Tier / 2 - RenderCutM > kRenderFloorM)', 'else if (cam != null && cam.Tier / 2 - RenderCutM > 0)', 'render radius below its floor'],
+  ['MwBudgetCore.cs', 'float charge = Math.Max(0f, Live() - HighWaterMB);\n                bool ok', 'float charge = Live() - CostMB(oldTier, w != null && w.Camera, Rate);\n                bool ok', 'regrowth under the mark charged again'],
+  ['MwSidecarCore.cs', 'if (f.Key != key) { r.Why = "another save\'s key"; return r; }', '', 'another save\'s sidecar accepted'],
+  ['MwSidecarCore.cs', 'if (f.Ticks != ticks) {', 'if (f.Ticks != ticks && ticks < 0) {', 'a stale sidecar accepted'],
+  ['MwSidecarCore.cs', 'if (!t.Has(sims[i].X, sims[i].Z))\n                    {', 'if (!t.Has(sims[i].X, sims[i].Z) && s == 0)\n                    {', 'a listed Sim outside its slot not damage'],
+  ['MwSidecarCore.cs', 'if (!sims[i].Placed) { r.Unplaced++; continue; }', '', 'an unplaced listed Sim counted as damage'],
+  ['MwSidecarCore.cs', 'if (t.Ax != 0 || t.Az != 0) return "slot " + t.Id + " has an offset but nothing moved"; continue;', 'continue;', 'offset without a move accepted'],
+  ['MwSidecarCore.cs', 'float g = MwSlotsCore.kGuardM;', 'float g = 0;', 'moved slots without a guard accepted'],
+  ['MwSidecarCore.cs', 'if (v != kVersion) { why = "version"; return null; }', '', 'another version read'],
+  ['MwSidecarCore.cs', 'if (!c.Lit("}") || c.I != c.S.Length) return null;', 'if (!c.Lit("}")) return null;', 'trailing text accepted'],
+  ['MwSidecarCore.cs', 'return x >= X0 && x < X1 && z >= Z0 && z < Z1;', 'return x >= X0 && x <= X1 && z >= Z0 && z <= Z1;', 'closed rectangle'],
+  ['MwSidecarCore.cs', 'if (t.X0 < lx || t.Z0 < lz || t.X1 > lx + qx * c || t.Z1 > lz + qz * c) return "slot " + t.Id + " outside Q";', '', 'a moved slot outside Q accepted'],
+  ['MwSidecarCore.cs', 'if (real > MwSlotsCore.kCap) return real + " locations over the cap";', '', 'over the cap accepted'],
+  ['MwSidecarCore.cs', 'foreach (ulong s in t.Sims) { if (sims.ContainsKey(s)) return "a Sim in two slots"; sims[s] = true; }', 'foreach (ulong s in t.Sims) sims[s] = true;', 'a Sim in two slots accepted'],
+  ['MwSidecarCore.cs', 'if (t.Has(sims[i].X, sims[i].Z) && (home == null || (home.Pocket && !t.Pocket))) home = t;', 'if (t.Has(sims[i].X, sims[i].Z) && home == null) home = t;', 'an unlisted Sim joins the pocket, not the location'],
+  ['MwSidecarCore.cs', 'return sims > kMaxSims || s.Length > kMaxChars ? null : s.ToString();', 'return s.ToString();', 'a line over the limits written'],
+  ['MwSameSlotCore.cs', 'if (t == null || t.N < 2) return true;', 'if (t == null || t.N < 1) return true;', 'a single window is filtered'],
+  ['MwSameSlotCore.cs', 'if (float.IsNaN(ax) || float.IsNaN(az) || float.IsNaN(bx) || float.IsNaN(bz)) return true;', '', 'an unknown position is filtered'],
+  ['MwSameSlotCore.cs', 'if (a && b) return true;', 'if (a || b) return true;', 'a slot sees outside itself'],
+  ['MwSameSlotCore.cs', 'return !any;', 'return false;', 'points outside every slot are separated'],
+  ['MwSameSlotCore.cs', 'any |= a || b;', '', 'a slot sees the space outside the windows'],
+  ['MwSameSlotCore.cs', 'mE = new Entry[n]; Array.Copy(e, mE, n);', 'mE = e;', 'the table follows the caller\'s buffer'],
+  ['MwSameSlotCore.cs', 'return x >= X0 && x < X1 && z >= Z0 && z < Z1;', 'return x >= X0 && x <= X1 && z >= Z0 && z <= Z1;', 'closed rectangle'],
+];
+let caught = 0;
+for (const [i, [core, from, to, what]] of mutants.entries()) {
+  const text = readFileSync(join(src, core), 'utf8').replace(/\r\n/g, '\n');  // patterns use \n; the working copy may be CRLF
+  if (text.split(from).length !== 2) throw new Error(`mutant ${i} (${what}): pattern not found exactly once in ${core}`);
+  const f = join(out, `${core.replace('.cs', '')}.m${i}.cs`), e = join(out, `multiwindow-m${i}.exe`);
+  writeFileSync(f, text.replace(from, to));
+  build(e, [core, f]);
+  let failed = false;
+  try { execFileSync(e, [], { stdio: 'pipe' }); } catch { failed = true; }
+  if (failed) caught++; else console.log(`MUTANT SURVIVED ${i}: ${what}`);
+}
+console.log(`multiwindow mutations: ${caught}/${mutants.length} caught`);
+if (caught !== mutants.length) process.exit(1);

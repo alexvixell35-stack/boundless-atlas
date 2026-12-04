@@ -26,7 +26,8 @@
 // outside the world, only with [Regions] SeedSave=1); handlers 10 loader A (drain parked proxies,
 // docs/023 §9.10.1), 15 park (docs/042: unpark before freeze releases its holds, park again after freeze held them
 // again, then the RG-3 placement file after a kNoError save), 20 freeze (release holds before, re-hold after), 30 rebase
-// (docs/022 §8.8.12: window sidecar after the save, Post only), 35 born
+// (docs/022 §8.8.12: window sidecar after the save, Post only), 32 multiwindow (docs/049 MW-8, [MultiWindow] Sidecar=1:
+// the slots sidecar after a kNoError save, Post only; its gate, also 32, only notes the save-as name and never refuses), 35 born
 // (docs/036: skipped-lot manifest, temp in Pre, commit in Post), 40 seed (seed sidecar after a kNoError save,
 // docs/361 §6.6, its Post runs first, right after EA's body; with SeedSave=1 also a Pre: transient generated households
 // promoted, relationship audit, docs/048 §4).

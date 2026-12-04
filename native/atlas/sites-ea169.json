@@ -4,11 +4,11 @@
  "to": "EA app 1.69.47 TS3.exe (PE 0x6707155C, size 0xEB5000 or 0xEB7000)",
  "method": "docs/034-ea169-site-map.md",
  "counts": {
-  "not-found": 63,
+  "not-found": 70,
   "verified-bytes": 4,
   "inferred-nearest": 15,
-  "inferred-bracketed": 49,
-  "verified-tool": 8,
+  "inferred-bracketed": 50,
+  "verified-tool": 9,
   "verified-tool-ref": 10
  },
  "sites": [
@@ -377,6 +377,19 @@
    "where": "native/atlas/rebase.cpp:711 on rebase-p1-1126"
   },
   {
+   "steam": "0x0068D130",
+   "ea169": "0x0068E720",
+   "status": "verified-tool",
+   "feature": "mw",
+   "label": "frustum plane test",
+   "evidence": "ts3native pair row",
+   "shapeStart": "0x0068D130",
+   "shapeSteam": "55 8B EC 83 E4 F0",
+   "steamBytes": "ok",
+   "shapeEa169Predicted": null,
+   "where": "native/atlas/multiwindow.cpp on feature/mw-next-1204"
+  },
+  {
    "steam": "0x00692720",
    "ea169": null,
    "status": "not-found",
@@ -390,6 +403,58 @@
    "where": "native/atlas/rebase.cpp:681 on rebase-p1-1126 ; native/atlas/rebase.cpp:690 on rebase-p1-1126"
   },
   {
+   "steam": "0x006E513D",
+   "ea169": null,
+   "status": "not-found",
+   "feature": "mw",
+   "label": "quadtree cull fetch (hook)",
+   "evidence": "below 0x006E4770 +0xDC0 (9CDh away), above 0x006EA260 +0xE10 (5123h away)",
+   "shapeStart": "0x006E513D",
+   "shapeSteam": "8B 0C B8 8D 94 24 C0 00 00 00",
+   "steamBytes": "ok",
+   "shapeEa169Predicted": null,
+   "where": "native/atlas/multiwindow.cpp on feature/mw-next-1204"
+  },
+  {
+   "steam": "0x006E582C",
+   "ea169": null,
+   "status": "not-found",
+   "feature": "mw",
+   "label": "quadtree cull next object",
+   "evidence": "below 0x006E4770 +0xDC0 (10BCh away), above 0x006EA260 +0xE10 (4A34h away)",
+   "shapeStart": "0x006E582C",
+   "shapeSteam": "8B 44 24 78 83 C0 04",
+   "steamBytes": "ok",
+   "shapeEa169Predicted": null,
+   "where": "native/atlas/multiwindow.cpp on feature/mw-next-1204"
+  },
+  {
+   "steam": "0x006E5A07",
+   "ea169": null,
+   "status": "not-found",
+   "feature": "mw",
+   "label": "linear cull layer-mask reject (hook)",
+   "evidence": "below 0x006E4770 +0xDC0 (1297h away), above 0x006EA260 +0xE10 (4859h away)",
+   "shapeStart": "0x006E5A07",
+   "shapeSteam": "0F 85 88 08 00 00",
+   "steamBytes": "ok",
+   "shapeEa169Predicted": null,
+   "where": "native/atlas/multiwindow.cpp on feature/mw-next-1204"
+  },
+  {
+   "steam": "0x006E6295",
+   "ea169": null,
+   "status": "not-found",
+   "feature": "mw",
+   "label": "linear cull next object",
+   "evidence": "below 0x006E4770 +0xDC0 (1B25h away), above 0x006EA260 +0xE10 (3FCBh away)",
+   "shapeStart": "0x006E6295",
+   "shapeSteam": "8B 8C 24 90 00 00 00",
+   "steamBytes": "ok",
+   "shapeEa169Predicted": null,
+   "where": "native/atlas/multiwindow.cpp on feature/mw-next-1204"
+  },
+  {
    "steam": "0x006E8340",
    "ea169": null,
    "status": "not-found",
@@ -401,6 +466,32 @@
    "steamBytes": null,
    "shapeEa169Predicted": null,
    "where": "native/atlas/atlas.cpp:33 on caw-roads-b7-1126,frozen-sim-1126,loader-a-1126,oop-plugin-1126,rebase-p1-1126,rings-fog-1126 ; native/atlas/atlas.cpp:37 on main"
+  },
+  {
+   "steam": "0x006FE978",
+   "ea169": null,
+   "status": "not-found",
+   "feature": "mw",
+   "label": "fog marker radius read (hook)",
+   "evidence": "below 0x006FA2DB +0xC20 (469Dh away), above 0x00703CB0 +0xCD0 (5338h away)",
+   "shapeStart": "0x006FE978",
+   "shapeSteam": "F3 0F 10 40 38",
+   "steamBytes": "ok",
+   "shapeEa169Predicted": null,
+   "where": "native/atlas/multiwindow.cpp on feature/mw-next-1204"
+  },
+  {
+   "steam": "0x006FEB74",
+   "ea169": null,
+   "status": "not-found",
+   "feature": "mw",
+   "label": "fog marker next",
+   "evidence": "below 0x006FA2DB +0xC20 (4899h away), above 0x00703CB0 +0xCD0 (513Ch away)",
+   "shapeStart": "0x006FEB74",
+   "shapeSteam": "8B 40 40 85 C0",
+   "steamBytes": "ok",
+   "shapeEa169Predicted": null,
+   "where": "native/atlas/multiwindow.cpp on feature/mw-next-1204"
   },
   {
    "steam": "0x00742A50",
@@ -466,6 +557,19 @@
    "steamBytes": "ok",
    "shapeEa169Predicted": "E8 87 CC 33 00  [rel@0 -> 0x00AC3680=0x00AC2DD0 (bracketed)]",
    "where": "native/atlas/rings.cpp:448 on main,main ; native/atlas/rings.cpp:447 on rings-fog-1126,rings-fog-1126"
+  },
+  {
+   "steam": "0x0078ABD3",
+   "ea169": "0x0078BD53",
+   "status": "inferred-bracketed",
+   "feature": "mw",
+   "label": "IsObjectOnScreen plane test call (hook)",
+   "evidence": "neighbours 0x0078A218 / 0x0078AE40 both +0x1180",
+   "shapeStart": "0x0078ABD3",
+   "shapeSteam": "E8 58 25 F0 FF",
+   "steamBytes": "ok",
+   "shapeEa169Predicted": null,
+   "where": "native/atlas/multiwindow.cpp on feature/mw-next-1204"
   },
   {
    "steam": "0x007CFC00",
@@ -1077,6 +1181,19 @@
    "steamBytes": "ok",
    "shapeEa169Predicted": null,
    "where": "native/atlas/rebase.cpp:734 on rebase-p1-1126"
+  },
+  {
+   "steam": "0x00980D50",
+   "ea169": null,
+   "status": "not-found",
+   "feature": "mw",
+   "label": "camera visibility helper entry (hook)",
+   "evidence": "below 0x0096B850 +0x580 (15500h away), above 0x0099C299 -0x2950 (1B549h away)",
+   "shapeStart": "0x00980D50",
+   "shapeSteam": "55 8B EC 83 E4 F0",
+   "steamBytes": "ok",
+   "shapeEa169Predicted": null,
+   "where": "native/atlas/multiwindow.cpp on feature/mw-next-1204"
   },
   {
    "steam": "0x00AB5130",
