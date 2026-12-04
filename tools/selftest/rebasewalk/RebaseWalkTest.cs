@@ -114,6 +114,7 @@ static class RebaseWalkTest
         Chk(Atlas.RebaseWalk.UseBlackLayer(true, false, 0, -1) && Atlas.RebaseWalk.UseBlackLayer(true, false, 33, -1) && Atlas.RebaseWalk.UseBlackLayer(true, false, 33, 40), "black: the HoldMain path keeps the black layer with NoBlackLayer");
         Chk(!Atlas.RebaseWalk.UseBlackLayer(true, false, 33, 20) && Atlas.RebaseWalk.UseBlackLayer(false, true, 0, 5) && !Atlas.RebaseWalk.UseBlackLayer(false, true, 33, 20), "black: off = BlackLayerSkipMs as before");
         Parking();
+        ParkTileRestore();
     }
 
     // §8.8.31 / §8.8.37 with §8.8.29: an entity the slide parks (dropped column, parked right before the native slide)
@@ -146,6 +147,56 @@ static class RebaseWalkTest
         Atlas.SlideParkCore.Shift(list, -32, 0);
         List<Atlas.SlideParkCore.Parked> due = Atlas.SlideParkCore.TakeDue(list, box);
         Chk(due.Count == 1 && due[0].X == 2040 && due[0].Z == 300 && list.Count == 0, "park: the record comes back inside the window at its position with the steps applied");
+    }
+
+    // [Rebase] ParkTileLocal: park, slides with a net step that is not the reverse of the parking step, restore; native and
+    // script land exactly on the tile-local record; a live object the parked one points at is never touched
+    static Atlas.RebaseWalk Slide(object[] roots, int dx, object parked)
+    {
+        Atlas.RebaseWalk w = New(0, dx); w.Record = true; w.AddRow("shift Fake.Holder.mPos");
+        if (parked != null) w.Parking = delegate(object r) { return r == parked; };
+        w.Run(roots, null, null);
+        if (w.Block() == null && w.Validate()) w.Apply();
+        return w;
+    }
+    static void ParkTileRestore()
+    {
+        Fake.Holder live = new Fake.Holder(); live.mPos = new Sims3.SimIFace.Vector3(1000, 0, 300);
+        Fake.Holder obj = new Fake.Holder(); obj.mPos = new Sims3.SimIFace.Vector3(2040, 0, 300); obj.mNext = live;
+        object[] roots = { live, obj };
+        float nativeX = 2040, nativeZ = 300;   // the object's native position (EA's), moved by the native gate only inside the window
+        int shift = 0;
+        float[] box = { 64, 2048, 64, 2048 };
+        List<Atlas.SlideParkCore.Parked> list = new List<Atlas.SlideParkCore.Parked>(), off = new List<Atlas.SlideParkCore.Parked>();
+        Atlas.SlideParkCore.Parked rec = new Atlas.SlideParkCore.Parked(1, 2040, 0, 300, obj);
+        Atlas.SlideParkCore.ToTile(rec, shift, 0);
+        Atlas.SlideParkCore.Add(list, rec);
+        Atlas.SlideParkCore.Add(off, new Atlas.SlideParkCore.Parked(2, 2040, 0, 300, obj));
+        Chk(rec.Tl && rec.Tx == 0 && rec.Tz == 0 && rec.Lx == 2040 && rec.Lz == 300, "park tile: the record at rest is tile (0, 0) + local (2040, 300)");
+        int[] steps = { 32, 64, -128 };   // net -32: not the reverse of the parking step
+        bool ok = true;
+        for (int k = 0; k < steps.Length; k++)
+        {
+            int dx = steps[k];
+            Atlas.RebaseWalk w = Slide(roots, dx, k == 0 ? obj : null);
+            ok &= w.Block() == null;
+            if (box[0] <= nativeX && nativeX < box[1]) nativeX += dx;   // the parking slide moves its items with the step
+            shift += dx;
+            Atlas.SlideParkCore.Shift(list, dx, 0, shift, 0); Atlas.SlideParkCore.Shift(off, dx, 0, shift, 0);
+            if (k < steps.Length - 1) ok &= Atlas.SlideParkCore.TakeDue(list, box).Count == 0;
+        }
+        Chk(ok && obj.mPos.x == 2072 && nativeX == 2072 && live.mPos.x == 968, "park tile: three slides (net -32), none refused; while parked the object stays at its parking-slide position");
+        Chk(off[0].X == list[0].X && off[0].Z == list[0].Z, "park tile: switch off (step carried) gives the same record as tile + local");
+        List<Atlas.SlideParkCore.Parked> due = Atlas.SlideParkCore.TakeDue(list, box);
+        int ddx = 0, ddz = 0;
+        Chk(due.Count == 1 && due[0].X == 2008 && Atlas.SlideParkCore.Step(due[0], nativeX, nativeZ, out ddx, out ddz) && ddx == -64 && ddz == 0, "park tile: back inside the window at 2008, step (-64, 0) from the native position");
+        // restore: an Rd walk of that one root in its own frame, every other live object skipped, then the native move
+        Atlas.RebaseWalk m = new Atlas.RebaseWalk(); m.AddRow("shift Fake.Holder.mPos");
+        m.X0 = box[0] - ddx; m.X1 = box[1] - ddx; m.Z0 = box[2] - ddz; m.Z1 = box[3] - ddz; m.Dx = ddx; m.Dz = ddz; m.Mode = 0; m.Record = true;
+        List<object> others = new List<object>(roots); others.Remove(obj); m.Skip(others);
+        m.Run(new object[] { obj }, null, null);
+        int moved = m.Apply(); nativeX = due[0].X; nativeZ = due[0].Z;
+        Chk(moved == 1 && obj.mPos.x == 2008 && obj.mPos.z == 300 && nativeX == 2008 && live.mPos.x == 968, "park tile: restored exactly at 2040 + 32 + 64 - 128 = 2008, native and script; the live object untouched");
     }
 
     static int Main(string[] args)
