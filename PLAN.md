@@ -157,8 +157,11 @@ needs the Rd walk time in its `cost:` line. Switches:
 G-720 fixed (far description `Put` / `GetCopy` and the long-route NPC set bounded script arrays by the pad word at +12; EA's
 Mono keeps max_length at +8: both features could not work in the game); G-547 seed save gate reads the terrain extents at
 each save (no fixed 8193 m box); G-542 seed sidecar records the looks pool hash (file version 2, a swapped pool is refused);
-LR-6a corridor calls + leg rule + probe (`[LongRoute] Legs=0`, docs/046 §4.10). Next: the s3 queues `atlas-far-desc-1126`
-and `atlas-seed2-*` on a build with these fixes, the probe job T-L5a on `AtlasSlide4096`, then the LR-6 driver.
+LR-6a corridor calls + leg rule + probe (`[LongRoute] Legs=0`, docs/046 §4.10); LR-6b explicit-trip driver (`[LongRoute]
+Drive=0`, EA's go-here per leg, docs/046 §4.11); G-252 the seed pre-save strip takes only ids created this session, id
+census line at load. Start line `fd=3 lr=3`. Next: the s3 queues `atlas-far-desc-1126` and `atlas-seed2-*` on a build
+with these fixes (47 s3 queue files pin `fd=2 lr=1`), the probe job T-L5a and the trip job T-L5 on `AtlasSlide4096`, then
+the funnel hook of LR-6.
 
 0u. Straddling objects and lots built 2026-12-04 (docs/022 §8.8.44, branch `bugfix/straddle-objects-1204`, `RB_VERSION` 18, no
 switch: inside `rebase slide` only; closes I-022-153): every holder (shapes, scene models, UH-7 route points, UH-8 footprint

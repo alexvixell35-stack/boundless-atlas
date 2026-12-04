@@ -16,14 +16,18 @@ Tags: **[verified]** = shown by a tool run or a source named here; **[inferred]*
 | 3 | 0fb3aad | **G-720** (new, found here): `fardesc.cpp` `FdArr` and `longroute.cpp` `IcLrNpcSet` bounded script arrays by the word at `+12`; EA's Mono 1.2.3.1 keeps max_length at `+8`. Far description `Put` / `GetCopy` and the long-route NPC set could not work in the game. Also: the far description client check links again | none | `test-longroute` 103; `native/atlas-oop/test/fd.ps1` unit 153 + client 45; old read fails 3 and 31 |
 | 4 | 04ea011 | **LR-6a** corridor calls (`LegsOn`, `Route`, `Store`, `StoreLoad`), the pure leg rule `LongRouteCore.Pick`, harness probe `LongRouteLegs` (docs/046 §4.10) | `[LongRoute] Legs=0` (new, default off, needs `[PagedLots] Oop=1`) | `tools/selftest/longroute` 34 checks, 15 / 15 mutants; `test-longroute` 120 (17 new) |
 
-Version read-backs: start line `fd=3 lr=2` (was `fd=2 lr=1`), SeedSims `0.2.1-seed3` (was `0.2.0-seed2`), seed
+| 5 | a988885 | **G-252** the seed pre-save strip takes only ids a create of this session set (bit 0 alone no longer decides); id census line at load | none new (`SeedSave`, default 0) | `tools/selftest/seedsims`: +3 checks, 2 mutants (11 / 11 in all) |
+| 6 | b2d14c1 | **LR-6b** trip driver for explicit trips: `LongRouteLegs.Go`, pure rule `LongRouteDriveCore.Next`, EA's go-here per leg (docs/046 §4.11) | `[LongRoute] Drive=0` (new, default off, needs `Legs=1`) | `tools/selftest/longroute` 55 checks, 24 / 24 mutants; `test-longroute` 121 |
+
+Version read-backs: start line `fd=3 lr=3` (was `fd=2 lr=1`), SeedSims `0.2.1-seed3` (was `0.2.0-seed2`), seed
 sidecar `"atlasSeed":2,"min":1`. Queue rules that pin the old values change at the repin.
 
 ### 1.1 G-720 in short
 
 - Evidence for `+8` [verified]: `native/atlas/rebase-rddirty.inl` "Mono spans" (`0xE6F5A0` / `0xE6F5D0`, 4-byte object
   header), docs/022 §8.8.46, sims3-modernization `monohost-jit.cpp` and `autshadow-run.cpp`. `fardesc.cpp` itself read
-  strings with the 4-byte header and arrays with an 8-byte one.
+  strings with the 4-byte header and arrays with an 8-byte one. Independent (coordinator, 2026-12-04):
+  sims3-modernization `native/ts3native/monojit.cpp:925,969`, the JIT that runs live, reads max_length at `+8`, data `+0x10`.
 - Effect with the pad word at 0 [inferred: Mono clears a new array]: every far description `Put` answered 2 and every
   `GetCopy` -1; every NPC set of one or more ids answered -1, so `Guard=1` refused nobody. Fail-safe, but both features
   were dead. With a pad that is not 0, `GetCopy` could write past a short `byte[]` in the Mono heap.
@@ -47,8 +51,8 @@ Size: S under 1 h, M 1-4 h, L over 4 h, J a game or CAW job only. Status as of t
 | Id | What | Size | Status |
 |---|---|---|---|
 | G-720 | script array bound at `+12` (NPC set) | S | **fixed here**, game proof left |
-| G-721 | LR-6a open points: window origin sign, `kReachedM` 4 m, store folder, the driver | J + L | **LR-6a built here**; rest open |
-| LR-6 | leg driver: who gets legs, leg loop, H-2 hold, failure pass-through | L (5-8 h) | open, after probe job T-L5a |
+| G-721 | LR-6 open points: window origin sign, `kReachedM` 4 m, store folder | J | **LR-6a and LR-6b built here**; game proof left |
+| LR-6 rest | the funnel hook on EA's own route requests (docs/046 §3.2 option A: Mono swaps on 47 funnels), an alternative entrance after a failed leg, the H-2 hold | L (4-6 h) | open; explicit trips work without it (`Drive=1`) |
 | LR-3 | tile enter / leave in the slide | L | open; waits for rebase P3 in the game (slide lane) |
 | LR-7, LR-8 | car legs, far-Sim arrival times | L each | open |
 | G-493 | band width of the closest-waypoint gather `0x654790` per try | S (static, needs the exe copy) | open |
@@ -79,9 +83,9 @@ Size: S under 1 h, M 1-4 h, L over 4 h, J a game or CAW job only. Status as of t
 | G-542 | looks pool hash not recorded | S | **built here**, game check left |
 | G-548 | save matrix: autosave, save-as, no-mod load of a promoted household | S + 3 J | open (queue rows, §3) |
 | G-543 | career level not set at create | M | open (needs EA's promotion path read for draws) |
-| G-546 | `SeedSims.Virtual` has no caller | S | open, blocked on the s3 docs/359 hook |
-| G-247 | where EA and NRaas story progression pick empty lots | M (static) | open |
-| G-252 | ids in shipped worlds have bit 0 clear | S (static) | open |
+| G-546 | `SeedSims.Virtual` has no caller | M | open: `FarDesc.FindHook` is a place for it, but `Virtual` sweeps every slot per call, so it needs an id index first (register note) |
+| G-247 | where EA and NRaas story progression pick empty lots | M (static) | **part read here**: EA's `CreateHousehold` uses only habitable shell lots as virtual homes, never an empty lot [verified]; other `Lot.MoveIn` callers and NRaas left; finding in §5 q6 |
+| G-252 | ids in shipped worlds have bit 0 clear | S (static) | **hardened here** (the strip no longer depends on it); the census line answers it in the next seed job |
 | G-544, G-545, G-059, G-248, G-249, G-250 | aging vs `G`, inbound references, costs, evict timing | J | open (P3 / P4 queues) |
 | G-246, G-253 | s3 merges (`OnSimThread`, `MakeUniqueId` detour) | - | s3 side |
 
@@ -93,7 +97,7 @@ Size: S under 1 h, M 1-4 h, L over 4 h, J a game or CAW job only. Status as of t
 | G-650, G-652 | quit reset; lookups in travel and load | J | open; the queue could not have passed before G-720 |
 | G-653 | `Enable=1` still stands down until a soak with `mhEvictLeft` 0 | J (soak) | open |
 | G-520, G-522, G-526 | bytes per description, size of R, materialise cost | J (D0) | open |
-| G-523, G-524 | full a / b / c walker table; class (b) predicates | M (static CSV) | open |
+| G-523, G-524 | full a / b / c walker table; class (b) predicates | M | G-523 was stale: MH-1 is built (`docs/data/mh1-enumerators.csv`, 519 sites, 195 read, 324 by rule); left: the manual read of the 324, which needs the local decompile (not in this checkout) |
 | G-525 | NRaas StoryProgression | M | stand-down rule is in (`FarDesc.NraasSp`); census hook open |
 | G-521, G-651 | Boehm growth rule; stuck host | S | open (nice to know) |
 | OOP G-055..G-058, G-235..G-245 | Apex PRs #157 / #158, restart host, install step, refuse-save hook | J / upstream | open, not offline work |
@@ -118,21 +122,38 @@ Size: S under 1 h, M 1-4 h, L over 4 h, J a game or CAW job only. Status as of t
    region (1,0) to one in region (1,1): `found=1`, a hop at the road gate (3169, 2048), `leg=leg` or `edge`; after a
    +z slide the probe line shows the moved window origin and the next hop. This settles G-721 points 1 and 2.
 
+7. **G-252:** any seed job on a fresh Sunset Valley and Bridgeport save: `atlas:seed ids world=.. ids=N odd=0`. With
+   `SeedSave=1` and a dead relative in the family tree: `relStripped` 0 after a save.
+8. **LR-6b, job T-L5** on `AtlasSlide4096` with `Drive=1` (after T-L5a): `LongRouteLegs.GoSelected` to a spot in region
+   (1,1) from region (1,0): `drive push ... leg` lines, a slide, more pushes, `drive end ... why=arrived`. Second run with
+   the go-here cancelled by hand: `why=leg-ended-short`, no further push. An NPC: `Go` answers `npc`.
+
+### 3.1 Queue rules that pin the old start-line values (other repo)
+
+None in this repo (`tools/`, `docs/release`: no match). In sims3-modernization `tools/harness/queues/` 47 queue files
+pin `fd=2 lr=1` inside their start-line rule (`... heights=1 fd=2 lr=1 built ...`); they also pin the staged build the
+rule was written for, so they keep passing until a queue is repinned to a build with these commits. At that repin the
+rule becomes `fd=3 lr=3`. Files (all `atlas-*.json`): every Atlas queue since 2026-11-27, among them
+`atlas-far-desc-1126`, `atlas-4096-release-1127`, `atlas-knowncases-rerun*-1204`, `atlas-lazyslide-pond*-1204`; list
+them with `grep -l "fd=2 lr=1" tools/harness/queues/*.json`. No queue pins `0.2.0-seed2` (the two `atlas-seed2-*`
+queues only carry `seed2` in their names and mod-set paths). `tools/log-formats.ts diff` does not see this: it matches
+formats, not values.
+
 ## 4. Gates (this branch head)
 
-Run at 04ea011 (plus the docs of this handoff), `S3M_ROOT` = a sims3-modernization checkout with `game-copy/assemblies`.
+Run at b2d14c1 (plus the docs of this handoff), `S3M_ROOT` = a sims3-modernization checkout with `game-copy/assemblies`.
 Last line of each:
 
 | Gate | Result |
 |---|---|
-| native `native/atlas/build.cmd` (`/W4 /WX`) | `built ...\atlas.asi (page core 0x8185382E, commit 04ea011+dirty)` (dirty = this doc) |
-| managed `node tools/build-mod.ts` | `built ...\atlas.package (680523 bytes, ...)` |
-| `tools/selftest/*` (22 folders) | all rc 0: decodeahead 32, fardesc 142, fog 59, freeze 206, guard 12, houseboat 36 / 36 mutants, **longroute 34 + 15 / 15 mutants**, lotseam 31, multiwindow 65, pageset 39, park 65, predict 57, readable 9, ready 115, rebasewalk 147, routeaware 55, savebracket 24, seedbind 10, **seedsims 54,594 + 9 / 9 mutants**, slidepark 31, terrainopt (driver builds) |
-| `native/atlas/test-*` (7 folders) | all rc 0: heights 96, **longroute `PASS: 120 checks, 0 failed`**, paint 24, pixels 60, predict 26, tilelocal 12, tiles 24 |
+| native `native/atlas/build.cmd` (`/W4 /WX`) | `built ...\atlas.asi (page core 0x8185382E, commit b2d14c1+dirty)` (dirty = this doc) |
+| managed `node tools/build-mod.ts` | `built ...\atlas.package (685723 bytes, ...)` |
+| `tools/selftest/*` (22 folders) | all rc 0: decodeahead 32, fardesc 142, fog 59, freeze 206, guard 12, houseboat 36 / 36 mutants, **longroute 55 + 24 / 24 mutants**, lotseam 31, multiwindow 65, pageset 39, park 65, predict 57, readable 9, ready 115, rebasewalk 147, routeaware 55, savebracket 24, seedbind 10, **seedsims 54,597 + 11 / 11 mutants**, slidepark 31, terrainopt (driver builds) |
+| `native/atlas/test-*` (7 folders) | all rc 0: heights 96, **longroute `PASS: 121 checks, 0 failed`**, paint 24, pixels 60, predict 26, tilelocal 12, tiles 24 |
 | `native/atlas-oop/test/fd.ps1` | `all far description store checks passed` (unit 153, client 45). On origin/main this script does not link (`AtlasLogV`), fixed in 0fb3aad |
 | `node tools/icall-guard-check.ts` | `icall-guard: PASS (every internal call guarded)`; `--self-check` PASS (20 cases) |
 | `node tools/selfcheck-standdown-check.ts` | `selfcheck-standdown-check: PASS (10 sites, 0 bad)`; `--self-check` PASS (10 checks) |
-| `node tools/log-formats.ts diff ref:origin/main root:.` | `queue rules: 2987 required extraAsi log rules scanned, 0 break with the new formats` (+10 formats added, 0 removed, 0 changed) |
+| `node tools/log-formats.ts diff ref:origin/main root:.` | `queue rules: 2987 required extraAsi log rules scanned, 0 break with the new formats` (+17 formats added, 0 removed, 0 changed) |
 | `rundll32 atlas.asi,AtlasSelfCheckScope` (meta) | **FAIL, same line as on origin/main c282d1a** (§1.2): `atlas:selfscope meta: FAIL (6 checks, 1 failed; 15 self-checks ran, 1108 guarded globals, 591 driven restores, 4 leaks, first g_r9d14)`. The rebase self-check inside it: `PASS (1038 checks, 0 failed)` |
 
 Not run: any game or CAW job; the x64 `native/atlas-oop/test/run.ps1` round trip (needs the Apex fork checkout); `tools/*.ts`
@@ -146,5 +167,10 @@ tool self-checks outside this area.
    merge if needed (G-720 is named in comments of `fardesc.cpp`, `longroute.cpp`, `test-longroute/longroute.cpp` and
    `atlas-oop/test/fdclient.cpp`).
 3. **Selfscope meta FAIL on main** (§1.2): who owns `g_r9d14`?
-4. **LR-6 driver:** build it before the 12-10 release, or after (the release config has no `[LongRoute]` switch on)?
+4. **LR-6:** the explicit-trip driver is in behind `Drive=0`. Is the funnel hook on EA's own route requests wanted
+   before 12-10? Without it nothing starts a trip by itself.
 5. **Non-household FZ-1** (docs/042 §15): still wanted now that multi-window gives every household location a window?
+   Not started, by decision of the coordinator (2026-12-04): it stays a question.
+6. **Seed slots on shell lots (G-247):** should a lot whose residents are all virtual (`VirtualSlotsFilled` above 0, no
+   `LotHome` household) stop being a seed slot? It changes the slot list and so the population hash of worlds with
+   high-rises.

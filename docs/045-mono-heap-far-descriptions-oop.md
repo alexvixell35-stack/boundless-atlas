@@ -401,7 +401,7 @@ after ~2 s with both puts replayed) and `run.ts` (74 checks: lookup gate in trav
 `fardesc.cpp` `FdArr` checked a script `byte[]` against the word at `+12`, the Mono 2.x layout (marked inferred in the
 source). EA's Mono 1.2.3.1 has a 4-byte object header: an array is vtable, bounds `+4`, max_length `+8`, pad, data
 `+16` [verified: `rebase-rddirty.inl` "Mono spans" (`0xE6F5A0` / `0xE6F5D0`), docs/022 §8.8.46, s3 `monohost-jit.cpp`
-and `autshadow-run.cpp`]; `FdStr` in the same file already used the 4-byte header for strings. So the bound was the pad
+and `autshadow-run.cpp`; independent: s3 `native/ts3native/monojit.cpp:925,969`, the JIT that runs live in the game]; `FdStr` in the same file already used the 4-byte header for strings. So the bound was the pad
 word. With the pad at 0 [inferred: Mono clears a new array] every `Put` answered 2 and every `GetCopy` -1: no
 description could be stored or read back in the game. With a pad that is not 0, `GetCopy` could write past a short
 array in the Mono heap. Not seen before because the store never ran in the game and the offline fakes used the same
