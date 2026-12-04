@@ -13,6 +13,11 @@
 // it. Before the first destroy every object of the lot is checked one by one. [Experimental] HouseholdToo never
 // applies: this is a destroy and a recreate.
 //
+// Page set (PageSetCore, option B of docs/handoff/p1-inventory-page-set-1204.md): the page holds the native lot vector;
+// everything else is a token. Inventory contents of a paged container and slotted children outside the vector stay
+// live: the drop detaches them before it destroys their container, page-in reattaches the same objects. Household and
+// unknown-scope objects (a Sim's inventory, Sim-held objects) are never paged, detached or reattached.
+//
 // A step that leaves the world in an unknown state (a native fault, EA's save cycle left open, a page-in that
 // created part of a lot, unresolved tokens) sets the damaged flag: every later command is refused and the harness
 // entry points fail, so a test never goes on to save that session.
@@ -22,6 +27,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Sims3.Gameplay;
 using Sims3.Gameplay.Abstracts;
 using Sims3.Gameplay.Actors;
 using Sims3.Gameplay.ActorSystems;
@@ -477,7 +483,7 @@ namespace Atlas
             else if (sStage == kIn) sStage = kInReloaded;
             // docs/031 §7: the statics map holds strong refs to the world's objects; rebuilt on the next page-out (BuildStatics)
             if (sStatics != null) Say("p1: world quit, statics map dropped (" + sStatics.Count + " entries)");
-            sStatics = null; sBefore = null; sQueued = null; sBusy = false; sTokenClass = null; sTokenObject = null; sTokenDesc = null; sTokenHousehold = null; PageMarshaler.sMissing.Clear();
+            sStatics = null; sBefore = null; sQueued = null; sBusy = false; sTokenClass = null; sTokenObject = null; sTokenDesc = null; sTokenHousehold = null; sKept = null; sKeptLayout = null; PageMarshaler.sMissing.Clear();
             Born.WorldQuit();
         }
 
@@ -780,25 +786,9 @@ namespace Atlas
                 }
                 if (g.ItemComp != null && g.ItemComp.InventoryParent != null && g.ItemComp.InventoryParent.Owner is Sim) return at + "in a Sim's inventory";
             }
-            return PageSetGap(lot, ids);
-        }
-
-        // Seed writes every non-Sim object whose LotCurrent is the lot into the page, but drop, census and the id clash
-        // guard only know the native lot vector. An object in the first set and not the second (2026-12-04 SV dense lot:
-        // inventory contents suspected; verify found 2 extra objects and ErrorTrap found bookshelf inventories holding
-        // windows and a fridge) is paged in again while it still lives: never page such a lot.
-        static string PageSetGap(Lot lot, List<ulong> ids)
-        {
-            Dictionary<ulong, bool> vec = new Dictionary<ulong, bool>();
-            foreach (ulong id in ids) vec[id] = true;
-            int n = 0; StringBuilder first = new StringBuilder();
-            foreach (GameObject o in Sims3.Gameplay.Queries.GetObjects<GameObject>())
-            {
-                if (o == null || o.HasBeenDestroyed || o is Sim || o.LotCurrent != lot || vec.ContainsKey(o.ObjectId.Value)) continue; // same test as Seed
-                if (n++ < 4) first.Append(n == 1 ? "" : ", ").Append(o.GetType().Name).Append(' ').Append(o.ObjectId.Value.ToString("X16"))
-                    .Append(o.Parent != null ? " parent " + o.Parent.GetType().Name : "").Append(o.ItemComp != null && o.ItemComp.InventoryParent != null ? " in an inventory" : "");
-            }
-            return n == 0 ? null : n + " objects of the lot are outside the native lot vector (" + first + "): the page would hold them, the drop would not remove them";
+            // objects outside the vector (inventory contents, 2026-12-04 SV dense lot) are no reason to refuse: the page set
+            // (PageSetCore) keeps them live and reattaches them
+            return null;
         }
 
         // distance from a point to the lot: with [PagedLots] LotRect=1 (docs/058 G-666) to the nearest point of the lot
@@ -935,6 +925,179 @@ namespace Atlas
             return h;
         }
 
+        // ---- page set (PageSetCore, docs/handoff/p1-inventory-page-set-1204.md option B) ----
+
+        // one kept-live object of the page out: its paged container (inventory) or slot parent, and the slot
+        sealed class Kept { public ulong Container; public GameObject Item; public int Kind; public uint Slot; }
+        static List<Kept> sKept;                // kept-live objects of the last page-out
+        static List<string> sKeptLayout;        // PageSetCore.Slot lines of every paged container holding a kept item, at page-out
+        static FieldInfo sItemsField;           // Inventory.mItems: the drop swaps in an empty one so EA's dispose destroys no kept item
+
+        // The page set of the lot now. vector = the native lot vector ids; null = refused (why says why).
+        static Dictionary<ulong, int> PageSet(List<ulong> vector, List<Kept> kept, out string why)
+        {
+            why = null;
+            Dictionary<ulong, bool> vec = new Dictionary<ulong, bool>();
+            foreach (ulong id in vector) vec[id] = true;
+            Dictionary<ulong, PageNode> nodes = new Dictionary<ulong, PageNode>();
+            Dictionary<ulong, GameObject> objs = new Dictionary<ulong, GameObject>();
+            foreach (GameObject o in Sims3.Gameplay.Queries.GetObjects<GameObject>())
+            {
+                if (o == null || o.HasBeenDestroyed) continue;
+                ulong id = o.ObjectId.Value;
+                PageNode n = new PageNode(); n.InVector = vec.ContainsKey(id); n.IsSim = o is Sim;
+                Inventory inv = o.ItemComp != null ? o.ItemComp.InventoryParent : null;
+                if (inv != null) n.InvOwner = inv.Owner != null ? inv.Owner.ObjectId.Value : ulong.MaxValue; // no owner: unknown scope
+                else if (o.InInventory) n.InvOwner = ulong.MaxValue; // no item component: a household's shared inventory (Destroy's own test), unknown scope
+                IGameObject p = o.Parent;
+                if (p != null) n.Parent = p.ObjectId.Value;
+                nodes[id] = n; objs[id] = o;
+            }
+            Dictionary<ulong, int> kinds = PageSetCore.ClassifyAll(nodes);
+            foreach (KeyValuePair<ulong, int> e in kinds)
+            {
+                if (e.Value != PageSetCore.kKeptInventory && e.Value != PageSetCore.kKeptSlotted) continue;
+                PageNode n = nodes[e.Key];
+                Kept k = new Kept(); k.Item = objs[e.Key]; k.Kind = e.Value; k.Container = e.Value == PageSetCore.kKeptInventory ? n.InvOwner : n.Parent;
+                if (e.Value == PageSetCore.kKeptSlotted)
+                {
+                    // EA's Destroy cascades over containment slots; re-slotting after page-in needs the slot's name
+                    bool found = false;
+                    foreach (Slot s in Slots.GetContainmentSlotNames(new ObjectGuid(k.Container)))
+                        foreach (ObjectGuid c in Slots.GetChildren(new ObjectGuid(k.Container), s))
+                            if (c.Value == e.Key) { k.Slot = (uint)s; found = true; }
+                    if (!found) { why = "object " + e.Key.ToString("X16") + " (" + k.Item.GetType().Name + ") is parented to a paged object on no containment slot (unknown scope)"; return null; }
+                }
+                kept.Add(k);
+            }
+            // EA's dispose destroys whatever a paged container's inventory lists: each entry must be paged or kept (an item the
+            // rule calls household or unknown, e.g. one without an item component, would die with its container)
+            foreach (ulong id in vector)
+            {
+                GameObject g; Inventory inv;
+                if (!objs.TryGetValue(id, out g) || (inv = g.Inventory) == null) continue;
+                foreach (InventoryStack s in inv.InventoryItems.Values)
+                    if (s != null && s.List != null)
+                        foreach (InventoryItem it in s.List)
+                        {
+                            int kind;
+                            ulong item = it == null || it.Object == null ? 0UL : it.Object.ObjectId.Value;
+                            if (item != 0 && kinds.TryGetValue(item, out kind) && (kind == PageSetCore.kPaged || kind == PageSetCore.kKeptInventory)) continue;
+                            why = "object " + item.ToString("X16") + " in the inventory of paged " + g.GetType().Name + " " + id.ToString("X16") + " is " + (item == 0 ? "empty" : kinds.ContainsKey(item) ? PageSetCore.kNames[kinds[item]] : "not a live object") + " (unknown scope)";
+                            return null;
+                        }
+            }
+            return kinds;
+        }
+
+        // every slot of every paged container that holds a kept inventory item, sorted
+        static List<string> Layout(List<Kept> kept)
+        {
+            List<string> lines = new List<string>();
+            Dictionary<ulong, bool> done = new Dictionary<ulong, bool>();
+            foreach (Kept k in kept)
+            {
+                if (k.Kind != PageSetCore.kKeptInventory || done.ContainsKey(k.Container)) continue;
+                done[k.Container] = true;
+                Inventory inv = ContainerInventory(k.Container);
+                if (inv == null) { lines.Add(k.Container.ToString("X16") + ":<no inventory>"); continue; }
+                foreach (KeyValuePair<uint, InventoryStack> e in inv.InventoryItems)
+                {
+                    int i = 0;
+                    if (e.Value != null && e.Value.List != null)
+                        foreach (InventoryItem it in e.Value.List) { lines.Add(PageSetCore.Slot(k.Container, e.Key, i++, it == null || it.Object == null ? 0UL : it.Object.ObjectId.Value)); }
+                }
+            }
+            lines.Sort(string.CompareOrdinal);
+            return lines;
+        }
+
+        static GameObject Obj(ulong id)
+        {
+            IScriptProxy p = Simulator.GetProxy(new ObjectGuid(id));
+            GameObject g = p == null ? null : p.Target as GameObject;
+            return g == null || g.HasBeenDestroyed ? null : g;
+        }
+
+        static Inventory ContainerInventory(ulong id) { GameObject g = Obj(id); return g == null ? null : g.Inventory; }
+
+        static int Count(List<Kept> kept, int kind) { int n = 0; foreach (Kept k in kept) if (k.Kind == kind) n++; return n; }
+
+        static int Containers(List<Kept> kept)
+        {
+            Dictionary<ulong, bool> c = new Dictionary<ulong, bool>();
+            foreach (Kept k in kept) if (k.Kind == PageSetCore.kKeptInventory) c[k.Container] = true;
+            return c.Count;
+        }
+
+        static string KeptSummary(Dictionary<ulong, int> kinds, List<Kept> kept)
+        {
+            int[] n = new int[PageSetCore.kNames.Length];
+            foreach (int k in kinds.Values) n[k]++;
+            return "paged " + n[PageSetCore.kPaged] + ", kept inventory " + n[PageSetCore.kKeptInventory] + " in " + Containers(kept) + " containers, kept slotted " + n[PageSetCore.kKeptSlotted]
+                + ", riding " + n[PageSetCore.kRiding] + ", household or unknown " + n[PageSetCore.kHousehold];
+        }
+
+        // Before the first destroy: no kept item may die with its container. The container's old Inventory is emptied (EA's
+        // dispose then has nothing to destroy, InventoryComponent.Dispose -> Inventory.Dispose -> DestroyItems); its interaction
+        // map is let go undisposed (the page holds its own copy). A kept slotted child leaves its slot. Returns how many.
+        static int Detach(List<Kept> kept)
+        {
+            if (sItemsField == null) sItemsField = typeof(Inventory).GetField("mItems", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (sItemsField == null) throw new InvalidOperationException("Inventory.mItems not found");
+            int n = 0;
+            Dictionary<ulong, bool> done = new Dictionary<ulong, bool>();
+            foreach (Kept k in kept)
+            {
+                if (k.Kind == PageSetCore.kKeptSlotted) { k.Item.UnParent(); n++; continue; }
+                n++;
+                if (done.ContainsKey(k.Container)) continue;
+                done[k.Container] = true;
+                Inventory inv = ContainerInventory(k.Container);
+                if (inv == null) throw new InvalidOperationException("container " + k.Container.ToString("X16") + " has no inventory");
+                sItemsField.SetValue(inv, new Dictionary<uint, InventoryStack>());
+                inv.CommodityInteractionMap = null;
+            }
+            return n;
+        }
+
+        // After page-in: each kept item's container is the paged-in object with the same id. Its inventory came from the page with
+        // the same stacks and order, the token resolving to the same live item; the item's parent pointer still names the old,
+        // emptied inventory and is set to the new one. A kept slotted child goes back to its slot. null = all reattached.
+        static string Reattach()
+        {
+            if (sKept == null || sKept.Count == 0) { Say("p1 in: kept contents reattached 0 of 0 (nothing kept live)"); return null; }
+            int ok = 0, inv = 0, slotted = 0; StringBuilder bad = new StringBuilder();
+            foreach (Kept k in sKept)
+            {
+                GameObject c = Obj(k.Container);
+                string at = k.Item.GetType().Name + " " + k.Item.ObjectId.Value.ToString("X16");
+                if (k.Item.HasBeenDestroyed) { if (bad.Length < 400) bad.Append(at + " destroyed; "); continue; }
+                if (c == null) { if (bad.Length < 400) bad.Append(at + " container " + k.Container.ToString("X16") + " not paged in; "); continue; }
+                if (k.Kind == PageSetCore.kKeptSlotted)
+                {
+                    if (k.Item.ParentToSlot(c, k.Slot)) { ok++; slotted++; } else if (bad.Length < 400) bad.Append(at + " ParentToSlot failed; ");
+                    continue;
+                }
+                Inventory now = c.Inventory;
+                if (now == null || !Holds(now, k.Item)) { if (bad.Length < 400) bad.Append(at + " not in the paged-in inventory; "); continue; }
+                if (k.Item.ItemComp != null) k.Item.ItemComp.InventoryParent = now;
+                ok++; inv++;
+            }
+            List<string> layout = Layout(sKept);
+            List<string> lost = PageSetCore.Missing(sKeptLayout, layout), extra = PageSetCore.Missing(layout, sKeptLayout);
+            Say("p1 in: kept contents reattached " + ok + " of " + sKept.Count + " (inventory " + inv + " in " + Containers(sKept) + " containers, slotted " + slotted + "), layout "
+                + (lost.Count + extra.Count == 0 ? "equal (" + layout.Count + " slots)" : "differs: missing " + lost.Count + " (" + string.Join(", ", lost.ToArray()) + "), extra " + extra.Count) + (bad.Length == 0 ? "" : "; " + bad));
+            return ok == sKept.Count && lost.Count + extra.Count == 0 ? null : "kept contents not reattached (" + (sKept.Count - ok) + " objects, layout diff " + (lost.Count + extra.Count) + ")";
+        }
+
+        static bool Holds(Inventory inv, GameObject item)
+        {
+            foreach (InventoryStack s in inv.InventoryItems.Values)
+                if (s != null && s.List != null) foreach (InventoryItem it in s.List) if (it != null && it.Object == item) return true;
+            return false;
+        }
+
         // ---- page-out ----
 
         static string Out(ulong lotId)
@@ -945,7 +1108,13 @@ namespace Atlas
             if (lotId == 0 && lot == null) return "REFUSED no pageable lot in this world right now";
             string why = Refusal(lot, scope);
             if (why != null) return "REFUSED lot 0x" + lotId.ToString("X16") + ": " + why;
-            List<string> before = Census(lot.LotId, null);
+            List<ulong> vector = new List<ulong>();
+            List<string> before = Census(lot.LotId, vector);
+            List<Kept> kept = new List<Kept>();
+            Dictionary<ulong, int> kinds = PageSet(vector, kept, out why);
+            if (kinds == null) return "REFUSED lot 0x" + lot.LotId.ToString("X16") + ": " + why;
+            List<string> keptLayout = Layout(kept);
+            Say("p1 out: page set " + KeptSummary(kinds, kept) + ", kept layout " + keptLayout.Count + " slots");
             string saveId = null;
             try { using (LoadSaveFileInfo info = LoadSaveManager.GetCurrentSaveGameInfo()) saveId = info != null ? info.ID : null; } catch (Exception) { }
             // docs/021: EA keeps trees and large objects of an inactive lot in the scene; they are in this census and go with the drop
@@ -959,7 +1128,7 @@ namespace Atlas
             if (rc == -99) { Damage("native fault in page-out begin"); return "FAIL page-out begin fault"; }
             if (rc != 0) { sCritical = false; return (rc > -9 ? "REFUSED" : "FAIL") + " page-out begin " + rc + " (lot untouched)"; }
             string seeded;
-            try { seeded = Seed(lot); }
+            try { seeded = Seed(kinds); }
             catch (Exception e) { seeded = "seed threw " + e.GetType().Name + ": " + e.Message; }
             // the cycle is open: it must be ended whatever the seeding did, so the write always runs
             rc = Native.OutWrite(before.Count, Hash(before));
@@ -968,7 +1137,7 @@ namespace Atlas
             if (rc == -20 || rc == -99) { Damage(rc == -20 ? "EA's script save cycle did not end" : "native fault in page-out"); return "FAIL page-out write " + rc; }
             if (rc != 0) return "FAIL page-out write " + rc + " (lot untouched)";
             if (seeded.StartsWith("seed threw")) return "FAIL " + seeded + " (page written without tokens, lot untouched)";
-            sLot = lot.LotId; sBefore = before; sStage = kWritten;
+            sLot = lot.LotId; sBefore = before; sStage = kWritten; sKept = kept; sKeptLayout = keptLayout;
             return "PASS out lot 0x" + sLot.ToString("X16") + " objects " + before.Count;
         }
 
@@ -1038,7 +1207,7 @@ namespace Atlas
         // that one hook only. ContainsKey (not swapped) proves the first entry landed in the real table before the rest go in.
         delegate void VisitedAdd(object obj, int index);
 
-        static string Seed(Lot lot)
+        static string Seed(Dictionary<ulong, int> kinds)
         {
             Type lsm = typeof(ScriptCore.LoadSaveManager);
             FieldInfo wf = lsm.GetField("mObjectGroupWriter", BindingFlags.Static | BindingFlags.NonPublic);
@@ -1058,7 +1227,10 @@ namespace Atlas
             int objects = 0, sims = 0, descs = 0, hhs = 0, statics = 0;
             foreach (GameObject o in Sims3.Gameplay.Queries.GetObjects<GameObject>())
             {
-                if (o == null || o.HasBeenDestroyed || o.LotCurrent == lot && !(o is Sim)) continue; // the lot's own objects are the page
+                if (o == null || o.HasBeenDestroyed) continue;
+                int kind;
+                if (!kinds.TryGetValue(o.ObjectId.Value, out kind)) kind = PageSetCore.kHousehold; // new since the page set was read: not in the vector
+                if (!PageSetCore.Token(kind)) continue; // the lot vector is the page; everything else, kept inventory contents included, is a token
                 PageToken k = new PageToken(); k.Kind = PageToken.kObject; k.Id = o.ObjectId.Value;
                 Put(writer, add, o, k);
                 sTokenClass[k.Id] = o.GetType().FullName; sTokenObject[k.Id] = o;
@@ -1116,7 +1288,17 @@ namespace Atlas
             if (now.Count != sBefore.Count || Hash(now) != Hash(sBefore)) return "REFUSED lot changed since page-out (lot untouched)";
             why = ObjectsRefusal(lot, ids); // the exact id list about to be destroyed
             if (why != null) return "REFUSED " + why + " (lot untouched)";
+            // the page set and the kept inventories' slots must be what the page holds
+            List<Kept> keptNow = new List<Kept>();
+            Dictionary<ulong, int> kindsNow = PageSet(ids, keptNow, out why);
+            if (kindsNow == null) return "REFUSED " + why + " (lot untouched)";
+            List<string> layoutNow = Layout(keptNow);
+            if (keptNow.Count != sKept.Count || PageSetCore.Missing(layoutNow, sKeptLayout).Count + PageSetCore.Missing(sKeptLayout, layoutNow).Count != 0)
+                return "REFUSED kept contents changed since page-out (" + sKept.Count + " -> " + keptNow.Count + " objects, " + sKeptLayout.Count + " -> " + layoutNow.Count + " slots; lot untouched)";
             sStage = kDropped;
+            int detached;
+            try { detached = Detach(sKept); }
+            catch (Exception e) { Damage("detach threw " + e.GetType().Name + ": " + e.Message); return "FAIL drop detach " + e.GetType().Name; }
             int destroyed = 0, gone = 0, outBefore = OutsideGone(null);
             foreach (ulong id in ids)
             {
@@ -1131,6 +1313,10 @@ namespace Atlas
             Say("p1 drop: destroyed " + destroyed + ", gone with a parent " + gone + ", left in the native lot vector " + left + ", outside objects destroyed by drop " + outByDrop + " (destroyed before drop " + outBefore + ")");
             // an outside object may be a household one (unknown scope counts as household): never accepted
             if (outByDrop > 0) { Damage("drop destroyed " + outByDrop + " outside objects (" + outFirst + ")"); return "FAIL drop destroyed outside objects " + outByDrop; }
+            int keptGone = 0;
+            foreach (Kept k in sKept) if (k.Item.HasBeenDestroyed) keptGone++;
+            Say("p1 drop: kept live " + (sKept.Count - keptGone) + " of " + sKept.Count + " (detached " + detached + "; inventory " + Count(sKept, PageSetCore.kKeptInventory) + " in " + Containers(sKept) + " containers, slotted " + Count(sKept, PageSetCore.kKeptSlotted) + ")");
+            if (keptGone > 0) { Damage("drop destroyed " + keptGone + " kept inventory contents"); return "FAIL drop destroyed kept contents " + keptGone; }
             Native.Imposter(sLot, 1); // the destroys must not leave the lot marked for an imposter rebuild while it is empty
             Native.Mem("after drop");
             for (int i = 0; i < left && i < 20; i++) Say("p1 drop: left " + Native.LotObject(sLot, i).ToString("X16"));
@@ -1184,6 +1370,8 @@ namespace Atlas
             Native.Mem("after in");
             foreach (KeyValuePair<string, int> e in PageMarshaler.sMissing) Say("p1 in: unresolved " + e.Key + " reads " + e.Value);
             if (PageMarshaler.sUnresolved != 0) { Damage("unresolved tokens: paged-in objects hold null where they held an object"); return "FAIL in unresolved tokens " + PageMarshaler.sUnresolved; }
+            string re = Reattach();
+            if (re != null) { Damage(re); return "FAIL in " + re; }
             return "PASS in";
         }
 
@@ -1354,6 +1542,8 @@ namespace Atlas
             Native.Mem("after in");
             foreach (KeyValuePair<string, int> e in PageMarshaler.sMissing) Say("p1 loadA: unresolved " + e.Key + " reads " + e.Value);
             if (PageMarshaler.sUnresolved != 0) { Damage("unresolved tokens: paged-in objects hold null where they held an object"); return "FAIL loadA unresolved tokens " + PageMarshaler.sUnresolved; }
+            string re = Reattach();
+            if (re != null) { Damage(re); return "FAIL loadA " + re; }
             return "PASS loadA path " + (path == 2 ? "A" : "EA");
         }
 
@@ -1381,7 +1571,31 @@ namespace Atlas
             Say("p1 verify: lot 0x" + lotId.ToString("X16") + " objects " + now.Count + " (page " + Native.Last(2) + "), census 0x" + have.ToString("X8") + " (page 0x" + want.ToString("X8") + "), dangling " + dangling + (complete ? "" : " (walk stopped at its node cap)"));
             if (now.Count != (int)Native.Last(2) || have != want) return "FAIL verify census differs (" + diffs + " lines)";
             if (dangling != 0) return "FAIL verify dangling " + dangling;
+            string kept = VerifyKept();
+            if (kept != null) return "FAIL verify " + kept;
             return complete ? "PASS verify objects " + now.Count : "FAIL verify dangling walk incomplete";
+        }
+
+        // Kept contents after the page-in: alive, each in its paged-in container (inventory parent pointer and the container's
+        // stacks) or slot, every slot of those containers as at page-out, and no kept item also paged (duplicate id).
+        static string VerifyKept()
+        {
+            if (sStage != kIn || sKept == null) { Say("p1 verify: kept contents not checked (" + (sStage != kIn ? "world reloaded since page-in" : "no page-out in this session") + ")"); return null; }
+            int ok = 0; StringBuilder bad = new StringBuilder();
+            Dictionary<ulong, bool> paged = new Dictionary<ulong, bool>();
+            foreach (string s in sBefore) paged[ulong.Parse(s.Substring(0, 16), System.Globalization.NumberStyles.HexNumber)] = true;
+            foreach (Kept k in sKept)
+            {
+                GameObject c = Obj(k.Container);
+                bool good = !k.Item.HasBeenDestroyed && c != null && !paged.ContainsKey(k.Item.ObjectId.Value);
+                if (good && k.Kind == PageSetCore.kKeptSlotted) good = k.Item.Parent == c;
+                else if (good) good = c.Inventory != null && Holds(c.Inventory, k.Item) && (k.Item.ItemComp == null || k.Item.ItemComp.InventoryParent == c.Inventory);
+                if (good) ok++; else if (bad.Length < 400) bad.Append(k.Item.GetType().Name + " " + k.Item.ObjectId.Value.ToString("X16") + "; ");
+            }
+            List<string> layout = Layout(sKept);
+            int diff = PageSetCore.Missing(sKeptLayout, layout).Count + PageSetCore.Missing(layout, sKeptLayout).Count;
+            Say("p1 verify: kept contents in place " + ok + " of " + sKept.Count + " (inventory " + Count(sKept, PageSetCore.kKeptInventory) + " in " + Containers(sKept) + " containers, slotted " + Count(sKept, PageSetCore.kKeptSlotted) + "), layout " + (diff == 0 ? "equal" : "differs by " + diff) + " (" + layout.Count + " slots)" + (bad.Length == 0 ? "" : "; not in place: " + bad));
+            return ok == sKept.Count && diff == 0 ? null : "kept contents not in place (" + (sKept.Count - ok) + " objects, layout diff " + diff + ")";
         }
 
         // Walks instance fields from the lot's objects (depth 6, 100,000 nodes) and counts game objects that are
@@ -1426,7 +1640,7 @@ namespace Atlas
             if (sStage == kWritten || sStage == kDropped) return "REFUSED a page is out (stage " + sStage + "): its file may be the only copy of the lot's objects";
             int n = Native.Clean();
             if (n < 0) return "REFUSED native clean " + n;
-            sStage = kNone; sLot = 0; sBefore = null;
+            sStage = kNone; sLot = 0; sBefore = null; sKept = null; sKeptLayout = null;
             return "PASS clean " + n + " files";
         }
     }
