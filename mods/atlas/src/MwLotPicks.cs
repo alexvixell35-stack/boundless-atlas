@@ -11,12 +11,17 @@
 // MwSameSlotCore.InSameSlot(reference, lot centre) holds (a lot belongs to the slot of its centre, as the pager says).
 // shortcut: with no candidate in the reference's slot EA's own pick is returned (another slot, as today); give these
 // callers the Atlas distance of docs/046 LR-4 once the long-route graph is in game.
+// H2 first piece, same switch and rules: Service.FindLotForServiceNPCToDisappearInto (4 callers, a service NPC's random
+// residential lot to walk to and vanish) draws from the lots in the slot of the lot it leaves. The world-quit counts
+// (lotPicks, lotPicksNone) add up all three hooks.
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
 using Sims3.Gameplay.Actors;
 using Sims3.Gameplay.Core;
 using Sims3.Gameplay.Routing;
+using Sims3.Gameplay.Services;
+using Sims3.Gameplay.Utilities;
 using Sims3.SimIFace;
 
 namespace Atlas
@@ -40,7 +45,9 @@ namespace Atlas
                                         typeof(MwLotPicksHook), "NearestHook", "NearestOrig");
             string b = FreezeSwap.Patch(typeof(LotManager), "GetFarthestLot", new Type[] { typeof(Lot), typeof(Sim), typeof(bool) },
                                         typeof(MwLotPicksHook), "FarthestHook", "FarthestOrig");
-            sState = "nearest " + In(a) + ", farthest " + In(b);
+            string d = FreezeSwap.Patch(typeof(Service), "FindLotForServiceNPCToDisappearInto", new Type[] { typeof(Lot) },
+                                        typeof(MwLotPicksHook), "DisappearHook", "DisappearOrig");
+            sState = "nearest " + In(a) + ", farthest " + In(b) + ", service leaving " + In(d);
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -112,5 +119,23 @@ namespace Atlas
             return FarthestOrig(inputLot, actor, bSimCanRoute);
         }
         public static Lot FarthestOrig(Lot inputLot, Sim actor, bool bSimCanRoute) { return null; }  // stub: receives EA's body
+
+        // H2 (services leaving): EA's random residential lot for a service NPC to walk to and vanish, drawn from the lots in
+        // the slot of the lot it leaves (EA's tests, one random draw as EA's)
+        public static Lot DisappearHook(Lot current)
+        {
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            if (t == null || current == null) return DisappearOrig(current);
+            MwLotPicks.sPicks++;
+            Vector3 c = current.GetCenterPosition();
+            List<Lot> list = new List<Lot>();
+            foreach (Lot l in LotManager.AllLots)
+                if (l != current && !l.IsWorldLot && l.IsResidentialLot && !l.IsNeighborOfPlayer() && !l.IsActive && !l.IsPlayerHomeLot
+                    && MwLotPicks.Same(t, c.x, c.z, l)) list.Add(l);
+            if (list.Count > 0) return RandomUtil.GetRandomObjectFromList(list);
+            MwLotPicks.sNone++;
+            return DisappearOrig(current);
+        }
+        public static Lot DisappearOrig(Lot current) { return null; }  // stub: receives EA's body
     }
 }

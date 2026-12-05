@@ -1029,3 +1029,19 @@ link needs (both ends in one coordinate frame).
 | mutant: `SeamSameFrame` always true | 1 check fails |
 
 Not run in a game: it acts only after a slot has moved alone and a one-way slide stashed links.
+
+## 23. MW-10 H2, first piece: a leaving service NPC vanishes into a lot of its slot (2026-12-05)
+
+docs/049 §3.5, services leaving: `Service.FindLotForServiceNPCToDisappearInto(Lot current)` (4 callers) takes a random
+residential lot of the whole town (not the current one, not a neighbour of the player, not active, not a player home)
+for the NPC to walk to and vanish. In a multi-window world that lot is almost always in another slot.
+
+`MwLotPicks.cs` adds a third swap under the same switch and rules as §21 (`[MultiWindow] SameSlot=1`, app startup,
+EA's body while no slot separates): with a live table and a known `current`, EA's tests run over the lots whose centre
+is in `current`'s slot and one random draw picks among them, as EA's one draw does. No such lot: EA's body (counted in
+`lotPicksNone`). The boot line names it: `atlas:mw picks hooks nearest in, farthest in, service leaving in`.
+
+Left of H2: the virtual home swap in `CreateSim` (`FindSimForAssignment`) and `GetPositionInRandomLot(null)` (EA bug,
+searches around 0, 0, 0). ts3fixes swaps none of the three.
+
+build pkg=7539ef9c; icall-guard PASS. Not run in a game.
