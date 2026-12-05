@@ -1133,3 +1133,42 @@ counters count each draw.
 Boot line: `.., animal visit in, horse lot in`.
 
 build pkg=ea17c9db; icall-guard PASS. Not run in a game.
+
+## 29. MW-10 H6: the arrest station keeps to its slot; the singleton sites (2026-12-05)
+
+**Survey.** docs/049 §3.5 lists "singleton objects" (`Queries.GetObjects<T>()` then the first or a random one) as about
+10 H6 sites without naming them. A reflection scan of the IL (call and callvirt tokens that resolve to a
+`Sims3.Gameplay.Queries` generic method, with the type argument and the overload's parameter count) found 620 call sites
+in Sims3GameplaySystems and Sims3GameplayObjects (428 and 192). Most take a lot or a radius. The world forms on place
+types are listed below. The scanner is local only (no EA content).
+
+**Police (read, decompiled) [verified]:**
+
+- `SimArrestSituation.CreateCopAndRoute.Init` draws `Station` uniformly over every `IPoliceStation` and does not read it
+  again. `MakeArrest` later sends the arrested Sim there (`GetGoToJailDefinition`) and the cop with them. **Hooked.**
+- `PoliceBreakTeenPartySituation.CreateCopAndRoute.Init` stores a random station in a field that nothing reads. No
+  hook. `PoliceBreakJuiceKeggerPartySituation` makes the same call [inferred from the scan, not read].
+- `BarBrawlSituation.CallPoliceAndJoinBrawl` draws a random station and drops the result. No hook.
+
+**The hook.** Eighth swap of `MwLotPicks` (same switch, app startup). `CreateCopAndRoute` is a private nested class:
+`GetNestedType("CreateCopAndRoute", NonPublic)`. `MwArrestHook.InitHook` runs the inner body first. When `Station` is
+not in the slot of the arrest place (`SimsLocation`, the rabbit hole the Sim is in, else the Sim to arrest), it draws
+again uniformly over the stations of that slot. So each slot station comes out with 1/N_in: EA's draw restricted to the
+slot, and EA's own pick whenever it is in the slot. No station in the slot, or no table that separates slots: EA's pick
+stays (counted in `lotPicksNone`). s3 ts3fixes does not swap this method.
+
+Boot line: `.., horse lot in, arrest station in` (`REFUSED no CreateCopAndRoute` when the nested type is missing).
+
+**Still open (scan only, not read):** graduation at city hall (`School.StartGraduationCallback`), the prom place
+(`PromSituation.FindValidLocation`, schools), the convict escape (`DrillHole.TriggerConvictEscape`, hideout), graves in a
+random mausoleum (`GrimReaperSituation.AddGraveToRandomMausoleum`, `KillSim`, `KillRoommate`,
+`FutureDescendantHouseholdInfo.KillDescendant`), the protest (`ImprovedProtestSituation.ScheduleTodaysprotest`, city
+hall), `Theatre.ForceShowAtRandomTheatre`, `Occupation.TryCreateJobCreationSpec` and `PrivateEye.EnsureLawEnforcementWorkers`.
+Self-employed registration (city hall) and the subway destination lists are UI or travel and stay as they are.
+
+H4 (meta autonomy) is not built here. s3 ts3fixes swaps `Autonomy.ScoreInteractionsForMetaObject` too (B14, AutLive
+go-live, default on), and its body can run on the shadow worker, where an EA internal call that is not on the worker's
+allow-list aborts the object (s3 docs/122 §3.2-3.3). A slot test there needs positions the worker can read: a joint
+design with s3, as docs/049 §3.5 says.
+
+build pkg=5ef6dd92; icall-guard PASS. Not run in a game.

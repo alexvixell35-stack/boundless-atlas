@@ -19,7 +19,9 @@
 // H6 first piece, same switch and rules: Career.FindClosestCareerLocation(SimDescription, OccupationNames) (25 callers,
 // the place a Sim's job or school is at) takes the nearest location in the home lot's slot. NPCAnimal.GetRandomLotToVisit
 // (raccoons, deer) keeps the inner pick when it is in the animal's slot, else draws again over the slot (MwAnimalVisitHook);
-// WildHorses.FindGoodLot draws the inner body again until the lot is in the horse's slot.
+// WildHorses.FindGoodLot draws the inner body again until the lot is in the horse's slot. SimArrestSituation's
+// CreateCopAndRoute.Init (private nested) draws the police station the arrested Sim is taken to: after the inner body, a
+// station outside the arrest place's slot is drawn again over that slot's stations (MwArrestHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -28,10 +30,12 @@ using Sims3.Gameplay.Actors;
 using Sims3.Gameplay.Core;
 using Sims3.Gameplay.CAS;
 using Sims3.Gameplay.Careers;
+using Sims3.Gameplay.Interfaces;
 using Sims3.Gameplay.PetSystems;
 using Sims3.Gameplay.Routing;
 using Sims3.Gameplay.Roles;
 using Sims3.Gameplay.Services;
+using Sims3.Gameplay.Situations;
 using Sims3.Gameplay.Utilities;
 using Sims3.SimIFace;
 
@@ -67,10 +71,14 @@ namespace Atlas
                                                     new Type[] { typeof(Lot) }, null);
             string g = sScoreLot == null ? "no ScoreLot(Lot)"
                 : FreezeSwap.Patch(typeof(NPCAnimal), "GetRandomLotToVisit", Type.EmptyTypes, typeof(MwAnimalVisitHook), "VisitHook", "VisitOrig");
+            Type cop = typeof(SimArrestSituation).GetNestedType("CreateCopAndRoute", BindingFlags.NonPublic);
+            string h = cop == null ? "no CreateCopAndRoute"
+                : FreezeSwap.Patch(cop, "Init", new Type[] { typeof(SimArrestSituation) }, typeof(MwArrestHook), "InitHook", "InitOrig");
             sState = "nearest " + In(a) + ", nearest with a position " + In(e) + ", farthest " + In(b) + ", service leaving " + In(d)
                 + ", career place " + In(f) + ", animal visit " + In(g)
                 + ", horse lot " + In(FreezeSwap.Patch(typeof(WildHorses), "FindGoodLot", new Type[] { typeof(SimDescription) },
-                                                       typeof(MwLotPicksHook), "HorseHook", "HorseOrig"));
+                                                       typeof(MwLotPicksHook), "HorseHook", "HorseOrig"))
+                + ", arrest station " + In(h);
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -274,5 +282,35 @@ namespace Atlas
             return RandomUtil.GetWeightedRandomObjectFromList(w, lots);
         }
         public Lot VisitOrig() { return null; }  // stub: receives EA's body (or ts3fixes' hook)
+    }
+
+    // H6: CreateCopAndRoute.Init draws parent.Station uniformly over every police station and does not read it again; the
+    // cop takes the Sim there later (MakeArrest, GoToJail). A station outside the slot of the arrest place (the rabbit hole
+    // the Sim is in, else the Sim) is drawn again uniformly over that slot's stations, so each comes out with 1/N_in: EA's
+    // draw restricted to the slot. The kegger and teen-party busts store a station nothing reads; the bar brawl drops its draw.
+    public class MwArrestHook
+    {
+        public void InitHook(SimArrestSituation parent)
+        {
+            InitOrig(parent);
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            if (t == null || parent == null || parent.Station == null) return;
+            IGameObject at = parent.SimsLocation != null ? (IGameObject)parent.SimsLocation : parent.SimToArrest;
+            if (at == null) return;
+            MwLotPicks.sPicks++;
+            Vector3 p = at.Position;
+            if (InSlot(t, p, parent.Station)) return;
+            List<IPoliceStation> inSlot = new List<IPoliceStation>();
+            foreach (IPoliceStation x in Sims3.Gameplay.Queries.GetObjects<IPoliceStation>())
+                if (InSlot(t, p, x)) inSlot.Add(x);
+            if (inSlot.Count == 0) { MwLotPicks.sNone++; return; }
+            parent.Station = RandomUtil.GetRandomObjectFromList(inSlot);
+        }
+        static bool InSlot(MwSameSlotCore.Table t, Vector3 p, IPoliceStation x)
+        {
+            Vector3 q = x.Position;
+            return MwSameSlotCore.InSameSlot(t, p.x, p.z, q.x, q.z);
+        }
+        public void InitOrig(SimArrestSituation parent) { }  // stub: receives EA's body
     }
 }
