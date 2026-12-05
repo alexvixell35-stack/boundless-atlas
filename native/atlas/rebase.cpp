@@ -3283,6 +3283,11 @@ static int Session(int dx, int dz, int oneWay) {
     Log("RESULT REFUSED mask-slot-moved: a slot stands moved alone (its cells have an extra shift) and no single slot is armed; the whole window cannot slide over two frames; nothing written");
     return mwm::kSlotMoved;
   }
+  if (MkStepGate(dx, dz) != mwm::kGo) {   // MkKeyIn's way back and the horizon sea tiles reach one step outside the slot
+    Log("RESULT REFUSED mask-step-over-guard: slot %d is asked to step (%d, %d) m alone; the guard round a slot is %d m wide and nothing but guard may lie within one step of it; nothing written",
+        g_mk.slot, dx, dz, 256 * mwm::kGuardCells);
+    return mwm::kStepOverGuard;
+  }
   if (MkPart()) Log("mask: slot %d slides alone: its window is x [%g, %g) z [%g, %g) of the whole x [%g, %g) z [%g, %g)", g_mk.slot, win.x0, win.x1, win.z0, win.z1, all.x0, all.x1, all.z0, all.z1);
   r.nDirs = oneWay ? 1 : (dx || dz) ? 2 : 1;
   r.win[0] = win; r.d[0][0] = (float)dx; r.d[0][1] = (float)dz;

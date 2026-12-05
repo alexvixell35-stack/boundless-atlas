@@ -234,6 +234,12 @@ static void SlideTests() {
   Chk(mwm::WholeVerdict(true, tab, 4, 4) == mwm::kGo && mwm::WholeVerdict(true, NULL, 4, 4) == mwm::kGo, "slide: a slot's own slide is not refused by a moved slot");
   Chk(mwm::PartVerdict(true, false) == mwm::kNoTerrain && mwm::PartVerdict(true, true) == mwm::kGo, "slide: a slot slides alone only with R-8 active");
   Chk(mwm::PartVerdict(false, false) == mwm::kGo && mwm::PartVerdict(false, true) == mwm::kGo, "slide: the whole window slides with or without R-8, as before");
+  // the guard: one slot steps at most the guard's width; the whole window any step
+  Chk(mwm::StepVerdict(true, 256, 0) == mwm::kGo && mwm::StepVerdict(true, -256, 0) == mwm::kGo && mwm::StepVerdict(true, 0, 256) == mwm::kGo && mwm::StepVerdict(true, 0, -256) == mwm::kGo && mwm::StepVerdict(true, 0, 0) == mwm::kGo,
+      "guard step: a slot steps one guard's width on either axis, either way");
+  Chk(mwm::StepVerdict(true, 512, 0) == mwm::kStepOverGuard && mwm::StepVerdict(true, -512, 0) == mwm::kStepOverGuard, "guard step: two cells on x, either way, is further than the guard");
+  Chk(mwm::StepVerdict(true, 0, 512) == mwm::kStepOverGuard && mwm::StepVerdict(true, 0, -512) == mwm::kStepOverGuard && mwm::StepVerdict(true, 256, -257) == mwm::kStepOverGuard, "guard step: the same on z, and one metre over");
+  Chk(mwm::StepVerdict(false, 2048, -4096) == mwm::kGo && mwm::StepVerdict(false, -768, 512) == mwm::kGo, "guard step: the whole window steps as far as it is asked, as before");
 }
 
 // ---- the world-lot tree step, on a fake tree in real memory (an x86 build: an address is 32 bits) ----

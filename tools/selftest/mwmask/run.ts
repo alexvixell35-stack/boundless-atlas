@@ -112,6 +112,13 @@ const mutants: [string, string, string][] = [
   [": full ? kTreeFull : kTreeGo;", ": full ? kTreeGo : kTreeGo;", "tree plan: a cut-off list given as the whole step"],
   ["pi <= (g.in.i1 - 1) >> 1; pi++) {", "pi < (g.in.i1 - 1) >> 1; pi++) {", "tree plan: the last parent column not planned"],
   ["pj <= (g.in.j1 - 1) >> 1; pj++) for", "pj < (g.in.j1 - 1) >> 1; pj++) for", "tree plan: the last parent row not planned"],
+  ["return part && (dx > g || dx < -g", "return !part && (dx > g || dx < -g", "guard step: the whole window refused, a slot not"],
+  ["(dx > g || dx < -g || dz > g || dz < -g)", "(dx < -g || dz > g || dz < -g)", "guard step: any step east"],
+  ["(dx > g || dx < -g || dz > g || dz < -g)", "(dx > g || dz > g || dz < -g)", "guard step: any step west"],
+  ["(dx > g || dx < -g || dz > g || dz < -g)", "(dx > g || dx < -g || dz < -g)", "guard step: any step south"],
+  ["(dx > g || dx < -g || dz > g || dz < -g)", "(dx > g || dx < -g || dz > g)", "guard step: any step north"],
+  ["(dx > g || dx < -g || dz > g || dz < -g)", "(dx >= g || dx < -g || dz > g || dz < -g)", "guard step: one guard's width refused"],
+  ["const int g = 256 * kGuardCells;", "const int g = 512 * kGuardCells;", "guard step: the guard taken for two cells"],
 ];
 
 const out = join(dir, 'out');

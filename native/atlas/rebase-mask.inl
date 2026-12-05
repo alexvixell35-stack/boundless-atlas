@@ -26,6 +26,8 @@ static bool MkWin(float ox, float oz, int w, int h, Win* win) {
 // Part: asked after R-8's gate, where the terrain tables join the run or do not.
 static int MkWholeGate() { return mwm::WholeVerdict(MkPart(), g_mkH, g_mkHCols, g_mkHRows); }
 static int MkPartGate() { return mwm::PartVerdict(MkPart(), g_ttActive != 0); }
+// The guard: one slot steps no further than the guard round it is wide (asked at the window, with MkWholeGate).
+static int MkStepGate(int dx, int dz) { return mwm::StepVerdict(MkPart(), dx, dz); }
 // The commit's step of the window shift. A slot that slid alone leaves it: pass T put the step into the site H table
 // (MkShiftStep), so the slot's frame (MkSlotShift) has moved and the whole window's has not.
 static void MkShiftCommit(int dx, int dz) { if (MkPart()) return; g_shift[0] += dx; g_shift[1] += dz; }

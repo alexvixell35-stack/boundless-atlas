@@ -123,6 +123,16 @@ inline int WholeVerdict(bool part, const int* tab, int cols, int rows) { return 
 // that is TerrainSlide on and a step of whole cells). A slot's step is kept in the site H table, and only the table
 // step of pass T writes it: without it the slot's frame would stand while its items moved.
 inline int PartVerdict(bool part, bool r8) { return part && !r8 ? kNoTerrain : kGo; }
+// The guard (docs/049 §3.2): between two slots lie at least kGuardCells empty cells; whoever arms a slot keeps them
+// (the script half's slot table, MwArmCore). A slot's step leans on it: undoing a step, a key that left the
+// rectangle's index range comes back from one step outside it (MkKeyIn), and the horizon sea tiles are rebuilt one
+// step out. kStepOverGuard: one slot is asked to step further than the guard is wide, where another slot may stand.
+// The whole window has no neighbour and steps as far as it is asked.
+enum { kGuardCells = 1, kStepOverGuard = -89 };
+inline int StepVerdict(bool part, int dx, int dz) {
+  const int g = 256 * kGuardCells;
+  return part && (dx > g || dx < -g || dz > g || dz < -g) ? kStepOverGuard : kGo;
+}
 
 // ---- the world-lot routing tree: one slot's step (docs/049 §6.1) ----
 // EA's lot quadtree keeps no coordinate in a node: a cell is its path from the root. The root square starts at the

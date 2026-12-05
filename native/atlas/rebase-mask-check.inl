@@ -378,6 +378,13 @@ static void SelfCheckMask() {
       Chk(none == mwm::kSlotMoved && MkWholeGate() == mwm::kSlotMoved, "mask slide: a whole-window slide is refused while a slot stands moved (nothing armed, or the whole grid)");
       g_mk.slot = 0;
       Chk(MkShiftStep(4, 4, west, 256, 0) == 1 && g_mkH && MkWholeGate() == mwm::kGo, "mask slide: with the slot back home (extra 0, the table still live) the whole window slides again");
+      // the guard (MkStepGate): one slot steps no further than the guard is wide; the whole window as far as asked
+      const bool far0 = MkStepGate(4096, -2048) == mwm::kGo && MkStepGate(-512, 0) == mwm::kGo;
+      g_mk.slot = 5; g_mk.r = mwm::Full(4, 4);
+      Chk(far0 && MkStepGate(4096, -2048) == mwm::kGo && MkStepGate(0, 512) == mwm::kGo, "mask step: nothing armed, or the whole grid: any step, as before (the single window's slide)");
+      g_mk.r = west;
+      Chk(MkStepGate(256, 0) == mwm::kGo && MkStepGate(0, -256) == mwm::kGo && MkStepGate(512, 0) == mwm::kStepOverGuard && MkStepGate(0, -512) == mwm::kStepOverGuard && MkStepGate(-256, 512) == mwm::kStepOverGuard,
+          "mask step: a slot alone steps one guard's width; a larger step on either axis is refused");
       MkHReset(); g_mk = m0; g_ttActive = act0; g_shift[0] = s0x; g_shift[1] = s0z; }
     free(g_mkHBuf); g_mkH = h0; g_mkHBuf = b0; g_mkHCols = c0; g_mkHRows = r0; g_ttShift[0] = s0; g_ttShift[1] = s1; g_r7Src = src0; g_r7Calls[7] = calls0; }
   SelfCheckMaskRt();
