@@ -1668,3 +1668,36 @@ tablet (this section).
 Boot line: `.., teleport mishap in, routine machine in, ghost cap in, ..`.
 
 build pkg=ce478cba; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
+
+## 47. MW-10 ray clip: the 28 calls, not the entry; ts3native's route gate owns the entry (2026-12-05)
+
+**Fault** [verified, game log]. Run atlas-mw2-1205m (Atlas ac1c795, `RayClip=1`) was void after 1.4 min: ts3native's
+self-check failed with `FAIL route gate closures: sites 0x1DFFFFF of 0x1FFFFFF, async ready 1; async START stays
+refused`. The missing bit 0x200000 is the route gate's site 21, `PhysicsWorld_RayCastSegment` at 0x686FD0
+(s3 `native/ts3native/rtsites.cpp`, `RT_QREAD`, 6 bytes `55 8B EC 83 E4 F0`): the entry §43 detoured. Atlas installed
+first, so ts3native found a jmp instead of its prologue. Had ts3native gone first, Atlas would have logged
+`shape-mismatch` and written nothing. §43 did not check the ts3native site tables: my miss.
+
+**Fix.** The entry stays EA's (and ts3native's). `MwRayInstall` retargets the rel32 of every direct call instead: 28
+`E8` sites (the list in `kMwRayCalls`; capstone xref of the Steam 1.67 copy; no other reference to 0x686FD0 in the
+image). The hook has the entry's shape (fastcall = thiscall plus edx, `ret 0x14`), so a retargeted call calls it as it
+called EA, and the hook calls EA through 0x686FD0, which keeps ts3native's detour in the chain. The naked trampoline
+(the displaced prologue, then 0x686FD6) is gone. Install needs every site to be `E8` to 0x686FD0 and the four body
+shapes (§43) to match, else it writes nothing; a failed write rolls back the sites written. The self-check's byte test
+now retargets a call in a buffer and back (13 checks, 8 without the stand-in). Log line:
+`atlas:mw rayclip installed: 28 segment ray calls of 0x686FD0, 4 shapes; ...`.
+
+**Sweep** [verified, a script over both trees' patch tables]: each Atlas native site (address and length) against
+each s3 native site. 18 overlaps. One is a write: this ray entry. The other 17 are Atlas read-only shape checks of an
+entry ts3native may detour:
+- `rebase.cpp`'s `kShape` accepts a ts3native detour (`SiteOk` == 2).
+- `physrebuild.cpp`, `rebase-gaps.inl`, `rebase-strip.inl`, `rebase-uh.inl` and `rebase-wr.inl` compare exactly. A
+  ts3native detour there makes that Atlas piece SKIP (no write, no fault). Their ts3native sites are the `[Verify]`
+  probes (default off), `loadprof`, `routephases`, `routesnap`, `values` and the vcall sites. Which of these are on in
+  the test profile was not read; no run so far logged a SKIP for them.
+- `rebase-gaps.inl` 0x686FBB against `ts3bytes-retail167.h` 0x686FBA: a retail port table, not a Steam patch.
+
+None of the 28 call sites overlaps an s3 native site.
+
+asi built at 4383eb6+dirty (commit field: the next commit); `AtlasSelfCheckMultiWindow` rayclip PASS (13 checks), all
+asi self-checks exit 0. Rerun queued as atlas-mw2-1205n.

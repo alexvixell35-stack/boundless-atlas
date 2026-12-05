@@ -11,7 +11,7 @@
 //     <Documents>\Electronic Arts\The Sims 3\ts3native\atlas\<key>.slots.jsonl (never in the .sims3), as freeze.cpp's place file
 // Registered whatever the switches say (Track defaults to 0: the script half then starts nothing). The only file written
 // is the slots sidecar, and only with [MultiWindow] Sidecar=1. The only code patched is MW-6's five hook sites, and only
-// with [MultiWindow] Isolate=1, and MW-10's segment ray entry, only with [MultiWindow] RayClip=1 and SameSlot=1 (each
+// with [MultiWindow] Isolate=1, and MW-10's 28 segment ray calls, only with [MultiWindow] RayClip=1 and SameSlot=1 (each
 // through the patch registry, after its self-check and every shape matched).
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -439,7 +439,9 @@ static int __cdecl IcMwIsolate(float x0, float z0, float x1, float z1, int on) {
 // 28 direct call sites: camera collision and target rays (1000 m), mouse picks, build tools, line of sight, audio, sky.
 // Under a moved mask the slots lie side by side, so a long ray crosses the guard and can hit another slot's terrain or
 // objects. [MultiWindow] RayClip=1 (default 0; needs SameSlot=1, whose table it reads: longroute.cpp AtlasLrSlotRect)
-// hooks the entry: when the fresh slot table holds the start and the end lies past that slot's edge, the end moves
+// retargets the 28 calls (not the entry: s3 ts3native's route gate detours 0x686FD0, rtsites.cpp, and a second detour
+// there fails its prologue check; EA is called through the entry, so that detour stays in the chain): when the fresh
+// slot table holds the start and the end lies past that slot's edge, the end moves
 // along the segment to the edge. A ray inside one slot, or starting in no slot, is unchanged. EA casts along the unit
 // direction and keeps the nearest hit only when it is nearer than the end (hit+0 = its distance over the segment's
 // length, below 1), so a hit inside the slot is the same either way and one past the edge becomes a miss; after a hit
@@ -462,17 +464,11 @@ static float MwRayCut(const float* r, const float* f, const float* t) {
   return k > 0 ? k : 0;
 }
 
-// EA's entry as a function: the displaced prologue, then its body. Called as fastcall, which is thiscall plus edx (EA
-// does not read edx before it sets it); EA's ret 0x14 pops the five stack arguments.
+// EA's entry called as fastcall, which is thiscall plus edx (EA does not read edx before it sets it); EA's ret 0x14 pops
+// the five stack arguments. The hook has the same shape, so a retargeted call site calls it as it called EA.
 typedef bool (__fastcall* MwRayFn)(void* world, void* edx, const float* from, const float* to, int type, float* hit, int flag);
-static __declspec(naked) void MwRayEa() {
-  __asm push ebp
-  __asm mov ebp, esp
-  __asm and esp, 0FFFFFFF0h
-  __asm push 0x00686FD6
-  __asm ret
-}
-static MwRayFn g_mwRayEa = (MwRayFn)(void*)MwRayEa;   // the self-check puts a stand-in here for one test
+static const DWORD kMwRayEntry = 0x00686FD0;
+static MwRayFn g_mwRayEa = (MwRayFn)(DWORD_PTR)kMwRayEntry;   // the self-check puts a stand-in here for one test
 static bool __fastcall MwRayHook(void* world, void* edx, const float* from, const float* to, int type, float* hit, int flag) {
   float r[4];
   const float k = from && to && AtlasLrSlotRect(from[0], from[2], r) ? MwRayCut(r, from, to) : 1.0f;
@@ -483,7 +479,17 @@ static bool __fastcall MwRayHook(void* world, void* edx, const float* from, cons
   if (h && hit) hit[0] *= k;
   return h;
 }
-static const MwHook kMwRayHook = { "segment ray entry 0x686FD0", 0x00686FD0, 6, 0xE9, { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 }, (void*)MwRayHook };
+// every direct call of the entry (E8 rel32; no other reference to it in the image) [verified, capstone xref of the Steam
+// 1.67 copy, 2026-12-05]; none overlaps a ts3native patch site
+static const DWORD kMwRayCalls[] = {
+  0x786D18, 0x789EE7, 0x78A1D0, 0x78BF75, 0x78C1DD, 0x78C30E, 0x82B08D, 0x86CF89, 0x86D17A, 0x964DE0,
+  0x96BCB4, 0x96C4A2, 0x97490F, 0x97F487, 0x97F695, 0x97F711, 0x97F8E6, 0x97F94B, 0x97FB2A, 0x9E5874,
+  0x9E5D67, 0xCCEA0F, 0xCCED07, 0xCCEEE7, 0xCCF1FF, 0xCCF321, 0xCCF4AD, 0xCCF562 };
+static const int kMwRayCallN = (int)(sizeof kMwRayCalls / sizeof kMwRayCalls[0]);
+static_assert(sizeof kMwRayCalls / sizeof kMwRayCalls[0] == 28, "the xref found 28 call sites");
+static DWORD MwRel(const BYTE* at, DWORD to) { return to - ((DWORD)(DWORD_PTR)at + 5); }   // rel32 of a call at `at` to `to`
+static bool MwCallsTo(const BYTE* at, DWORD to) { return at[0] == 0xE8 && (DWORD)(DWORD_PTR)at + 5 + *(const DWORD*)(at + 1) == to; }
+static const char* MwRetarget(BYTE* at, DWORD to) { const DWORD rel = MwRel(at, to); return MwPoke(at + 1, (const BYTE*)&rel, 4); }
 static const MwShape kMwRayShapes[] = {
   { "segment ray body 0x686FD6", 0x00686FD6, 3, { 0x83, 0xEC, 0x60 } },
   { "segment ray from and to loads 0x686FE4", 0x00686FE4, 8, { 0x8B, 0x4D, 0x08, 0x0F, 0x28, 0x01, 0x8B, 0x4D } },
@@ -519,13 +525,11 @@ static bool MwRaySelfCheck(bool full) {
   const DWORD nanBits = 0x7FC00000; float nan; memcpy(&nan, &nanBits, 4);
   t[0] = nan; t[2] = 300;
   RAY_CHECK(MwRayCut(r, f, t) == 1.0f, "a NaN end is unchanged");
-  BYTE buf[16], put[10];
-  memcpy(buf, kMwRayHook.want, kMwRayHook.len);
-  MwHookBytes(&kMwRayHook, buf, put);
-  bool hk = !MwPoke(buf, put, kMwRayHook.len) && buf[0] == 0xE9 && buf[5] == 0x90
-            && (DWORD)(DWORD_PTR)buf + 5 + *(DWORD*)(buf + 1) == (DWORD)(DWORD_PTR)MwRayHook;
-  hk = hk && !MwPoke(buf, kMwRayHook.want, kMwRayHook.len) && !memcmp(buf, kMwRayHook.want, kMwRayHook.len);
-  RAY_CHECK(hk, "hook bytes: a jmp rel32 to the hook, one no-op after, and the roll-back restores EA's bytes");
+  BYTE buf[8] = { 0xE8, 0, 0, 0, 0, 0xCC, 0xCC, 0xCC };
+  bool hk = !MwRetarget(buf, kMwRayEntry) && MwCallsTo(buf, kMwRayEntry);
+  hk = hk && !MwRetarget(buf, (DWORD)(DWORD_PTR)MwRayHook) && MwCallsTo(buf, (DWORD)(DWORD_PTR)MwRayHook) && !MwCallsTo(buf, kMwRayEntry);
+  hk = hk && !MwRetarget(buf, kMwRayEntry) && MwCallsTo(buf, kMwRayEntry) && buf[5] == 0xCC;
+  RAY_CHECK(hk, "call bytes: a call of the entry is retargeted to the hook, the opcode and the next byte kept, and the roll-back calls the entry again");
   if (full) {
     const MwRayFn ea0 = g_mwRayEa; const LONG n0 = g_mwRayClips;
     g_mwRayEa = MwRayFake;
@@ -564,18 +568,22 @@ static bool MwRayInstall() {
   if (same != 1) { MwLog("atlas:mw rayclip SKIP SameSlot=%d: the slot table it reads is only kept with SameSlot=1; no hook written", same); return false; }
   if (!MwSteam167()) { MwLog("atlas:mw rayclip SKIP not-steam-1.67: no hook written"); return false; }
   if (!MwRaySelfCheck(false)) { MwLog("atlas:mw rayclip SKIP self-check failed: no hook written"); return false; }
-  bool ok = AtlasReadable(kMwRayHook.addr, kMwRayHook.len) && !memcmp((void*)(DWORD_PTR)kMwRayHook.addr, kMwRayHook.want, kMwRayHook.len);
-  if (!ok) MwLog("atlas:mw rayclip shape-mismatch %s", kMwRayHook.name);
+  bool ok = true;
+  for (int i = 0; i < kMwRayCallN; i++)
+    if (!AtlasReadable(kMwRayCalls[i], 5) || !MwCallsTo((const BYTE*)(DWORD_PTR)kMwRayCalls[i], kMwRayEntry)) { ok = false; MwLog("atlas:mw rayclip shape-mismatch segment ray call 0x%06X", kMwRayCalls[i]); }
   for (int i = 0; i < (int)(sizeof kMwRayShapes / sizeof kMwRayShapes[0]); i++)
     if (!AtlasReadable(kMwRayShapes[i].addr, kMwRayShapes[i].len) || memcmp((void*)(DWORD_PTR)kMwRayShapes[i].addr, kMwRayShapes[i].want, kMwRayShapes[i].len)) { ok = false; MwLog("atlas:mw rayclip shape-mismatch %s", kMwRayShapes[i].name); }
   if (!ok) { MwLog("atlas:mw rayclip SKIP shape mismatch: no hook written"); return false; }
-  BYTE put[10]; BYTE* at = (BYTE*)(DWORD_PTR)kMwRayHook.addr;
-  MwHookBytes(&kMwRayHook, at, put);
-  const char* why = MwPoke(at, put, kMwRayHook.len);
-  if (why) { MwLog("atlas:mw rayclip FAULT step=install %s: rolling back", why); MwPoke(at, kMwRayHook.want, kMwRayHook.len); return false; }
+  for (int i = 0; i < kMwRayCallN; i++) {
+    const char* why = MwRetarget((BYTE*)(DWORD_PTR)kMwRayCalls[i], (DWORD)(DWORD_PTR)MwRayHook);
+    if (!why) continue;
+    MwLog("atlas:mw rayclip FAULT step=install call 0x%06X %s: rolling back", kMwRayCalls[i], why);
+    for (int k = i; k >= 0; k--) MwRetarget((BYTE*)(DWORD_PTR)kMwRayCalls[k], kMwRayEntry);
+    return false;
+  }
   g_mwRayInstalled = true;
-  MwLog("atlas:mw rayclip installed: segment ray entry 0x686FD0, %d shapes; acts while the SameSlot table holds two slots or more",
-        (int)(sizeof kMwRayShapes / sizeof kMwRayShapes[0]));
+  MwLog("atlas:mw rayclip installed: %d segment ray calls of 0x686FD0, %d shapes; acts while the SameSlot table holds two slots or more",
+        kMwRayCallN, (int)(sizeof kMwRayShapes / sizeof kMwRayShapes[0]));
   return true;
 }
 
