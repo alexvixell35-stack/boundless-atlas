@@ -33,6 +33,7 @@
 // G-578 Q6: the teen hangout is drawn in the active home's slot (MwHangoutHook).
 // G-578 Q4': the subway's travel menus list the stations of the actor's slot (MwSubwayHook).
 // G-578 Q4': a teleport gone wrong lands in the actor's slot (MwTeleportHook).
+// G-578 Q5: the ghost cap counts the ghosts of the urn's slot (MwGhostCapHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -110,7 +111,9 @@ namespace Atlas
                                                           typeof(MwHangoutHook), "HangHook", "HangOrig"))
                 + ", subway menus " + In(SubwayMenus())
                 + ", teleport mishap " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Rewards.Teleporter), "TeleportToRandomLot",
-                                                             new Type[] { typeof(Sim) }, typeof(MwTeleportHook), "RandHook", "RandOrig"));
+                                                             new Type[] { typeof(Sim) }, typeof(MwTeleportHook), "RandHook", "RandOrig"))
+                + ", ghost cap " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Urnstone), "GhostsInWorld", new Type[] { typeof(bool) },
+                                                       typeof(MwGhostCapHook), "CountHook", "CountOrig"));
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -604,6 +607,31 @@ namespace Atlas
             return first;
         }
         public Vector3 RandOrig(Sim actor) { return Vector3.Invalid; }  // stub: receives EA's body
+    }
+
+    // G-578 Q5 (docs/049 §3.5, object caps): Urnstone.GhostsInWorld counts the ghosts among every instantiated Sim, and its
+    // one caller GhostSpawn makes no ghost at kGhostMaxGhostsInWorld: other slots' ghosts use up the town's cap. With a
+    // live table the count keeps to the urn's slot (EA's test per Sim, then InSameSlot at the urn's and the Sim's
+    // positions), so each slot has the cap of a vanilla town. An urn out of the world (the Ghost Hunter's angry-ghost
+    // urns): EA's count. One window: EA's body. Not counted in lotPicks (a count, not a pick).
+    public class MwGhostCapHook
+    {
+        public int CountHook(bool excludePlayableGhosts)
+        {
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            Sims3.Gameplay.Objects.Urnstone u = (Sims3.Gameplay.Objects.Urnstone)(object)this;
+            if (t == null || !u.InWorld || Sim.VisibleActors == null) return CountOrig(excludePlayableGhosts);
+            Vector3 c = u.Position;
+            int n = 0;
+            foreach (Sim s in Sim.VisibleActors)
+            {
+                if ((excludePlayableGhosts && s.SimDescription.IsPlayableGhost) || !s.SimDescription.IsGhost) continue;
+                Vector3 p = s.Position;
+                if (MwSameSlotCore.InSameSlot(t, c.x, c.z, p.x, p.z)) n++;
+            }
+            return n;
+        }
+        public int CountOrig(bool excludePlayableGhosts) { return 0; }  // stub: receives EA's body
     }
 
     // H3 (docs/049 §3.5, V-049-10): World.FindPlaceOnRoadOffScreen, the script wrapper of the native road search, returns the

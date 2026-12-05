@@ -1435,3 +1435,24 @@ Left of Q4': the routine machine and the tablet (their menus not read).
 Boot line: `.., subway menus in, teleport mishap in`.
 
 build pkg=120aa8e9; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
+
+## 38. G-578 Q5: the ghost cap counts the ghosts of the urn's slot (2026-12-05)
+
+docs/049 §3.5, group Q5 (object caps): "ghosts (15 in world)"; handling (a) count in the slot.
+
+**Read** [verified, decompiled; callers by IL scan]. `Urnstone.GhostsInWorld(excludePlayableGhosts)` counts the ghosts
+among `Sim.VisibleActors` (every instantiated Sim). Its one caller, the 5-argument `Urnstone.GhostSpawn`, makes no
+ghost once the count reaches `kGhostMaxGhostsInWorld`. With slots, other slots' ghosts use up the town's cap. s3
+ts3fixes `ghostspawnargs` swaps the 4-argument `GhostSpawn`, which forwards to the 5-argument one, so its spawns reach
+this count too.
+
+**Hook.** `MwGhostCapHook` swaps `GhostsInWorld` (it has locals, so it is not an inlined shape). With a live table and
+an urn in the world, it runs EA's test per Sim and counts a ghost only when its position is in the urn's slot
+(`InSameSlot`). Each slot thus keeps the cap of a vanilla town. An urn out of the world (the Ghost Hunter's angry-ghost
+urns are created out of it): EA's count. One window: EA's body. Not counted in `lotPicks` (a count, not a pick).
+
+Left of Q5: the marine life spawner (its world count against its cap).
+
+Boot line: `.., teleport mishap in, ghost cap in`.
+
+build pkg=158e85eb; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
