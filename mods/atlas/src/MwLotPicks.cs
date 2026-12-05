@@ -36,7 +36,8 @@
 // G-578 Q4': the Routine Machine's random community lot keeps to the actor's slot (MwRoutineHook).
 // G-578 Q4' (Store): the random wormhole, the hot-spring exit, the dragon's summons and the autonomous balloon flight
 // keep to the slot (MwWormholeHook, MwHotSpringHook, MwDragonPickHook, MwBalloonHook); the spell summons draw over it (MwSpellSummonHook).
-// G-578 Q5: the ghost cap counts the ghosts of the urn's slot (MwGhostCapHook).
+// G-578 Q5: the ghost cap counts the ghosts of the urn's slot (MwGhostCapHook); the dragon haunting's, of the asking
+// Sim's slot (MwDragonGhostHook).
 // G-578 Q5: the marine life cap counts the marine life of the spawner's slot (MwMarineCapHook).
 // G-578 Q1: each slot draws the day's hot spots and dead zones as a vanilla town would (MwHotSpotHook).
 // MW-10 line of sight: no object is seen from another slot (MwCanSeeHook).
@@ -124,6 +125,7 @@ namespace Atlas
                 + ", dragon summons " + In(Dragon())
                 + ", balloon flight " + In(Balloon())
                 + ", spell summons " + In(SpellSummons())
+                + ", dragon ghost cap " + In(DragonGhosts())
                 + ", ghost cap " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Urnstone), "GhostsInWorld", new Type[] { typeof(bool) },
                                                        typeof(MwGhostCapHook), "CountHook", "CountOrig"))
                 + ", marine cap " + In(MarineCap())
@@ -168,6 +170,12 @@ namespace Atlas
                 || !MwDragonPickHook.sTarget.DeclaringType.IsAssignableFrom(n)) return "no dragon summons";
             return FreezeSwap.Patch(f, "InitialSetup", Type.EmptyTypes, typeof(MwDragonPickHook), "FriendHook", "FriendOrig")
                 ?? FreezeSwap.Patch(n, "InitialSetup", Type.EmptyTypes, typeof(MwDragonPickHook), "NewHook", "NewOrig");
+        }
+        static string DragonGhosts()
+        {
+            Type h = Nested(typeof(Sims3.Store.Objects.BabyDragon), "Haunting");
+            return h == null ? "no BabyDragon.Haunting"
+                : FreezeSwap.Patch(h, "GhostsInWorld", new Type[] { typeof(bool) }, typeof(MwDragonGhostHook), "CountHook", "CountOrig");
         }
         static string SpellSummons()
         {
@@ -843,6 +851,31 @@ namespace Atlas
             return t == null ? all : MwLotPicks.InSlot(t, actor.Position, all);
         }
         public static List<Lot> LotsOrig(Sim actor) { return null; }  // stub: receives EA's body
+    }
+
+    // G-578 Q5 (Store objects): the Baby Dragon's haunting refuses once BabyDragon.Haunting.GhostsInWorld, a count of the
+    // ghosts among every instantiated Sim (as Urnstone.GhostsInWorld, MwGhostCapHook), reaches kGhostMaxGhostsInWorld.
+    // It is static with no position; its callers (Run, RunFromInventory, the menu test) run on the actor's task. With a
+    // live table and the running task a Sim's (Simulator.CurrentTask, as EA's Sim.LoopIdle reads it), the count keeps to
+    // that Sim's slot. Another task (the pie menu's): EA's count. One window: EA's body.
+    public static class MwDragonGhostHook
+    {
+        public static int CountHook(bool excludePlayableGhosts)
+        {
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            Sim me = t != null ? Sims3.Gameplay.Abstracts.GameObject.GetObject<Sim>(Simulator.CurrentTask) : null;
+            if (me == null || Sim.VisibleActors == null) return CountOrig(excludePlayableGhosts);
+            Vector3 c = me.Position;
+            int n = 0;
+            foreach (Sim s in Sim.VisibleActors)
+            {
+                if ((excludePlayableGhosts && s.SimDescription.IsPlayableGhost) || !s.SimDescription.IsGhost) continue;
+                Vector3 p = s.Position;
+                if (MwSameSlotCore.InSameSlot(t, c.x, c.z, p.x, p.z)) n++;
+            }
+            return n;
+        }
+        public static int CountOrig(bool excludePlayableGhosts) { return 0; }  // stub: receives EA's body
     }
 
     // G-578 Q4' (Store objects): the Spell Book's summon spells (CastSpell.SpellSummon: a random living Sim of the town;

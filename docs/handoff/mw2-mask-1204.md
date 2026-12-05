@@ -1779,3 +1779,26 @@ generic query in a body with side effects (`GhostSpawn`, `AddNext`), so neither 
 Boot line: `.., balloon flight in, spell summons in, ghost cap in, ..`.
 
 build pkg=af90cffe; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
+
+## 50. G-578 Q5 (Store): the dragon haunting's ghost cap counts the asking Sim's slot (2026-12-05)
+
+§48 left `BabyDragon.Haunting.GhostsInWorld(excludePlayableGhosts)`: the same count as `Urnstone.GhostsInWorld` (§38)
+over `Sim.VisibleActors`, but static and with no position. Its callers `Haunting.Run`, `RunFromInventory` and
+`Definition.Test` refuse the haunting at `kGhostMaxGhostsInWorld` [verified, decompiled].
+
+**The asking Sim** [verified, decompiled]. A Sim's interactions and autonomy run on the Sim's own script task, and EA
+reads that: `Sim.LoopIdle` throws when `Simulator.CurrentTask != ObjectId` (unless the caller is its sync partner).
+So inside those callers `GameObject.GetObject<Sim>(Simulator.CurrentTask)` is the actor.
+
+**Hook.** `MwDragonGhostHook` swaps `GhostsInWorld`: with a live table and a Sim on the running task, EA's test per
+Sim, counting a ghost only in that Sim's slot, so each slot has the cap of a vanilla town. Another task (the pie menu
+builds its tests on the UI task) or one window: EA's count. EA's count is never below the slot's, so the player's menu
+can hide a haunting that the slot's count would allow, and only while other slots hold ghosts; the autonomous test and
+`Run` use the slot's count. Not counted in `lotPicks` (a count).
+
+The same reading of `Simulator.CurrentTask` would serve other static counts with no position; none is open in this
+list.
+
+Boot line: `.., spell summons in, dragon ghost cap in, ghost cap in, ..`.
+
+build pkg=fa60b8a9; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
