@@ -896,3 +896,47 @@ The probe needs no Atlas world: every EA world has a world lot with routing tree
   rebase after it `PASS` with 0 mismatches. `NOT RUN (EA's pool has no free block)` fails the job: run it again.
 - An EA world's tree may have no 256 m level with a node above it [not known]: the line then says `FAIL` with `no
   256 m level N`, and its second half still answers for EA's two calls.
+
+## 19. First game run (2026-12-05): the probe found no tree, and why no game has one for the world lot
+
+s3 queue `atlas-mw2-1205-local`, job M6: build `6e70ddb`, Sunset Valley. The probe answered `UH-1 mask probe: no world
+lot entry with trees (planner 0x.., entry 0x00000000): not run`, code -3. It was asked three minutes after live mode
+began, and the identity rebase two seconds later read the same (`UH-1 gate: world lot entry 0x00000000, trees 0`): not
+too early **[verified, the repro's times]**. The game ran without a fault.
+
+### 19.1 What was read
+
+- **The world lot has no planner entry, in any game.** EA's lookup `0x628A90` answers no for the id of `[WM+0xB0]`
+  before it looks, the entry maker `0x630CF0` returns for that id before it inserts, and the only tree builder
+  `0x62F8A0` asks the lookup first **[verified: capstone on the installed Steam 1.67 image]**. Two jobs and a read
+  of a third running game: the key was in no table **[verified]**.
+- **Every tree is a lot entry's and stands in the lot's own frame**: box (-2, -2) to the lot's size + 2, root side 32,
+  64 or 128 m; 330 trees on 82 lots, each with the tree vtable and the planner at `+0x20` **[verified, the game
+  read]**. No tree spans the world, so none has a 256 m level.
+- **`[entry+0x84]` is not the lot**: the entry's own object, lot id at `+0xC / +0x10` **[verified: capstone, 82 of
+  82]**. UH-3 skipped every lot (`lot entries 0 (no entry 92)`).
+- The node counts of §17.3 item 1, taken by a read of the running game with `mwm::TreeCount`'s rules: 79 226 internal
+  nodes, 198 298 leaves, count not 1: 0, parent link not the node above: 0, without a child: 0, another vtable: 0
+  **[verified, one game]**. This is the inferred row of §16.1 (count `+0x07` is 1), for lot entry trees.
+
+### 19.2 What it means
+
+- §15 to §17: the world-lot tree step has no tree to work on in a game. It stays as built and runs on fakes only. A
+  lot entry tree needs no step: it does not hold world coordinates **[verified]**; the entry's matrices do (UH-3).
+  Items of §16.5 and §17.5 that wait for the tree step in a game are moot unless another holder of world-space
+  routing cells is found. Not looked for here: what holds the footprints of objects outside lots (27 to 32 entries of
+  the footprint map `[P+0x24]` had no tree in the game read; the planner's second map `[P+0x3C]` is unread).
+- §18.4 "every EA world has a world lot with routing trees" is wrong.
+
+### 19.3 Changed (one code commit)
+
+| Change | Check |
+|---|---|
+| UH-3: `UhEntryIsOf` (the lot id in the entry's own object) in place of `[entry+0x84] == lot` | the fake entry carries its own object; one new rebase check (another id, no object, the lot itself: not the lot's entry) |
+| The probe counts the trees of every lot entry. `no 256 m level` is told and no longer fails it; the walk's cap is 4 000 000 nodes (277 524 in the game read; it was 200 000). -3 = no lot entry has a tree | one new rebase check (a tree on a lot's entry is counted; no tree: not run, EA's maker not asked) |
+| The line reads `.. Lot entry trees N in M entries, the world lot has none (another shape a, no 256 m level b): ..`; the -3 line `no lot entry with a tree (planner 0x.., lot entries M): not run` | log formats: the two lines of the probe changed |
+
+asi rebase self-check 1157 (was 1155). Rerun: s3 queue `atlas-mw2-1205b-local`. Pass: the probe line `PASS` with
+trees > 0, the three counts 0 (parent link, child, vtable), `fresh`, `emptied`, `as before`; `UH-3 gate: lot entries N` with N > 0 and the
+identity rebase `PASS`. What the rerun still answers: EA's maker and release in a game (§17.3 item 2), and that EA's
+two builders give the stored matrices of a live entry (`uh3-matrix-stale` refuses the rebase if not).

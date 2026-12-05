@@ -23,7 +23,8 @@
 //     bounds +0x10 / +0x14 / +0x18 / +0x1C (min x, z, max x, z: 0x80E570), valid byte +0x20 (0x80EC30). S on every
 //     point and the bounds. A footprint in more than one tree keeps the frame of the first one (not stored): refused.
 //     EA's pin / unpin flush of every tree (0x627100, thiscall planner) runs first at the gate, under the routing lock.
-//   LotEntries (UH-3) per shifted lot, its planner entry (entry+0x84 = the lot): the two matrices +0xA0 (world to
+//   LotEntries (UH-3) per shifted lot, its planner entry (entry+0x84 = the entry's own object, see the correction
+//     below): the two matrices +0xA0 (world to
 //     lot) and +0xE0 (lot to world) are written by EA's builders 0xAB2F00 / 0xAB2E30 (thiscall lot, out; they read
 //     only lot+0x190 (vec4) and lot+0x1A0, so they run on a scratch copy with the shifted origin); refused when the
 //     builders do not give the stored bytes for the lot as it is (stale entry, other FPU state). Portals of the
@@ -46,6 +47,18 @@
 // Values: every 4-byte value UH writes is planned at the gate (old, value after the first direction), compared before
 // it is written (a value that changed since the gate aborts the run: uh-changed) and written back by the rollback.
 // Re-keyed hashes are counted and hashed (order-free) before and after.
+//
+// CORRECTION from the first game runs (2026-12-05: two jobs in an EA world and a read of a third running game). The
+// lot hash and the entry layout above are as read; two readings were wrong:
+//   - The world lot has NO entry. EA's lookup 0x628A90 and its entry maker 0x630CF0 refuse the id of [WM+0xB0], and
+//     the only tree builder 0x62F8A0 asks 0x628A90 first [verified: capstone, and no game had the key]. In a game
+//     WorldLotTree (UH-1, UH-2) and the MW-2 tree step find no tree and plan nothing: "world lot entry 0x00000000".
+//   - Every tree hangs on a LOT entry and stands in the lot's own frame: box (-2, -2) to the lot's size + 2, root side
+//     32, 64 or 128 m (330 trees on 82 lots in the game read) [verified]. A slide leaves them alone; the entry's two
+//     matrices (UH-3) carry the lot's place.
+//   - entry+0x84 is not the lot. It is the entry's own object (0x630CF0: 0x4C bytes, ctor 0x80B3C0, vtable 0xFEAE08)
+//     with the lot id at +0xC / +0x10 [verified: capstone, 82 of 82 entries]. UH-3 asked for [entry+0x84] == lot and
+//     skipped every lot ("lot entries 0 (no entry 92)"): UhEntryIsOf.
 
 // gap sweep (rebase-gaps.inl, docs/022 §8.8.19): one-line hooks below, all no-ops with their [Rebase] switches off
 static bool GsHeldSame(); static bool GsLooseSame(); static void GsLooseRecord(); static bool GsFxQuiet(int on); static void GsBoot(const wchar_t* ini, bool (*readable)(DWORD, SIZE_T));
@@ -155,6 +168,11 @@ static DWORD UhEntry(DWORD P, u64 id) {
     if (RD(q) == (DWORD)id && RD(q + 4) == (DWORD)(id >> 32)) return q + 0x10;
   }
   return 0;
+}
+// the entry is this lot's: its own object at +0x84 carries the lot id at +0xC / +0x10 (EA's maker 0x630CF0 writes both)
+static bool UhEntryIsOf(DWORD e, u64 id) {
+  const DWORD o = RD(e + 0x84);
+  return o && RD(o + 0xC) == (DWORD)id && RD(o + 0x10) == (DWORD)(id >> 32);
 }
 // origin plan of one axis: min' = mn + d - m * half, the largest that still covers [mx - s0, lo]; 2 = none
 static int UhPick(float mn, float mx, float s0, float lo, float d, float* out) {
@@ -456,7 +474,7 @@ static int UhGate(DWORD rw, DWORD wm, DWORD R, const Win& win, float dx, float d
       if (it.holder != H_LOT || it.id == wid) continue;
       if (!In(win, RF(it.p + 0x190), RF(it.p + 0x198))) continue;   // L leaves it where it is
       DWORD e = UhEntry(P, it.id);
-      if (!e || RD(e + 0x84) != it.p) { skipped++; continue; }      // no routing entry (not registered)
+      if (!e || !UhEntryIsOf(e, it.id)) { skipped++; continue; }    // no routing entry (not registered)
       if (UhLotEntry(e, it.p, dx, dz, w, h, oneWay) < 0) rc = -1;
     }
     Log("UH-3 gate: lot entries %d (no entry %d), portals %d, edge keys %d in %d hashes, values %d", g_uh.entries, skipped, g_uh.portals, g_uh.keys, g_uh.nm, g_uh.n - n0);
@@ -1066,23 +1084,29 @@ static const UhSite kUhProbeSite[] = {
 };
 static const DWORD kUhNodePoolPP = 0x011CF430;
 // The probe on one planner (the self-check runs it on the fake world): head = where the pool keeps its free list head.
-// Under the routing lock. 1 pass, 0 a claim failed, -3 no world-lot trees, -4 the pool has no free block (the maker
-// would grow it, which cannot be taken back: not run).
-static int UhProbeOn(DWORD rw, DWORD wm, DWORD* head) {
-  const DWORD P = rw ? RD(rw + 0x95C) : 0, wl = wm ? RD(wm + 0xB0) : 0;
-  const DWORD e = P && wl && RD(P + 0x4C) && RD(P + 0x50) ? UhEntry(P, RD(wl + 0x48) | (u64)RD(wl + 0x4C) << 32) : 0;
-  const DWORD tb = e ? RD(e + 0x74) : 0, te = e ? RD(e + 0x78) : 0;
-  if (!e || te < tb || (te - tb) & 3 || (te - tb) / 4 > 32) { Log("UH-1 mask probe: no world lot entry with trees (planner 0x%08lX, entry 0x%08lX): not run", P, e); return -3; }
-  // 1) read only: what the tree step takes for granted, counted on every world-lot tree
-  mwm::TreeCensus s; memset(&s, 0, sizeof s); int trees = 0, shape = 0, level = 0;
-  for (DWORD q = tb; q < te; q += 4) {
-    const DWORD t = RD(q); if (!t) continue;
-    if (RD(t) != g_uhTreeVt || RD(t + 0x20) != P) { shape++; continue; }
-    trees++;
-    const float s0 = RF(t + 0x38); int d = 1; while (d < 20 && (float)(256 << d) < s0) d++;
-    if ((float)(256 << d) != s0 || (int)RD(t + 0x40) <= d) level++;   // no 256 m level with a node above it and room below
-    mwm::TreeCount([](unsigned a) -> unsigned { return RD(a); }, RD(t + 0x24), 0, kUhInnerVt, 200000, 0, &s);
+// Under the routing lock. 1 pass, 0 a claim failed, -3 no lot entry has a tree, -4 the pool has no free block (the
+// maker would grow it, which cannot be taken back: not run).
+// The trees are those of every lot entry: the world lot has none (the correction at the top; the probe asked for the
+// world lot's entry until the first game run and never ran). Such a tree has no 256 m level: that number is told and
+// no longer fails the probe; the node counts are of EA's node class whatever the tree's size.
+static int UhProbeOn(DWORD rw, DWORD* head) {
+  const DWORD P = rw ? RD(rw + 0x95C) : 0, bk = P ? RD(P + 0x4C) : 0, nb = P ? RD(P + 0x50) : 0;
+  // 1) read only: what the tree step takes for granted, counted on every tree of every lot entry
+  mwm::TreeCensus s; memset(&s, 0, sizeof s); int trees = 0, shape = 0, level = 0, entries = 0, guard = 0;
+  for (DWORD b = 0; bk && nb <= 0x100000 && b < nb; b++) for (DWORD n = RD(bk + 4 * b); n && ++guard <= 100000; n = RD(n + 0x190)) {
+    const DWORD e = n + 0x10, tb = RD(e + 0x74), te = RD(e + 0x78);
+    if (te < tb || (te - tb) & 3 || (te - tb) / 4 > 32) { shape++; continue; }
+    entries++;
+    for (DWORD q = tb; q < te; q += 4) {
+      const DWORD t = RD(q); if (!t) continue;
+      if (RD(t) != g_uhTreeVt || RD(t + 0x20) != P) { shape++; continue; }
+      trees++;
+      const float s0 = RF(t + 0x38); int d = 1; while (d < 20 && (float)(256 << d) < s0) d++;
+      if ((float)(256 << d) != s0 || (int)RD(t + 0x40) <= d) level++;   // no 256 m level with a node above it and room below
+      mwm::TreeCount([](unsigned a) -> unsigned { return RD(a); }, RD(t + 0x24), 0, kUhInnerVt, 4000000, 0, &s);   // 277 524 nodes on 82 lots in the game read
+    }
   }
+  if (!trees) { Log("UH-1 mask probe: no lot entry with a tree (planner 0x%08lX, lot entries %d): not run", P, entries); return -3; }
   // 2) EA's maker and release, once: the node is never linked, so no tree is written; the pool's block comes back
   // with the bytes it had
   const DWORD h0 = *head; BYTE was[0x1C]; DWORD n = 0, held = 0; bool fresh = false; int bytes = -1;
@@ -1096,16 +1120,16 @@ static int UhProbeOn(DWORD rw, DWORD wm, DWORD* head) {
       memcpy((void*)(DWORD_PTR)h0, was, sizeof was);
     }
   }
-  const bool round = h0 && fresh && bytes >= 0, sound = trees > 0 && !shape && !level && !s.link && !s.bare && !s.odd && !s.cut;
-  Log("UH-1 mask probe (TEST ONLY, MaskProbe=1): %s. World-lot trees %d (another shape %d, no 256 m level %d): internal nodes %d, leaves %d, count not 1: %d, parent link not the node above: %d, without a child: %d, another vtable: %d%s. EA's maker: pool head 0x%08lX, node 0x%08lX (%s); EA's release: slot %s, pool head 0x%08lX (%s), bytes of the block put back %d. No tree was written",
-      !h0 ? "NOT RUN (EA's pool has no free block)" : round && sound ? "PASS" : "FAIL", trees, shape, level, s.inner, s.leaves, s.count, s.link, s.bare, s.odd, s.cut ? " (the walk was cut)" : "",
+  const bool round = h0 && fresh && bytes >= 0, sound = trees > 0 && !shape && !s.link && !s.bare && !s.odd && !s.cut;
+  Log("UH-1 mask probe (TEST ONLY, MaskProbe=1): %s. Lot entry trees %d in %d entries, the world lot has none (another shape %d, no 256 m level %d): internal nodes %d, leaves %d, count not 1: %d, parent link not the node above: %d, without a child: %d, another vtable: %d%s. EA's maker: pool head 0x%08lX, node 0x%08lX (%s); EA's release: slot %s, pool head 0x%08lX (%s), bytes of the block put back %d. No tree was written",
+      !h0 ? "NOT RUN (EA's pool has no free block)" : round && sound ? "PASS" : "FAIL", trees, entries, shape, level, s.inner, s.leaves, s.count, s.link, s.bare, s.odd, s.cut ? " (the walk was cut)" : "",
       h0, n, !h0 ? "not asked" : fresh ? "fresh: kind 1, count 1, no parent, no child" : "NOT EA's fresh node", !h0 ? "-" : held ? "NOT emptied" : "emptied", *head,
       !h0 ? "-" : bytes >= 0 ? "as before" : "NOT as before: the pool is not as it was", bytes < 0 ? 0 : bytes);
   return !h0 ? -4 : round && sound ? 1 : 0;
 }
 // TEST ONLY ([MultiWindow] MaskProbe=1 beside Mask=1, default 0; hub command "rebase mask probe"; handoff §17). The
 // tree step's two EA calls have run only as fakes: this runs them once in the game, on the live planner, and counts
-// on the real world-lot trees what the step takes for granted. Sim thread, under the routing lock, as the step.
+// on the real trees (those of the lot entries: the world lot has none) what the step takes for granted. Sim thread, under the routing lock, as the step.
 // Nothing stays: no tree is written, and EA's pool has its block back byte for byte. Never asked by a slide.
 // 1 pass, 0 fail, -1 no world, -2 EA's two calls or the pool's sites are not as read, -3, -4 (UhProbeOn), -5 the
 // lock was not taken; a fault is the caller's (MkProbe: -99).
@@ -1118,7 +1142,7 @@ static int UhNodeProbe(DWORD wm, DWORD rw) {
   if (off) { Log("UH-1 mask probe: %s: not run", off); return -2; }
   if (g_lockEnter && g_lockEnter(rw + 0x918) <= 0) { Log("UH-1 mask probe: the routing lock was not taken: not run"); return -5; }
   int rc = -99;
-  __try { rc = UhProbeOn(rw, wm, (DWORD*)(DWORD_PTR)(pool + 0x10)); } __finally { if (g_lockLeave) g_lockLeave(rw + 0x918); }
+  __try { rc = UhProbeOn(rw, (DWORD*)(DWORD_PTR)(pool + 0x10)); } __finally { if (g_lockLeave) g_lockLeave(rw + 0x918); }
   return rc;
 }
 static const DWORD kUhArrayVt = 0x00FF99D8;   // SceneModelArray (ctor 0x6F9A10, +0x20 = 0x6F80A0 ignores the matrix): derived, not in V

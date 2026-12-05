@@ -184,8 +184,8 @@ static void SelfCheckUh() {
   BYTE *rw = UhZ(0x1000), *P = UhZ(0x200), *bk = UhZ(64), *nodeW = UhZ(0x1A0), *nodeL = UhZ(0x1A0), *tv = UhZ(16), *tree = UhZ(0x60), *root = UhZ(0x20),
        *c1 = UhZ(0x20), *c3 = UhZ(0x20), *wm = UhZ(0x100), *wl = UhZ(0x60), *H = UhZ(0x10), *hb = UhZ(16), *hn = UhZ(0x14), *he = UhZ(0x14), *fp = UhZ(0x40),
        *cache = UhZ(0x24), *polys = UhZ(16), *pts = UhZ(32), *R = UhZ(0x20), *lot = UhZ(0x1C0), *rooms = UhZ(0x44), *pv = UhZ(8), *portal = UhZ(0x60),
-       *eb = UhZ(16), *en1 = UhZ(12), *en2 = UhZ(12);
-  bool built = rw && P && bk && nodeW && nodeL && tv && tree && root && c1 && c3 && wm && wl && H && hb && hn && he && fp && cache && polys && pts && R && lot && rooms && pv && portal && eb && en1 && en2;
+       *eb = UhZ(16), *en1 = UhZ(12), *en2 = UhZ(12), *eo = UhZ(0x4C);
+  bool built = rw && P && bk && nodeW && nodeL && tv && tree && root && c1 && c3 && wm && wl && H && hb && hn && he && fp && cache && polys && pts && R && lot && rooms && pv && portal && eb && en1 && en2 && eo;
   Chk(built, "UH fakes allocated");
   if (built) {
     const DWORD fakeVt = 0xDEAD0001; g_uhTreeVt = fakeVt;
@@ -212,7 +212,8 @@ static void SelfCheckUh() {
     // a lot at (3000, 100) with its entry, one room, one portal, one edge-hash node pair
     RF(UA(lot) + 0x190) = 3000; RF(UA(lot) + 0x198) = 100; RF(UA(lot) + 0x1A0) = 0.5f;
     UhFakeW2L(UA(lot), (float*)(DWORD_PTR)(eL + 0xA0)); UhFakeL2W(UA(lot), (float*)(DWORD_PTR)(eL + 0xE0));
-    RD(eL + 0x84) = UA(lot);
+    // the entry's own object (EA's maker 0x630CF0): not the lot; it carries the lot id at +0xC / +0x10
+    RD(UA(eo) + 0xC) = (DWORD)lid; RD(UA(eo) + 0x10) = (DWORD)(lid >> 32); RD(eL + 0x84) = UA(eo);
     const int c0 = 3 * 64 + 93;   // chunk (x 93, z 3): 3000 / 32, 100 / 32 (any value inside the grid)
     RD(eL + 8) = 0x0005u | ((DWORD)c0 << 16);
     RD(eL + 0x90) = UA(rooms); RD(eL + 0x94) = UA(rooms) + 0x44;
@@ -269,6 +270,13 @@ static void SelfCheckUh() {
     slots = 0; Chk(UhVerify(1, 1, &slots) == 0, "UH-3 verify: keys and values");
     Chk(UhUndo() && RF(UA(portal) + 0x50) == 3005 && (RD(eL + 8) >> 16) == (DWORD)c0 && UhMapSum(eL + 0x120) == h0 && (RD(UA(en1)) >> 16) == (DWORD)c0, "UH-3 rollback: every value and key back");
     UhFree();
+    // 5b) the entry is the lot's by its own object's lot id: another id there, no object, or the lot itself at +0x84
+    // (how it was read until the first game run: every lot was skipped) is "no entry" and nothing is planned for it
+    { bool other, none, lotPtr;
+      RD(UA(eo) + 0xC) ^= 1; other = UhGate(UA(rw), UA(wm), UA(R), wl2, -64, -32, 1, 1, &li, 1) == 1 && g_uh.entries == 0; UhFree(); RD(UA(eo) + 0xC) ^= 1;
+      RD(eL + 0x84) = 0; none = UhGate(UA(rw), UA(wm), UA(R), wl2, -64, -32, 1, 1, &li, 1) == 1 && g_uh.entries == 0; UhFree();
+      RD(eL + 0x84) = UA(lot); lotPtr = UhGate(UA(rw), UA(wm), UA(R), wl2, -64, -32, 1, 1, &li, 1) == 1 && g_uh.entries == 0; UhFree(); RD(eL + 0x84) = UA(eo);
+      Chk(other && none && lotPtr && UhEntryIsOf(eL, lid) && !UhEntryIsOf(eL, lid + 1), "UH-3: an entry is the lot's by the lot id in its own object (+0x84), not by a lot pointer there"); }
     // 6) a stale entry refuses; a portal that would leave the grid refuses
     RF(eL + 0xA0 + 52) = 9;
     Chk(UhGate(UA(rw), UA(wm), UA(R), wl2, -64, -32, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "uh3-matrix-stale"), "UH-3: stale matrices refuse");
@@ -365,18 +373,26 @@ static void SelfCheckUh() {
           for (int i = 0; i < 0x20; i++) nd[13 * 0x20 + i] = (BYTE)(0xA0 + i);
           RD(N(13)) = N(14); memcpy(blk, nd + 13 * 0x20, 0x20);
           g_treeMake = UhFakePop; g_treeRelease = UhFakePush; g_uhFakeHead = &head; g_uhFakePops = g_uhFakeOdd = 0;
-          Chk(UhProbeOn(UA(rw), UA(wm), &head) == 1 && g_uhFakePops == 1 && head == N(13) && !memcmp(nd + 13 * 0x20, blk, 0x20) && !memcmp(nd, snap, 13 * 0x20),
+          Chk(UhProbeOn(UA(rw), &head) == 1 && g_uhFakePops == 1 && head == N(13) && !memcmp(nd + 13 * 0x20, blk, 0x20) && !memcmp(nd, snap, 13 * 0x20),
               "UH-1 mask probe: EA's maker and release run once; the pool's head and its block are byte for byte as before and no node of the tree is written");
+          // where a game keeps its trees: on the lots' entries (the world lot has none); with no tree anywhere, not run
+          { const DWORD t0 = RD(eW + 0x74), t1 = RD(eW + 0x78);
+            RD(eW + 0x74) = 0; RD(eW + 0x78) = 0; RD(eL + 0x74) = t0; RD(eL + 0x78) = t1; g_uhFakePops = 0;
+            const bool onLot = UhProbeOn(UA(rw), &head) == 1 && g_uhFakePops == 1 && head == N(13);
+            RD(eL + 0x74) = 0; RD(eL + 0x78) = 0;
+            const bool none = UhProbeOn(UA(rw), &head) == -3 && g_uhFakePops == 1 && head == N(13);
+            RD(eW + 0x74) = t0; RD(eW + 0x78) = t1;
+            Chk(onLot && none, "UH-1 mask probe: a tree on a lot's entry is counted; with no tree on any entry it is not run and EA's maker is not asked"); }
           RD(N(7) + 0xC + 8) = 0;   // B without a child: EA keeps no such node
-          const bool bare = UhProbeOn(UA(rw), UA(wm), &head) == 0; RD(N(7) + 0xC + 8) = N(11);
+          const bool bare = UhProbeOn(UA(rw), &head) == 0; RD(N(7) + 0xC + 8) = N(11);
           RD(N(4) + 8) = N(0);      // a parent link that is not the node above
-          const bool link = UhProbeOn(UA(rw), UA(wm), &head) == 0; RD(N(4) + 8) = N(1);
+          const bool link = UhProbeOn(UA(rw), &head) == 0; RD(N(4) + 8) = N(1);
           Chk(bare && link && head == N(13) && !memcmp(nd + 13 * 0x20, blk, 0x20) && !memcmp(nd, snap, 13 * 0x20), "UH-1 mask probe: a node without a child, or a parent link that is not the node above, fails it; still nothing is left behind");
-          g_uhFakeOdd = 1; const bool stale = UhProbeOn(UA(rw), UA(wm), &head) == 0 && head == N(13) && !memcmp(nd + 13 * 0x20, blk, 0x20);
-          g_uhFakeOdd = 2; const bool kept = UhProbeOn(UA(rw), UA(wm), &head) == 0 && head == N(14);   // a release that gives nothing back
+          g_uhFakeOdd = 1; const bool stale = UhProbeOn(UA(rw), &head) == 0 && head == N(13) && !memcmp(nd + 13 * 0x20, blk, 0x20);
+          g_uhFakeOdd = 2; const bool kept = UhProbeOn(UA(rw), &head) == 0 && head == N(14);   // a release that gives nothing back
           Chk(stale && kept, "UH-1 mask probe: a node that is not EA's fresh one fails it (its block still goes back); a pool that is not as before fails it");
           head = 0; g_uhFakeOdd = 0; g_uhFakePops = 0;
-          Chk(UhProbeOn(UA(rw), UA(wm), &head) == -4 && g_uhFakePops == 0 && head == 0, "UH-1 mask probe: a pool without a free block is not asked (the maker would grow it)");
+          Chk(UhProbeOn(UA(rw), &head) == -4 && g_uhFakePops == 0 && head == 0, "UH-1 mask probe: a pool without a free block is not asked (the maker would grow it)");
           g_quiet = q0; g_treeMake = UhFakeMake; g_treeRelease = UhFakeRelease; memcpy(nd, snap, 16 * 0x20); }
         // nothing armed: the same gate call is UH-1's origin step again
         g_mk.slot = 0; RF(UA(tree) + 4) = -1; RF(UA(tree) + 8) = -1; RF(UA(tree) + 0xC) = 2049; RF(UA(tree) + 0x10) = 2049; RF(UA(tree) + 0x38) = 4096;
@@ -411,7 +427,7 @@ static void SelfCheckUh() {
       g_uhRoute = 1; Chk(UhCovers(1) && UhLeft(1) == NULL && !UhCovers(5), "UH list: routing covered with all four parts, window restore stays");
       g_uhFpComplete = sc; g_uhRoute = sr; g_uhLoose = sl; }
   }
-  BYTE* all[] = { rw, P, bk, nodeW, nodeL, tv, tree, root, c1, c3, wm, wl, H, hb, hn, he, fp, cache, polys, pts, R, lot, rooms, pv, portal, eb, en1, en2 };
+  BYTE* all[] = { rw, P, bk, nodeW, nodeL, tv, tree, root, c1, c3, wm, wl, H, hb, hn, he, fp, cache, polys, pts, R, lot, rooms, pv, portal, eb, en1, en2, eo };
   for (BYTE* p : all) _aligned_free(p);
   Chk(UhFrameBlock() == 0 || RD(kUhFrameDbPP) != 0, "UH-4: no FrameDatabase = nothing done");
   SelfCheckUhFx();
