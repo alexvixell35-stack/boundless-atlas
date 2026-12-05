@@ -615,7 +615,8 @@ on a mismatch. None is written without a mask for part of the grid, bar the last
 
 ### 16.5 Still open (the arm gate keeps `-95` until 1 to 4 are in)
 
-**Items 3 and 4 were built in the sixth step (§17), with a test probe for item 1; the list as it stands now is §17.5.**
+**Items 3 and 4 were built in the sixth step (§17), with a test probe for item 1; the list as it stands now is §17.5
+(and §18 for the readers of the window's frame and the probe's queue).**
 
 1. **EA's two calls in the game.** They were read, not run: the self-checks use fakes, because EA's pool exists only
    in the game. The first masked job must show a step with `nodes made` and one with nodes taken out, a route
@@ -701,9 +702,9 @@ that succeeded (`Mask=1`, the whole grid; 0: no single slot, so the table stays 
 | `RestoreParked`, `RestoreParkedObjects` (`SlideParkCore.Shift`, `TakeDue`) | A tile-local record is placed at the window shift, which a slot's slide leaves: it stays in the dropped column, reads inside the box and comes straight back into the world. A plain record of another slot takes this slot's step | records carry their slot; `ShiftNow` is the slot's frame |
 | `ParkSims`, `ParkObjects` (`ToTile`) | the record's tile is taken with the window shift, not the slot's | `ShiftNow` |
 | `DriveTick` (`Reached`, `ClipLow`, `MayAsk`, `NeedProbe`, `SetEdge`) | the set's low edge and a closed direction are judged by the window shift, which never moves under a slot | `ShiftNow` |
-| `LoadParkedObjects` | records of a save are placed with the window shift | **open**: no load restores a slot's extra at all (saves with a moved slot are refused) |
-| `Rebase.LivePoint` (HB-4, the houseboat guard) | with a part mask armed it answers for the armed slot's box only: a point of another slot, or of the unmoved rest, is "not live" | **open**: it needs the whole window, which no call answers once a part mask is armed |
-| `LongRoute.cs:76` | set coordinates from `Window(4 / 5)`, the window shift without the slot's extra | **open** (MW-7: routes across a cut) |
+| `LoadParkedObjects` | records of a save are placed with the window shift | the slot that shows a record places it in its own frame (§18.1); inert until a load restores slots |
+| `Rebase.LivePoint` (HB-4, the houseboat guard) | with a part mask armed it answers for the armed slot's box only: a point of another slot, or of the unmoved rest, is "not live" | the whole window, `Window(33..36)` (§18.1) |
+| `LongRoute.cs:76` | set coordinates from `Window(4 / 5)`, the window shift without the slot's extra | the slot's own window and frame (§18.1) |
 | `Rebase.WindowGate`: `slid` | "the window is slid" is the window shift only | a moved slot refuses the save before it |
 
 The other callers of `Box()` (`HouseholdStep`, `SlideRefusal`, `WillPark`, `MoveToRecord`, the entered column, the
@@ -782,7 +783,8 @@ the job's report (it settles the inferred row of §16.1).
    not read: if it stays, every such step is refused `mw-tree-leaving-occupied`. Settle with the first masked job.
 4. **A save and a load with a moved slot**: refused at the save (§17.1). The load rule (MW-8) has to restore each
    slot's extra before that can go; `LoadParkedObjects` follows it (§17.2).
-5. `Rebase.LivePoint` and `LongRoute.cs:76` (§17.2).
+5. `Rebase.LivePoint` and `LongRoute.cs:76` (§17.2): fixed in the seventh step (§18.1). Left of that kind: `longroute.cpp:479`
+   `GoalsFar` (§18.2).
 6. Slots without the selected Sim are not driven; the tracker's locations are not slots until MW-7's cut arms them
    (a moved line with a location on its live rectangle is "missing" at load, by `MwSidecarCore.Check`).
 7. A 512 m slot (2 cells) never triggers the driver: `SlideDriveCore.EdgeOf` caps the trigger at half the window
@@ -821,3 +823,76 @@ M1 to M5 of §10 stand; `atlas:mw native` reads 8. New, runnable now (no part of
 |---|---|---|---|
 | M6 node probe | job A's world, `[Rebase] WorldLotTree=1`, `[MultiWindow] Mask=1 MaskProbe=1`; `rebase mask probe`, then a route across the town and a save | `atlas:mw mask probe on (MaskProbe=1, TEST ONLY)`; `UH-1 mask probe (TEST ONLY, MaskProbe=1): PASS. World-lot trees N ..`; `hub: RESULT CHECKED rebase mask probe: pass` | PASS with N > 0; no `FAIL`; the route and the save as in M1; report `count not 1` |
 | M6b off arm | as M6 with `MaskProbe=0` | `RESULT REFUSED rebase mask probe: [MultiWindow] MaskProbe=0 ..`; no `UH-1 mask probe` line | the refusal |
+
+## 18. Seventh step (2026-12-05, late): the other readers of the window's frame; the probe's queue
+
+One code commit on `5abe6fb`: `6e70ddb`, not pushed. Still build only; the game was not started. The arm gate is
+unchanged (`-95`). §17.2 listed three places with the fault of the parked records; they are fixed the same way, and
+every other reader of the window's frame was looked for once more.
+
+**The rule**: a place stands in the frame of the slot whose cells hold it, the window shift plus that slot's extra.
+Nothing changes without a slot that slid alone: the slot table is empty and every cell's extra is 0.
+
+### 18.1 Fixed
+
+| Reader | What it did with one slot armed or moved | Now | Check, mutants |
+|---|---|---|---|
+| `Rebase.LivePoint` (`FarDock.cs:236`, `:250`, `:281`, `:340`) | answered for the armed slot's box only: a point of another slot, or of the rest of the world, was "not live" | the whole window: `RebaseNative.Window(33..36)` (`MkAll`, `IcWindow`). An atlas.asi without it answers an empty box and the armed box is asked, as before | `MwArmCore.LiveBox`: 1 check, 3 mutants; `MkAll`: 1 asi check, hand mutant |
+| `LongRoute.Window` at the plan's goal and for each trip of `DriveTick` | the set window was the terrain extents at minus the window shift, for every place | for a place in a slot: that slot's cells less its own frame (`Rebase.SlotWindow`, `MwArmCore.Frame`, `SetWindow`); the whole window where no slot stands | 2 checks, 5 mutants |
+| `Rebase.LoadParkedObjects` | a tile-local record placed at the window shift | the record is a set position: the slot that shows it places it in its own frame and takes the record; a place the window's frame puts into cells that show another place stays parked (`MwArmCore.Shown`). **Inert until a load restores slots** (the table is empty at every load, and a save with a moved slot is refused) | 6 checks, 5 mutants |
+| `pagedlots.cpp` `ShiftWrite`, `ShiftRead`, the page-in step (found by the sweep) | a lot's page was written, checked and shifted at page-in against the window shift (`AtlasRebaseShiftNow`, `AtlasRebasePageInBegin`): a lot paged out of a moved slot and back in would have had its objects off by the slot's extra | the lot's frame: `AtlasRebaseShiftAt` at the lot's origin (`LotFrame`); a lot whose origin cannot be read keeps the window shift | 2 asi checks, hand mutant |
+
+### 18.2 The sweep: every other reader
+
+Looked for: `g_shift`, `g_ttShift`, the routing origin `wm+0xB4`, every `AtlasRebase*` export, and in the script
+half `RebaseNative.Window(`, `ShiftNow(`, `Box()` and any internal call named for a shift, an origin or a frame.
+No helper of the `WinOrigin` kind exists in either half [verified, grep].
+
+| Reader | Verdict | Reason |
+|---|---|---|
+| `IcWindow(4 / 5)` | safe | the window shift by design; the script half adds the slot's extra (`ShiftNow`, `SlotWindow`) |
+| the R-1 line: `WrShiftOut`, the load check (`rebase-p3.inl:604`), the restore (`rebase-wr.inl:442`, `:707`) | safe | the line holds the window shift only (§5); a save with a moved slot is refused (§17.1), so no load meets an extra |
+| `g_shift` logs and resets (`rebase.cpp:3159`, `:3551`, `rebase-p3.inl:431`) | safe | a log line or a reset, with `MkHReset` beside each reset |
+| `MkShiftCommit`, `MkSlotShift`, `MkTtShift`, site H (`rebase-r7.inl:153`), `TtTables` (`rebase-tt.inl:140`, `:189`) | fixed before | steps one to three |
+| `g_ttShift` in `StripPrebuild` (`rebase-strip-pre.inl:158` to `:267`) | safe | no strip is built ahead or taken while part of the grid is armed (§13.2) |
+| `g_ttShift` gate snapshot, logs, reset (`rebase-tt.inl:367` to `:388`, `rebase.cpp:1116`, `:3504`) | safe | the slot's own start is `MkGateExtra` |
+| routing origin: `Session`, `IcWindow` | fixed before | `MkWin`; under a part mask the origin must be 0 (-96) |
+| routing origin: `rebase-wr.inl:475`, `rebase-sea.inl:59`, `rings.cpp:925` / `:940`, `world8192.cpp:89` | safe | the world's extent or a tile's place in it; no frame is taken from it (the sea step itself is masked, §13.2) |
+| `MultiWindow.cs:408` `Window(31)` | safe | a switch read-back |
+| `Rebase.WindowGate` `slid` | safe | the moved-slot refusal stands before it |
+| `LongRoute.LegsProbe` | safe | a harness line: it takes set coordinates and names the whole window |
+| the 13 callers of `Box()` | safe | §17.2: the box of the slide in hand |
+| `longroute.cpp:479` `GoalsFar` | **open** | not a frame: it tests a goal against the whole routing window, so a goal in another slot counts as near. It needs the same-slot test at the goal (MW-7 / MW-10, as §6), not a shift |
+
+### 18.3 Proof
+
+- **No slot moved: as before.** `AtlasRebaseShiftAt` gives the window shift without a table (asi check);
+  `SlotWindow`, `Shown` and `LiveBox` are reached only with a slot table or an armed part mask. The
+  forced-rectangle run passes: asi rebase self-check 1155 of 1155 (was 1152), five runs.
+- `tools/selftest/multiwindow` 181 checks (was 172), 89 / 89 mutants (was 76).
+- Hand glue mutant, one copy of `native/atlas`: `MkAll` with half the height and `AtlasRebaseShiftAt` without the
+  z extra failed three checks in each of the five runs.
+- Not covered by a check: the binders (`LivePoint`, `SlotWindow`, `LongRoute.Window`, the loop of
+  `LoadParkedObjects`) and `pagedlots.cpp` `LotFrame` (they read the game).
+
+Gates at `6e70ddb`: native `build.cmd` (/W4 /WX) and managed build; multiwindow selftest; asi rebase 1155, multi-window
+22 + isolate 24, meta scope PASS (15 self-checks, 1474 guarded globals, 0 leaks; the p1 self-check 36 among them); `icall-guard-check`, `selfcheck-standdown-check` (11 sites),
+`swap-target-check`, `shape-rows-check` (213 rows, 0 off); `log-formats diff` against `5abe6fb`: 0 added, 0 removed,
+0 changed; queue rules 0 break. The other selftests and `native/atlas/test-*` were run on `5abe6fb`; none of their
+cores changed.
+
+### 18.4 The probe's queue (job M6)
+
+The probe needs no Atlas world: every EA world has a world lot with routing trees, and the command arms nothing.
+
+- Build: detached worktree `atlas-mw2-build` at `6e70ddb`; staged as `game-copy/atlas-mw2-1205/` (atlas.asi sha256
+  `0e1382dc`, atlas.package `4859e3b1`, pkg=`2e819cb0`, atlas-oop.dll the atlas-all-1204 file) with mod set
+  `game-copy/mod-sets/atlas-mw2-1205`.
+- s3 branch `test/atlas-all-1204`, commit `de599736` (not pushed): queue `atlas-mw2-1205-local.json`, one job of
+  about 14 minutes, repro `atlas-mw2-mask-probe-sv`: a new game of Sunset Valley, three minutes of play, `rebase mask
+  probe`, `rebase 0 0`, one minute, quit to the menu. Dry-run exit 0 (preflight ok, 35 rules ok, the start line not
+  checkable); `fix-repro-check` ok. **Not run.**
+- Pass: the probe line `PASS` with trees > 0, the three counts 0, `fresh`, `emptied`, `as before`; the identity
+  rebase after it `PASS` with 0 mismatches. `NOT RUN (EA's pool has no free block)` fails the job: run it again.
+- An EA world's tree may have no 256 m level with a node above it [not known]: the line then says `FAIL` with `no
+  256 m level N`, and its second half still answers for EA's two calls.

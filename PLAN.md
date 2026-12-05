@@ -204,8 +204,9 @@ setup (docs/069 §4).
     two-slot fake. The gate arms the whole grid only. Steps three to six (2026-12-04 / 05, handoff §14 to §17):
     `Session`'s window and shift commit, the world-lot tree step (plan and apply halves, EA's node maker and release
     read in the binary), the script half (who arms, the driver per slot, parked records, Busy, the sidecar's `off`),
-    the guard-step refusal, and a test probe of EA's two calls (`[MultiWindow] MaskProbe=0`). Next: the probe and the
-    masked jobs in the game, then the list of handoff §17.5 before `-95` can go.
+    the guard-step refusal, and a test probe of EA's two calls (`[MultiWindow] MaskProbe=0`). Seventh step (handoff §18): the other readers of the window's frame, and the
+    probe's queue on Sunset Valley (s3 `atlas-mw2-1205-local`, written and dry-run). Next: that queue and the masked jobs
+    in the game, then the list of handoff §17.5 before `-95` can go.
 
 0za. Multi-window MW-4, MW-5, MW-8, MW-6 (in part), MW-10 (first piece) built 2026-12-04, offline only, not run
 (handoff `docs/handoff/mw-next-1204.md`, branch `feature/mw-next-1204`, one commit per package, native MW 6). All default
