@@ -615,9 +615,12 @@ window and its shift commit follow the armed rectangle. Since the fourth (handof
 is planned for a slot (`mwm::TreePlan`, `UhTreeMask`): the child slots and parent links as planned values that the
 existing UH writer applies and rolls back, and only the slot's footprint polygons move. Since the fifth (handoff
 §16) a parent that does not exist is made with EA's node maker and a parent the step leaves empty is taken out and
-released with EA's release, both read in the binary; an entry above the 256 m level is still refused. The script
-half and the guard are not built, so the gate still arms the whole grid only, which is the single window's slide
-[verified, self-check].
+released with EA's release, both read in the binary; an entry above the 256 m level is still refused. Since the
+sixth (handoff §17) the script half is built (one place arms, with the guard between slots; the slide driver arms the
+selected Sim's slot; parked records, the busy slot and the sidecar's `off` follow a slot's own frame) and a slot's
+step larger than the guard is refused. EA's two calls have still run only as fakes (a test probe runs them once in
+the game, `[MultiWindow] MaskProbe`), and a save with a moved slot is refused, so the gate still arms the whole grid
+only, which is the single window's slide [verified, self-check].
 
 **World-lot routing trees at 256 m (G-563, closed statically, MW-0).** Read: insert `0x6653A0` (recursive, three
 callers `0x66563E`, `0x66570A`, `0x665E72`), the bounds setter `0x6646F0` and the walk cursor `0x66A040` [verified].

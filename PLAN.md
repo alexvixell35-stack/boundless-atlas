@@ -201,8 +201,11 @@ setup (docs/069 §4).
     whole-world slide's functions, site H wired, Busy per slot, the R-1 format settled, `InSameSlot` called by the lot
     pager. Second step the same day (handoff §13): the table passes read the armed rectangle (pass Rt, R-8, the R-9 gate,
     re-entry, sea), equal to the whole-window pass on the whole grid (self-check run 5) and run for one slot of a
-    two-slot fake. The gate arms the whole grid only. Next: `Session`'s window and shift commit, the world-lot tree
-    step, who arms (handoff §13.5).
+    two-slot fake. The gate arms the whole grid only. Steps three to six (2026-12-04 / 05, handoff §14 to §17):
+    `Session`'s window and shift commit, the world-lot tree step (plan and apply halves, EA's node maker and release
+    read in the binary), the script half (who arms, the driver per slot, parked records, Busy, the sidecar's `off`),
+    the guard-step refusal, and a test probe of EA's two calls (`[MultiWindow] MaskProbe=0`). Next: the probe and the
+    masked jobs in the game, then the list of handoff §17.5 before `-95` can go.
 
 0za. Multi-window MW-4, MW-5, MW-8, MW-6 (in part), MW-10 (first piece) built 2026-12-04, offline only, not run
 (handoff `docs/handoff/mw-next-1204.md`, branch `feature/mw-next-1204`, one commit per package, native MW 6). All default

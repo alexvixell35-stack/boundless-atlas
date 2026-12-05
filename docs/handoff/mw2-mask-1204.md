@@ -118,7 +118,9 @@ Passes, and what each needs before `-95` can go (lines at this head):
 |---|---|---|
 | `[MultiWindow] Mask` | 0 | the hub command `rebase mask <slot> <i0> <j0> <i1> <j1>` / `rebase mask off` and `MultiWindowNative.Mask` reach the slide's gate. Needs `[Rebase] Enable=1` for a terrain grid. Line at start: `atlas:mw mask on (Mask=1): ..` |
 
-No other key. `atlas:mw native` is 7 (was 6), 10 internal calls (was 9). The start line is unchanged (`rebase=30`).
+| `[MultiWindow] MaskProbe` | 0 | TEST ONLY, beside `Mask=1` and `[Rebase] WorldLotTree=1`: the hub command `rebase mask probe` runs EA's node maker and release once on the live planner and counts the real trees (§17.3). No tree is written. Line at start: `atlas:mw mask probe on (MaskProbe=1, TEST ONLY): ..` |
+
+No other key. `atlas:mw native` is 8 since the sixth step (7 before it, 6 before MW-2), 10 internal calls (was 9). The start line is unchanged (`rebase=30`).
 
 ## 8. Checks
 
@@ -171,8 +173,8 @@ head. FAIL on `RESULT FAIL`, `damaged`, `MISMATCH`.
 ## 11. What remains for MW-2
 
 In order; each step can ship behind `Mask` and lifts `-95` only when all are in. **Steps 2, 3, 4 and 6 were done in
-the second step (§13), step 1 in the third (§14), the plan half of step 5 in the fourth (§15); left are the apply
-half of 5, 7 and the list of §15.4.**
+the second step (§13), step 1 in the third (§14), the plan half of step 5 in the fourth (§15), its apply half in the
+fifth (§16), step 7 and the guard step in the sixth (§17); left is the list of §17.5.**
 
 1. `Session`: `win` from the armed rectangle; the gate check of the routing origin against the cell grid; and
    `IcWindow(0..3)` answering that same rectangle, which is what makes the script half follow (not built: with the
@@ -613,6 +615,8 @@ on a mismatch. None is written without a mask for part of the grid, bar the last
 
 ### 16.5 Still open (the arm gate keeps `-95` until 1 to 4 are in)
 
+**Items 3 and 4 were built in the sixth step (§17), with a test probe for item 1; the list as it stands now is §17.5.**
+
 1. **EA's two calls in the game.** They were read, not run: the self-checks use fakes, because EA's pool exists only
    in the game. The first masked job must show a step with `nodes made` and one with nodes taken out, a route
    across the slot after each, and world quit without a `left allocated` count.
@@ -660,3 +664,160 @@ When `-95` goes, on a world with `WorldLotTree=1` (item 1 of §16.5):
 | the same as a round trip | the same, then `UH-1 mask: the run ends on the gate's values: N of N tree nodes made go back to EA's pool` | no `WARN` |
 | a slot's one-way slide that leaves a parent empty | `.. nodes the step leaves empty and takes out M` with M > 0, then `UH-1 mask: the run ends on the step's values: M of M tree nodes taken out go back to EA's pool` | no `WARN`; a route across the slot after it |
 | world quit after them | `UH-1 mask nodes at world quit: made .., taken out .., given back .., left allocated 0` | `left allocated 0` |
+
+## 17. Sixth step (2026-12-05, night): the script half, the guard step, a test probe of EA's two calls
+
+Items 3 and 4 of §16.5 and a probe for item 1, three commits on `3506a63`: `db79fbe` (the guard step), `de0324c` (the script
+half), `c39f89b` (the probe), not pushed. Still build only; the game
+was not started. **The arm gate is unchanged (`-95`)**, so no slot can be armed and nothing below is reached in a
+game except the probe behind its own test switch. Native MW is 8 (was 7), still 10 internal calls.
+
+### 17.1 Built
+
+| Piece | Where | What |
+|---|---|---|
+| The guard step | `mwm::StepVerdict`, `MkStepGate`, `Session` | One slot steps no further than the guard is wide (`mwm::kGuardCells` = 1 cell, the packer's `MwSlotsCore.kGuardM`): `RESULT REFUSED mask-step-over-guard`, result -89, asked at the window beside `mask-slot-moved`, before anything is listed. The whole window (nothing armed, or the whole grid) steps as far as it is asked |
+| Who arms | `Rebase.ArmSlot`, `MwArmCore.Table` / `Refusal` | Every arm goes through one place: the hub command `rebase mask`, the slide driver, and MW-7's cut when it is built. `sSlots` keeps the cells each slot was last armed for (part of the grid only; the whole grid armed clears it: one window). Before the native gate it refuses an arm closer than the guard to another slot's cells (the native gate knows one rectangle only), and an arm of another slot, or `mask off`, while a slot's entered strip is still being built |
+| The slide driver per slot | `Rebase.DriveTick`, `MwArmCore.Find` | With slots in cells of their own the driver arms the slot that holds the selected Sim (once, when it changes; its back-offs and set edges are forgotten then) and measures against that slot's box, which `RebaseNative.Window(0..3)` already answers. A selected Sim in no slot holds the window. Slots without the selected Sim are not driven (MW-7) |
+| A slot's frame | `Rebase.ShiftNow`, `Mask(-4 / -5)` | The window shift plus the armed slot's extra: the driver's set edges and the tile-local records of parked Sims and objects use it. `Mask(-4 / -5, rect)` reads the extra of any cells (`mwm::ExtraOf`; `kNoExtra` when they are not one slot's) |
+| Parked records per slot | `SlideParkCore.Parked.Slot`, `Shift` / `TakeDue` with a slot | A record carries the slot whose slide parked it. A slot's slide moves and restores its own records only; a whole-window slide every one, as before |
+| Busy, the strip-pending part | `Rebase.BusySlot`, `MwArmCore.Held` | The slot that slid last stays held (budget controller) while `Window(17)` strip cells pend after the command; a running command holds its slot as before |
+| The sidecar writer | `MultiWindowTask.SavePost`, `MwArmCore.Place` | `moved` = a slot stands moved alone (`Mask(-3)`). A slot with cells of its own is written as those cells in metres with `off` = its extra in cells |
+| Refusal names | `MwArmCore.Why`, the hub's result line | -89, -96, -97, -98 are named (`RESULT REFUSED mask-.. (code N)`) |
+| Saves with a moved slot | `Rebase.WindowGate` | **Our choice**: refused (`window save: refused: a slot stands moved alone ..`), as a window that cannot be recorded is: the R-1 line holds the window shift only and no load restores a slot's extra |
+| The test probe | `UhNodeProbe` / `UhProbeOn` (`rebase-uh.inl`), `mwm::TreeCount`, `mwm::TreeFresh`, `[MultiWindow] MaskProbe=0` | §17.3 |
+
+Every managed line of the above sits behind `sSlots.Count > 0` (or `sStripSlot != 0`), which needs a mask armed for
+part of the grid. Until then the only new native calls are reads that answer as before: `Switch("Version")` and
+`Mask(-3)` once per sidecar write (`Sidecar=1`; 0: not moved), and `Switch("Version")` and `Mask(-1)` after an arm
+that succeeded (`Mask=1`, the whole grid; 0: no single slot, so the table stays empty).
+
+### 17.2 Found on the way
+
+**The script half took the window's frame and box for every parked record** [verified, read]. With one slot armed:
+
+| Place | What it would do | Now |
+|---|---|---|
+| `RestoreParked`, `RestoreParkedObjects` (`SlideParkCore.Shift`, `TakeDue`) | A tile-local record is placed at the window shift, which a slot's slide leaves: it stays in the dropped column, reads inside the box and comes straight back into the world. A plain record of another slot takes this slot's step | records carry their slot; `ShiftNow` is the slot's frame |
+| `ParkSims`, `ParkObjects` (`ToTile`) | the record's tile is taken with the window shift, not the slot's | `ShiftNow` |
+| `DriveTick` (`Reached`, `ClipLow`, `MayAsk`, `NeedProbe`, `SetEdge`) | the set's low edge and a closed direction are judged by the window shift, which never moves under a slot | `ShiftNow` |
+| `LoadParkedObjects` | records of a save are placed with the window shift | **open**: no load restores a slot's extra at all (saves with a moved slot are refused) |
+| `Rebase.LivePoint` (HB-4, the houseboat guard) | with a part mask armed it answers for the armed slot's box only: a point of another slot, or of the unmoved rest, is "not live" | **open**: it needs the whole window, which no call answers once a part mask is armed |
+| `LongRoute.cs:76` | set coordinates from `Window(4 / 5)`, the window shift without the slot's extra | **open** (MW-7: routes across a cut) |
+| `Rebase.WindowGate`: `slid` | "the window is slid" is the window shift only | a moved slot refuses the save before it |
+
+The other callers of `Box()` (`HouseholdStep`, `SlideRefusal`, `WillPark`, `MoveToRecord`, the entered column, the
+Rd walk's window, `hhwatch`) test positions against the box of the slide in hand and follow the armed slot [each
+call read; the bodies of `RebaseWalk` and `SlideParkCore.Choose` were not read again].
+
+- Our own, fixed before its commit: the first `kNoExtra` was `0x80000000`, a multiple of 256, so a caller that only
+  tested "whole cells" would have written an offset of -8388608 cells. It is `0x7FFFFFFF` (checked: not a multiple).
+  Looked for the same in the other sentinel of this code, `-90 .. -98` and `-89`: none is read as metres.
+- `tools/selftest/slidepark` printed its count before its last block could run: the line is printed last now.
+
+### 17.3 The test probe
+
+`[MultiWindow] MaskProbe=1` beside `Mask=1`, with `[Rebase] WorldLotTree=1` (default 0; `atlas.ini`). Hub command
+`rebase mask probe` (`MultiWindowNative.Mask(-6)`); never asked by a slide. Sim thread, under the routing lock
+`world+0x918`, as the tree step. One line, `UH-1 mask probe (TEST ONLY, MaskProbe=1): PASS | FAIL | NOT RUN ..`:
+
+1. **Read only: what the tree step takes for granted, counted on every world-lot tree** (`mwm::TreeCount`): internal
+   nodes and leaves; nodes whose count `+0x07` is not 1 (reported, not a failure: §16.1 has it as inferred, and a
+   higher count only delays the free); a parent link that is not the node above; an internal node without a child;
+   another vtable; a tree with no 256 m level and a node above it.
+2. **EA's maker and release, once**: the pool's free list head `[[0x11CF430]+0x10]` is read; the maker `0x628B70` is
+   called with the live planner; the node must be EA's fresh one (`mwm::TreeFresh`) and the pool's former head; EA's
+   release `0x664CE0` takes it back; the head must be as before. **The node is never linked: no tree is written.**
+   The 0x1C bytes of the block are put back as they were, so the pool is byte for byte as before. A pool without a
+   free block is not asked (the maker would grow it, which cannot be taken back): `NOT RUN`, code -4.
+
+Read for it in the installed Steam 1.67 image (capstone by hand, 2026-12-05) **[verified]**: take `0x667990` loads
+the pool `[0x11CF430]`, tests `+0x10`, grows through `0x4E42F0` while it is 0, then pops (`head = [head]`: a free
+block's next is its `+0`); free `0x6679D0` writes the head into the block's `+0` and the block into the head. Three
+site rows (`kUhProbeSite`), checked when the probe runs; `shape-rows-check` has them (213 rows).
+
+What it does not show: a node that was in a tree going back (the release sees the same node either way), the
+routing lock being enough (item 9 of §16.5), and cached search cells (item 6).
+
+**How a job uses it**: `[Rebase] Enable=1 WorldLotTree=1`, `[MultiWindow] Mask=1 MaskProbe=1`; in live mode, once
+the world has loaded, `rebase mask probe`. Pass: `hub: RESULT
+CHECKED rebase mask probe: pass` and the `UH-1 mask probe .. PASS` line with `parent link not the node above: 0,
+without a child: 0, another vtable: 0`, `fresh`, `emptied`, `as before`. Then a route across the town and a save,
+as in any job. `NOT RUN (EA's pool has no free block)`: let the game run a while and ask again (EA's own removes fill the
+free list [inferred]). The count-not-1 number goes into
+the job's report (it settles the inferred row of §16.1).
+
+### 17.4 Proof
+
+- **`Mask=0`, nothing armed, or the whole grid: the release.** Native: `MkStepGate` answers go for any step without
+  a part mask (asi check, both states); the forced-rectangle run (run 5) passes with the new checks in it, 1152
+  of 1152, five runs. `IcMwMask` with `Mask=0` answers 0 for -4 and -5 and -90 for the probe (asi multi-window
+  check, 22 checks, was 18). Managed: no line of the script half runs with an empty slot table (§17.1); the old `Shift` / `TakeDue`
+  are the new ones with slot 0, which takes every record (slidepark check and two mutants).
+- **Pure core, native** (`mwmaskcore.h`): `test-mwmask` 113 checks (was 97), 116 / 116 mutants (was 95 / 95): 7 on the
+  guard step, 3 on the extra, 6 on the census, 5 on the fresh node.
+- **Pure core, managed**: `tools/selftest/multiwindow` 172 checks (was 152), 76 / 76 mutants (was 55): 21 on
+  `MwArmCore` (the guard on each of the four sides, the strip-pending rule, a slot as its own neighbour, the
+  half-open find, held, the names, the sidecar entry; a placed pair of slots passes `MwSidecarCore.Check` as a moved
+  line). `tools/selftest/slidepark` 57 checks (was 54), 17 / 17 mutants (was 13).
+- **Glue** (asi self-check, 11 new checks: 1141 to 1152): the step gate in three mask states; the extra of a
+  rectangle and of the armed slot, with and without a table and a grid; the probe on the two-slot fake with a fake
+  pool (pass with the pool's head and block bytes and every tree node as before; a node without a child and a wrong
+  parent link fail it; a stale node and a release that gives nothing back fail it; an empty pool is not asked).
+  Glue mutants by hand, one copy of `native/atlas` with four mutations, seven checks failed in each of the five
+  runs: `MkStepGate` taking any armed mask for a part mask (1 check), the extra read always from the given
+  rectangle and always on x (3), the probe not putting the block's bytes back (2), the probe passing a node without
+  a child (1).
+- **Not covered by a check**: the binders (`ArmSlot`, the driver's arm, `BusySlot`, `SavePost`, `WindowGate`: they
+  read the game), the probe's outer half (`UhNodeProbe`, `MkProbe`: the site rows, the lock, the fault guard), and
+  `Session`'s own refusal line (as §14.4 item 6).
+
+### 17.5 Still open (the arm gate keeps `-95`)
+
+1. **EA's two calls in a step** (§16.5 item 1). The probe (§17.3) runs them once in the game without a step; the
+   jobs of §16.7 still have to show a step with `nodes made` and one with nodes taken out.
+2. Entries above the 256 m level (§16.5 item 2).
+3. **Who empties the leaving cells** (§15.4 item 3). The hub pages out the lots and parks the Sims and loose objects
+   of the slot's dropped column, as for the window. Whether a parked object's footprint leaves the world-lot tree is
+   not read: if it stays, every such step is refused `mw-tree-leaving-occupied`. Settle with the first masked job.
+4. **A save and a load with a moved slot**: refused at the save (§17.1). The load rule (MW-8) has to restore each
+   slot's extra before that can go; `LoadParkedObjects` follows it (§17.2).
+5. `Rebase.LivePoint` and `LongRoute.cs:76` (§17.2).
+6. Slots without the selected Sim are not driven; the tracker's locations are not slots until MW-7's cut arms them
+   (a moved line with a location on its live rectangle is "missing" at load, by `MwSidecarCore.Check`).
+7. A 512 m slot (2 cells) never triggers the driver: `SlideDriveCore.EdgeOf` caps the trigger at half the window
+   less one cell, which is 0 [verified, read]. The cut must give a slot at least 3 cells, or the rule a new case.
+8. `StripBackground` is still not read for the mask (§14.4 item 4). The script half only keeps the slot's mask
+   armed and its window held while its strip pends.
+9. Items 5 to 9 of §16.5, unchanged.
+
+### 17.6 Gates of this step
+
+Run on the working tree that became the three code commits, with `S3M_ROOT` = an s3 checkout at `afda8177`. The
+game was not started. After the last commit both halves were built again and the asi self-checks run on that build;
+read the commit field from the start line, do not copy it from here. The first two commits were built (native and
+managed) and their own tests run; the full list below is of the last one.
+
+| Gate | Result |
+|---|---|
+| native `native/atlas/build.cmd` (/W4 /WX), managed `node tools/build-mod.ts` | built |
+| `tools/selftest/*` (25 with a `run.ts`, and `readable`) | all PASS (26 exit 0); mwmask 113 checks and 116 / 116 mutants, multiwindow 172 and 76 / 76, slidepark 57 and 17 / 17; the others as before |
+| `native/atlas/test-*` (8) | PASS (mwmask 113, longroute 121; `S3M_ROOT` set) |
+| asi rebase self-check | PASS 1152 (was 1141), five runs |
+| asi meta scope | PASS, 15 self-checks, 1474 guarded globals (was 1473: `MaskProbe`), 0 leaks |
+| asi multi-window | PASS 22 (was 18) + isolate 24 |
+| `icall-guard-check`, `selfcheck-standdown-check` (11 sites), `swap-target-check` (1043 targets) | PASS |
+| `shape-rows-check` on the installed Steam 1.67 image (read only) | PASS, 213 rows, 0 off (the three new rows among them) |
+| `log-formats diff` against `3506a63` | +10 added, 0 removed, 0 changed: `RESULT REFUSED mask-step-over-guard`, six `UH-1 mask probe` lines, `atlas:mw mask probe on`, `drive: ` + the arm, `window save: refused: a slot stands moved alone` |
+| queue rules | 2080 scanned, 0 break |
+
+Not run: the terrainopt oracle (it needs a game copy in `S3M_ROOT`).
+
+### 17.7 Game jobs
+
+M1 to M5 of §10 stand; `atlas:mw native` reads 8. New, runnable now (no part of the grid is armed by it):
+
+| Job | Setup | Expected lines | Pass |
+|---|---|---|---|
+| M6 node probe | job A's world, `[Rebase] WorldLotTree=1`, `[MultiWindow] Mask=1 MaskProbe=1`; `rebase mask probe`, then a route across the town and a save | `atlas:mw mask probe on (MaskProbe=1, TEST ONLY)`; `UH-1 mask probe (TEST ONLY, MaskProbe=1): PASS. World-lot trees N ..`; `hub: RESULT CHECKED rebase mask probe: pass` | PASS with N > 0; no `FAIL`; the route and the save as in M1; report `count not 1` |
+| M6b off arm | as M6 with `MaskProbe=0` | `RESULT REFUSED rebase mask probe: [MultiWindow] MaskProbe=0 ..`; no `UH-1 mask probe` line | the refusal |
