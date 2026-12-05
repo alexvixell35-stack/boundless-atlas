@@ -1045,3 +1045,18 @@ Left of H2: the virtual home swap in `CreateSim` (`FindSimForAssignment`) and `G
 searches around 0, 0, 0). ts3fixes swaps none of the three.
 
 build pkg=7539ef9c; icall-guard PASS. Not run in a game.
+
+## 24. H1 sibling: the nearest lot with a position on it (2026-12-05)
+
+Sweep of `LotManager` (decompile of the local copy) for pickers with a reference: `GetNearestLot(Vector3)` and
+`(Vector3, List<Lot>)` call the 3-argument body, `GetFarthestLot(Lot)` calls the 3-argument body; both are hooked.
+`GetNearestLot(Vector3, out Vector3, bool, bool, TerrainType, params sbyte[])` has a loop of its own (nearest lot whose
+`GetRandomPosition` answers a valid point) and leaked. It is the fourth swap: EA's loop, in EA's order, over the lots
+in the point's slot, so the random position draws are the ones EA's loop makes on that list. No lot: EA's body.
+ts3fixes swaps only the 3-argument overload. Boot line now: `atlas:mw picks hooks nearest in, nearest with a position
+in, farthest in, service leaving in`.
+
+The other LotManager pickers take no reference (`FindLotOfType`, `FindAllLotsOfType`, `SelectRandomLot`,
+`SelectRandomLotForNPCMoveIn`): their slot is the caller's, so they need per-caller hooks (docs/049 §3.5, H6 style).
+
+build pkg=350361e5; icall-guard PASS. Not run in a game (queue atlas-mw2-1205d runs 2b12de4, without this one).

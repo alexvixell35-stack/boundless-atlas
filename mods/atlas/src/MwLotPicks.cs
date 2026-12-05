@@ -11,6 +11,8 @@
 // MwSameSlotCore.InSameSlot(reference, lot centre) holds (a lot belongs to the slot of its centre, as the pager says).
 // shortcut: with no candidate in the reference's slot EA's own pick is returned (another slot, as today); give these
 // callers the Atlas distance of docs/046 LR-4 once the long-route graph is in game.
+// GetNearestLot(Vector3, out Vector3, bool, bool, TerrainType, sbyte[]) (a position on the lot) has its own loop and is
+// swapped too; every other overload calls one of the two hooked bodies.
 // H2 first piece, same switch and rules: Service.FindLotForServiceNPCToDisappearInto (4 callers, a service NPC's random
 // residential lot to walk to and vanish) draws from the lots in the slot of the lot it leaves. The world-quit counts
 // (lotPicks, lotPicksNone) add up all three hooks.
@@ -47,7 +49,9 @@ namespace Atlas
                                         typeof(MwLotPicksHook), "FarthestHook", "FarthestOrig");
             string d = FreezeSwap.Patch(typeof(Service), "FindLotForServiceNPCToDisappearInto", new Type[] { typeof(Lot) },
                                         typeof(MwLotPicksHook), "DisappearHook", "DisappearOrig");
-            sState = "nearest " + In(a) + ", farthest " + In(b) + ", service leaving " + In(d);
+            string e = FreezeSwap.Patch(typeof(LotManager), "GetNearestLot", new Type[] { typeof(Vector3), typeof(Vector3).MakeByRefType(), typeof(bool),
+                                        typeof(bool), typeof(TerrainType), typeof(sbyte[]) }, typeof(MwLotPicksHook), "NearestPosHook", "NearestPosOrig");
+            sState = "nearest " + In(a) + ", nearest with a position " + In(e) + ", farthest " + In(b) + ", service leaving " + In(d);
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -90,6 +94,31 @@ namespace Atlas
             return NearestOrig(point, ignoreList, requireStreetParking);
         }
         public static Lot NearestOrig(Vector3 point, List<Lot> ignoreList, bool requireStreetParking) { return null; }  // stub: receives EA's body
+
+        // The overload with a position on the lot has a loop of its own (not through the body above): EA's loop over the
+        // slot's lots in EA's order, so GetRandomPosition draws as EA's loop would on that list
+        public static Lot NearestPosHook(Vector3 point, out Vector3 pos, bool insideValid, bool outsideValid, TerrainType type, params sbyte[] validFloors)
+        {
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            if (t == null) return NearestPosOrig(point, out pos, insideValid, outsideValid, type, validFloors);
+            MwLotPicks.sPicks++;
+            Lot result = null;
+            pos = Vector3.Invalid;
+            float best = float.MaxValue;
+            foreach (Lot l in LotManager.AllLotsWithoutCommonExceptions)
+            {
+                if (l.IsWorldLot || !MwLotPicks.Same(t, point.x, point.z, l)) continue;
+                float d = (point - l.Position).LengthSqr();
+                if (!(d < best)) continue;
+                Vector3 p = l.GetRandomPosition(insideValid, outsideValid, type, validFloors);
+                if (p != Vector3.Invalid) { pos = p; result = l; best = d; }
+            }
+            if (result != null) return result;
+            MwLotPicks.sNone++;
+            return NearestPosOrig(point, out pos, insideValid, outsideValid, type, validFloors);
+        }
+        public static Lot NearestPosOrig(Vector3 point, out Vector3 pos, bool insideValid, bool outsideValid, TerrainType type, params sbyte[] validFloors)
+        { pos = Vector3.Invalid; return null; }  // stub: receives EA's body
 
         // EA's loop keeps the farthest lot whose plan succeeds (a plan is tried only on a lot farther than the best so far),
         // so its answer is the farthest routable lot: the same here over the slot's lots, plans tried from the farthest in
