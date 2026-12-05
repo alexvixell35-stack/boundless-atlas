@@ -240,6 +240,12 @@ static void SlideTests() {
   Chk(mwm::StepVerdict(true, 512, 0) == mwm::kStepOverGuard && mwm::StepVerdict(true, -512, 0) == mwm::kStepOverGuard, "guard step: two cells on x, either way, is further than the guard");
   Chk(mwm::StepVerdict(true, 0, 512) == mwm::kStepOverGuard && mwm::StepVerdict(true, 0, -512) == mwm::kStepOverGuard && mwm::StepVerdict(true, 256, -257) == mwm::kStepOverGuard, "guard step: the same on z, and one metre over");
   Chk(mwm::StepVerdict(false, 2048, -4096) == mwm::kGo && mwm::StepVerdict(false, -768, 512) == mwm::kGo, "guard step: the whole window steps as far as it is asked, as before");
+  // a rectangle's extra, for the script half
+  const mwm::Rect one = { 1, 2, 2, 3 }, mix = { 0, 2, 2, 3 }, past = { 3, 3, 5, 4 }, home = { 2, 0, 4, 2 };
+  tab[2 * 9 + 1] = -512;
+  Chk(mwm::ExtraOf(tab, 4, 4, one, 0) == 256 && mwm::ExtraOf(tab, 4, 4, one, 1) == -512 && mwm::ExtraOf(tab, 4, 4, home, 0) == 0 && mwm::ExtraOf(tab, 4, 4, home, 1) == 0, "extra: a slot's extra on x and on z; a slot at home has none");
+  Chk(mwm::ExtraOf(tab, 4, 4, mix, 0) == mwm::kNoExtra && mwm::ExtraOf(tab, 4, 4, mix, 1) == mwm::kNoExtra && mwm::ExtraOf(tab, 4, 4, past, 0) == mwm::kNoExtra, "extra: a rectangle over two extras, or outside the grid, has none to tell");
+  Chk(mwm::ExtraOf(NULL, 4, 4, one, 0) == 0 && mwm::ExtraOf(NULL, 4, 4, past, 1) == mwm::kNoExtra && mwm::kNoExtra != 0 && mwm::kNoExtra % 256 != 0, "extra: without a table every slot is at home; the refusal is no whole-cell number");
 }
 
 // ---- the world-lot tree step, on a fake tree in real memory (an x86 build: an address is 32 bits) ----

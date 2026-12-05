@@ -125,6 +125,22 @@ static class SlideParkTest
         // a test command is never held: it may leave a lot dropped, as before (J16 records why the driver holds)
         Chk(!SlideParkCore.Holds(false, false, false) && !SlideParkCore.Holds(false, true, false) && !SlideParkCore.Holds(false, true, true), "a test command is not held by a dirty or a dropped lot");
 
+        // MW-2: one slot slides alone. Only its own records follow the step and are measured against its window
+        {
+            float[] sb = { 0f, 512f, 0f, 512f };   // the window of slot 1
+            SlideParkCore.Parked mine = new SlideParkCore.Parked(1, 600f, 0f, 100f, null), other = new SlideParkCore.Parked(2, 100f, 0f, 100f, null),
+                whole = new SlideParkCore.Parked(3, 700f, 0f, 100f, null), tile = new SlideParkCore.Parked(4, 600f, 0f, 200f, null);
+            mine.Slot = 1; other.Slot = 2; tile.Slot = 1;
+            SlideParkCore.ToTile(tile, 0, 0);
+            List<SlideParkCore.Parked> ps = new List<SlideParkCore.Parked>(new SlideParkCore.Parked[] { mine, other, whole, tile });
+            SlideParkCore.Shift(ps, -256, 0, -256, 0, 1);   // slot 1 steps west: its frame is the window shift plus its extra
+            Chk(mine.X == 344f && tile.X == 344f && tile.Z == 200f && other.X == 100f && whole.X == 700f, "slot slide: the slot's own records take the step (a tile-local one its frame), another slot's and the whole window's stand");
+            List<SlideParkCore.Parked> back = SlideParkCore.TakeDue(ps, sb, 1);
+            Chk(back.Count == 2 && back[0] == mine && back[1] == tile && ps.Count == 2, "slot slide: its own records inside its window come back; another slot's record that reads inside this window does not");
+            SlideParkCore.Shift(ps, 256, 0, 0, 0, 0);       // the whole window slides: every record follows
+            back = SlideParkCore.TakeDue(ps, sb, 0);
+            Chk(other.X == 356f && whole.X == 956f && back.Count == 1 && back[0] == other && ps.Count == 1, "whole-window slide: every record follows and is measured, whatever slot parked it (as before)");
+        }
         Console.WriteLine("slidepark self-check: " + (fails == 0 ? "PASS" : "FAIL") + " (" + checks + " checks, " + fails + " failed)");
         return fails == 0 ? 0 : 1;
     }

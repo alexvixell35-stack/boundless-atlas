@@ -61,6 +61,8 @@ namespace Atlas
         // -92 no terrain grid, -93 rectangle outside the grid, -94 over two slots, -95 part of the grid (table passes not
         // masked yet). 0 disarms. -1: the one slot the slides are limited to (0: the whole window). -2: the armed slot id.
         // -3: 1 once a masked slide has moved a slot alone (the per-cell table of site H exists)
+        // native 8+: -4 / -5 the extra shift in metres on x / z of cells [i0, i1) x [j0, j1), or with i1 <= i0 of the armed slot
+        // (MwArmCore.kNoExtra: not one slot's cells)
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int Mask(int slot, int i0, int j0, int i1, int j1);
     }
 
@@ -417,7 +419,9 @@ namespace Atlas
             if (!AtlasNative.Has(AtlasNative.kMultiWindow)) return; // never call a missing internal call (icall-guard-check)
             if (result != 0) { Say("atlas:mw sidecar write skipped " + kind + ": save result " + result); return; }
             string key = ParkCore.PlaceKey(LoadSaveManager.GetCurrentGameGuid(), sSaveId ?? LoadedSaveId());
-            MwSidecarCore.File f = new MwSidecarCore.File { Key = key, Ticks = SimClock.CurrentTicks, Moved = false };   // nothing is moved before MW-2
+            // MW-2: moved once a masked slide has moved a slot alone (the slide's per-cell table exists); until then the line of before
+            bool moved = MultiWindowNative.Switch("Version") >= 8 && MultiWindowNative.Mask(-3, 0, 0, 0, 0) == 1;
+            MwSidecarCore.File f = new MwSidecarCore.File { Key = key, Ticks = SimClock.CurrentTicks, Moved = moved };
             int sims = 0;
             foreach (MwTrackCore.Location l in t.mTrack.Locations)
             {
@@ -426,6 +430,7 @@ namespace Atlas
                 foreach (ulong id in l.Sims)
                     for (int i = 0; i < t.mLastN; i++)
                         if (t.mBuf[i].Id == id) { if (t.mDesc[i] != 0) { s.Sims.Add(t.mDesc[i]); sims++; } break; }
+                if (moved) SlotPlace(s);
                 f.Slots.Add(s);
             }
             int pid = 100;
@@ -435,12 +440,23 @@ namespace Atlas
                 if (!p.Home)
                     for (int i = 0; i < t.mLastN; i++)
                         if (t.mBuf[i].InHole && t.mBuf[i].HoleLot == p.Lot && t.mDesc[i] != 0) { s.Sims.Add(t.mDesc[i]); sims++; }
+                if (moved) SlotPlace(s);
                 f.Slots.Add(s);
             }
             string line = MwSidecarCore.Line(f);
             int rc = line == null ? -1 : MultiWindowNative.SlotsWrite(key, line);
             if (rc == 0) t.mScWritten++;
             Say("atlas:mw sidecar write " + kind + " key=" + key + " slots=" + f.Slots.Count + " sims=" + sims + " ticks=" + f.Ticks + " rc=" + rc);
+        }
+
+        // MW-2: a slot that stands in cells of its own (Rebase.ArmSlot) is written as those cells, with its extra shift as the
+        // offset. A location with no cells of its own keeps its live rectangle and offset 0: the load rule then calls a
+        // moved line missing (off the cell grid), which is what it is until MW-7's cut gives every location its cells.
+        static void SlotPlace(MwSidecarCore.Slot s)
+        {
+            MwArmCore.Cells c;
+            if (!AtlasNative.Has(AtlasNative.kMultiWindow) || !Rebase.SlotCells(s.Id, out c)) return;   // never call a missing internal call (icall-guard-check)
+            MwArmCore.Place(s, c, MultiWindowNative.Mask(-4, c.I0, c.J0, c.I1, c.J1), MultiWindowNative.Mask(-5, c.I0, c.J0, c.I1, c.J1));
         }
 
         // MW-5: what the budget controller would pick. Logged, not applied: the tracker's tiers and the plan stay.
@@ -453,7 +469,7 @@ namespace Atlas
             if (mPager && mMap != null)
                 foreach (MwPageCore.Pick p in mPage.Queue) { MwPageCore.Square s = mMap.At(p.Key); if (s != null) queue += s.Lots.Count; }
             MwBudgetCore.Inputs inp = new MwBudgetCore.Inputs { FreeBlockMB = free, GrowthMB = commit >= 0 && mCommit0 >= 0 ? Math.Max(0, commit - mCommit0) : -1, QueueLots = queue, NowMs = mBudgetNow,
-                BusySlot = Rebase.Busy ? Rebase.SlideSlot : 0 };
+                BusySlot = Rebase.BusySlot };   // MW-2: also while that slot's entered strip is still being built
             int q = Math.Max(512, Math.Min(plan.QX, plan.QZ) * (int)MwSlotsCore.kCellM);   // the whole Q
             List<MwBudgetCore.Loc> locs = new List<MwBudgetCore.Loc>();
             foreach (MwTrackCore.Location l in mTrack.Locations)

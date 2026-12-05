@@ -23,13 +23,13 @@
 #include "selfscope.h"
 #include "atlas_icall.h"
 
-#define MW_VERSION 7   // 7: [MultiWindow] Mask, the armed mask of the slide (MW-2); 6: [MultiWindow] SameSlot (MW-10); 5: [MultiWindow] Isolate, render isolation hooks (MW-6); 4: [MultiWindow] Sidecar, Slots* (MW-8); 3: [MultiWindow] Budget, CommitMB (MW-5); 2: [MultiWindow] Pager (MW-4)
+#define MW_VERSION 8   // 8: Mask reads -4 / -5 (a slot's extra shift); 7: [MultiWindow] Mask, the armed mask of the slide (MW-2); 6: [MultiWindow] SameSlot (MW-10); 5: [MultiWindow] Isolate, render isolation hooks (MW-6); 4: [MultiWindow] Sidecar, Slots* (MW-8); 3: [MultiWindow] Budget, CommitMB (MW-5); 2: [MultiWindow] Pager (MW-4)
 
 static const DWORD kMwHostStamp = 0x52DEC247, kMwHostSize = 0x00E5A000;  // TS3W.exe Steam 1.67 (as houseboat.cpp)
 
 static wchar_t g_mwDir[MAX_PATH];
 static int g_mwTrack, g_mwTestTier, g_mwRelease, g_mwPager, g_mwBudget, g_mwSidecar, g_mwIsolate, g_mwSameSlot, g_mwMask;
-int AtlasRebaseMask(int slot, int i0, int j0, int i1, int j1);   // rebase-mask.inl: arm (slot > 0), disarm (0), read (-1, -2)
+int AtlasRebaseMask(int slot, int i0, int j0, int i1, int j1);   // rebase-mask.inl: arm (slot > 0), disarm (0), read (-1 .. -5)
 
 void AtlasLogV(const char* fmt, va_list a);   // atlas.cpp: the one writer of atlas.log
 static void MwLog(const char* fmt, ...) { va_list a; va_start(a, fmt); AtlasLogV(fmt, a); va_end(a); }
@@ -550,8 +550,10 @@ static void MwSelfCheck() {
   MW_CHECK(MwSwitchByName("Isolate") == 1 && MwSwitchByName("SameSlot") == 1, "MW-6 and MW-10 switch names");
   MW_CHECK(IcMwIsolate(0, 0, 10, 10, 1) == 0 && IcMwIsoCount(5) == 0 && IcMwIsoCount(0) == 0 && IcMwIsoCount(6) == -1, "no hooks installed: Isolate answers 0 and sets nothing");
   g_mwMask = 0;
+  MW_CHECK(IcMwMask(-4, 0, 0, 0, 0) == 0 && IcMwMask(-5, 0, 0, 16, 16) == 0, "Mask=0: no slot has an extra shift");
   MW_CHECK(MwSwitchByName("Mask") == 0 && IcMwMask(1, 0, 0, 16, 16) == -90 && IcMwMask(-1, 0, 0, 0, 0) == 0 && IcMwMask(-2, 0, 0, 0, 0) == 0 && IcMwMask(0, 0, 0, 0, 0) == 0, "Mask=0: an arm is refused before the slide's code, a read answers no slot");
   g_mwMask = 1;
+  MW_CHECK(IcMwMask(-4, 0, 0, 0, 0) == 0 && IcMwMask(-5, 0, 0, 0, 0) == 0, "Mask=1: the read reaches the slide's code: nothing armed has no extra shift");
   MW_CHECK(MwSwitchByName("Mask") == 1 && IcMwMask(-7, 0, 0, 16, 16) == -91 && IcMwMask(-2, 0, 0, 0, 0) == 0, "Mask=1: the call reaches the slide's gate (a bad slot id is refused there, nothing armed)");
   MW_CHECK(MwSwitchByName("Version") == MW_VERSION && MwSwitchByName("track") == -1 && MwSwitchByName("") == -1, "version, case-sensitive names, unknown -1");
   void* p = VirtualAlloc(NULL, 64 << 20, MEM_RESERVE, PAGE_NOACCESS);

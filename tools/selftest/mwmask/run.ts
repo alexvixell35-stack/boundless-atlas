@@ -119,6 +119,9 @@ const mutants: [string, string, string][] = [
   ["(dx > g || dx < -g || dz > g || dz < -g)", "(dx > g || dx < -g || dz > g)", "guard step: any step north"],
   ["(dx > g || dx < -g || dz > g || dz < -g)", "(dx >= g || dx < -g || dz > g || dz < -g)", "guard step: one guard's width refused"],
   ["const int g = 256 * kGuardCells;", "const int g = 512 * kGuardCells;", "guard step: the guard taken for two cells"],
+  ["? e[axis != 0] : kNoExtra;", "? e[axis == 0] : kNoExtra;", "extra: the axes swapped"],
+  ["return Valid(r, cols, rows) && ShiftOf(tab, cols, r, &e[0], &e[1]) ?", "return (ShiftOf(tab, cols, r, &e[0], &e[1]), Valid(r, cols, rows)) ?", "extra: a rectangle over two slots answers one extra"],
+  ["return Valid(r, cols, rows) && ShiftOf(tab, cols, r, &e[0], &e[1]) ?", "return (!tab || Valid(r, cols, rows)) && ShiftOf(tab, cols, r, &e[0], &e[1]) ?", "extra: without a table a rectangle outside the grid is at home"],
 ];
 
 const out = join(dir, 'out');

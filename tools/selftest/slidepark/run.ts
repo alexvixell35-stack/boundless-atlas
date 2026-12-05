@@ -9,6 +9,7 @@ import { runWithMutants } from '../mutate.ts';
 
 const holds = 'return driver && (dropped || !mayReBorn); }';
 const hold = 'if (holding > 0) return LotPlan.Hold;';
+const of = 'return slot == 0 || p.Slot == slot; }';
 const pages = 'return loaded > 1 && !many ? LotPlan.OverPager : LotPlan.PageEach;';
 runWithMutants('slidepark', join(import.meta.dirname, 'SlideParkTest.cs'), 'SlideParkCore.cs', [
   [holds, 'return driver && dropped; }', 'the driver drops a dirty lot'],
@@ -24,4 +25,8 @@ runWithMutants('slidepark', join(import.meta.dirname, 'SlideParkTest.cs'), 'Slid
   ['if (!page) return LotPlan.Classified;', '', 'a dry look pages'],
   [pages, 'return LotPlan.PageEach;', 'two lots paged through a P1 that cannot park'],
   [pages, 'return loaded > 1 ? LotPlan.OverPager : LotPlan.PageEach;', 'two lots refuse although P1 parks'],
+  [of, 'return true; }', "MW-2: a slot's slide moves and restores another slot's parked records"],
+  [of, 'return p.Slot == slot; }', "MW-2: the whole window's slide leaves a slot's parked records behind"],
+  ['if (!Of(p, slot)) continue;', '', "MW-2: another slot's records follow this slot's step"],
+  ['if (Of(list[i], slot) && InBox(b, list[i].X, list[i].Z)) {', 'if (InBox(b, list[i].X, list[i].Z)) {', "MW-2: another slot's record is measured against this slot's window"],
 ]);

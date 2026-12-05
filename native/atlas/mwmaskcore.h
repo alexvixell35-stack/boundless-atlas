@@ -133,6 +133,14 @@ inline int StepVerdict(bool part, int dx, int dz) {
   const int g = 256 * kGuardCells;
   return part && (dx > g || dx < -g || dz > g || dz < -g) ? kStepOverGuard : kGo;
 }
+// The extra shift (metres) the cells of r stand at, on one axis: what the script half asks for a slot's frame and
+// the sidecar's `off`. kNoExtra (no whole-cell number): r is not inside the grid, or its cells hold more than one
+// extra (not one slot).
+enum { kNoExtra = 0x7FFFFFFF };
+inline int ExtraOf(const int* tab, int cols, int rows, const Rect& r, int axis) {
+  int e[2];
+  return Valid(r, cols, rows) && ShiftOf(tab, cols, r, &e[0], &e[1]) ? e[axis != 0] : kNoExtra;
+}
 
 // ---- the world-lot routing tree: one slot's step (docs/049 §6.1) ----
 // EA's lot quadtree keeps no coordinate in a node: a cell is its path from the root. The root square starts at the

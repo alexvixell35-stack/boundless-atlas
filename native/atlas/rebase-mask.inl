@@ -34,10 +34,21 @@ static void MkShiftCommit(int dx, int dz) { if (MkPart()) return; g_shift[0] += 
 // slot > 0: arm it for the slides that follow (mwm::kArmed, or the refusal; a refusal leaves nothing armed).
 // slot 0: disarm. -1: the one slot the slides are limited to (0: none armed, or the whole grid: every slot moves).
 // -2: the armed slot id. -3: 1 once a masked step has moved a slot alone (the site H table exists). Sim thread (an internal call), as the slide itself.
+// -4 / -5 (native 8): the extra shift in metres, on x / z, of cells [i0, i1) x [j0, j1), or with i1 <= i0 of the armed
+// slot (0: nothing armed); mwm::kNoExtra when the cells are not one slot's. For the script half: a slot's frame is the
+// window shift plus this, and the sidecar's `off` is this in cells.
 int AtlasRebaseMask(int slot, int i0, int j0, int i1, int j1) {
   if (slot == -1) return g_mk.slot && !mwm::IsFull(g_mk.r, g_mk.cols, g_mk.rows) ? g_mk.slot : 0;
   if (slot == -2) return g_mk.slot;
   if (slot == -3) return g_mkH ? 1 : 0;   // a slot has slid alone: its content no longer lies where the real world has it
+  if (slot == -4 || slot == -5) {
+    const bool armed = i1 <= i0;
+    if (armed && !g_mk.slot) return 0;
+    const mwm::Rect asked = { i0, j0, i1, j1 }; const int* t = g_mkH;
+    int cols = g_mkHCols, rows = g_mkHRows;   // the table's own grid; without a table the live one
+    if (!t && (!g_spGrid || !g_spGrid(&cols, &rows))) return mwm::kNoExtra;
+    return mwm::ExtraOf(t, cols, rows, armed ? g_mk.r : asked, slot == -4 ? 0 : 1);
+  }
   if (slot == 0) { if (g_mk.slot) Log("mask: slot %d disarmed (the slide is the whole window's)", g_mk.slot); g_mk.slot = 0; return 0; }
   int cols = 0, rows = 0;
   if (!g_spGrid || !g_spGrid(&cols, &rows)) cols = rows = 0;

@@ -167,6 +167,40 @@ namespace Atlas
         // MW-2: the one slot the slides are limited to (the armed mask's, when it is part of the grid); 0 = the whole
         // window, so a running command holds every slot, as before. Callers ask it only while Busy.
         internal static int SlideSlot { get { return AtlasNative.Has(AtlasNative.kMultiWindow) && MultiWindowNative.Switch("Version") >= 7 ? MultiWindowNative.Mask(-1, 0, 0, 0, 0) : 0; } }
+        // MW-2 script half (MwArmCore; handoff §17). sSlots: the slots that stand in cells of their own. Empty until a
+        // mask for part of the grid has been armed, and then nothing below makes a native call: the single window's slide.
+        static readonly MwArmCore.Table sSlots = new MwArmCore.Table();
+        static int sStripSlot;   // the one slot whose slide ran last (0: the whole window's)
+        static string sDriveArm;
+        static int PartSlot { get { return sSlots.Count == 0 ? 0 : SlideSlot; } }
+        // strip cells not terrain-ready after a slot's own slide (StripBackground outlives the command); not asked otherwise
+        static int StripPending { get { return sStripSlot != 0 && AtlasNative.Has(AtlasNative.kRebase) ? (int)RebaseNative.Window(17) : 0; } }
+        // the slot whose entered strip is still being built
+        static int StripSlot { get { return MwArmCore.Held(false, 0, sStripSlot, StripPending); } }
+        // the slot a running command or a strip still being built holds; 0 = none, or all of them through Busy
+        internal static int BusySlot { get { return MwArmCore.Held(Busy, Busy ? SlideSlot : 0, sStripSlot, Busy ? 0 : StripPending); } }
+        // a slot that slid alone stands at the window shift plus its own extra (native 8: Mask(-4 / -5) of the armed slot)
+        static int SlotExtra(int axis)
+        {
+            if (!AtlasNative.Has(AtlasNative.kMultiWindow) || PartSlot == 0) return 0;   // never call a missing internal call (icall-guard-check)
+            int e = MultiWindowNative.Mask(-4 - axis, 0, 0, 0, 0);
+            return e == MwArmCore.kNoExtra ? 0 : e;
+        }
+        internal static bool SlotCells(int slot, out MwArmCore.Cells c) { return sSlots.Get(slot, out c); }
+        // The one place the slide's mask is armed: the hub command, the slide driver per slot, MW-7's cut when it is
+        // built. 1 armed; else the native gate's refusal, or 0 with why: this table's (the guard, a strip still pending).
+        internal static int ArmSlot(int slot, MwArmCore.Cells c, out string why)
+        {
+            why = null;
+            if (!AtlasNative.Has(AtlasNative.kMultiWindow)) return -90;   // never call a missing internal call (icall-guard-check)
+            why = MwArmCore.Refusal(sSlots, slot, c, MwSlotsCore.GuardCells, StripSlot);
+            if (why != null) return 0;
+            int v = MultiWindowNative.Mask(slot, c.I0, c.J0, c.I1, c.J1);
+            if (v != 1) return v;
+            // armed for part of the grid: the slot stands in these cells. The whole grid: one window, no slot stands apart
+            if (MultiWindowNative.Switch("Version") >= 8 && SlideSlot == slot) sSlots.Set(slot, c); else sSlots.Clear();
+            return v;
+        }
 
         public static void Say(string line) { if (AtlasNative.Has(AtlasNative.kRebase)) { try { RebaseNative.Log(line); } catch (Exception) { } } }
 
@@ -389,6 +423,7 @@ namespace Atlas
                     // the shift rows move right after the native PASS, before this task yields
                     if (r == 1)
                     {
+                        sStripSlot = PartSlot;   // MW-2: its entered strip may still be building when this command ends
                         long a0 = ClockUs();
                         int moved = pre.Apply();
                         string cells = RekeyRouteCells(pre, dx, dz);   // G-689: the 20 m cell keys the walk cannot see
@@ -458,7 +493,7 @@ namespace Atlas
             }
             // -5: the binade or physics-root precheck (nothing written; allowed for a round trip on a 2048 m world)
             string line = r == 1 ? "RESULT PASS " + text + tail : r == 0 ? "RESULT FAIL " + text + tail : r == -99 ? "RESULT FAIL fault (damaged)"
-                : r == -5 ? "RESULT REFUSED binade (code -5)" : "RESULT REFUSED code " + r;
+                : r == -5 ? "RESULT REFUSED binade (code -5)" : MwArmCore.Why(r) != null ? "RESULT REFUSED " + MwArmCore.Why(r) + " (code " + r + ")" : "RESULT REFUSED code " + r;
             Say("hub: " + line + ", black layer off");
             return line;
         }
@@ -476,16 +511,23 @@ namespace Atlas
 
         // MW-2 (docs/049 §6.1): the slot the slides that follow are limited to. rebase mask <slot> <i0> <j0> <i1> <j1> (256 m
         // terrain cells, half open) arms, rebase mask off disarms. The native gate decides; only the whole grid is accepted
-        // until the table passes take the rectangle, so an armed slide is the single window's.
+        // until the table passes take the rectangle, so an armed slide is the single window's. Every arm goes through
+        // ArmSlot (the guard between slots, a strip still pending).
         static string MaskCommand(string[] w)
         {
             if (!AtlasNative.Has(AtlasNative.kMultiWindow) || MultiWindowNative.Switch("Version") < 7) return "RESULT REFUSED rebase mask: no multi-window internal calls of native 7";
-            if (w.Length == 3 && w[2] == "off") { MultiWindowNative.Mask(0, 0, 0, 0, 0); return "RESULT CHECKED rebase mask: off, the slide is the whole window's"; }
+            if (w.Length == 3 && w[2] == "off")
+            {
+                if (StripSlot != 0) return "RESULT REFUSED rebase mask off: strip-pending: the entered strip of slot " + StripSlot + " is still being built; the mask stays";
+                MultiWindowNative.Mask(0, 0, 0, 0, 0); return "RESULT CHECKED rebase mask: off, the slide is the whole window's";
+            }
             int[] a = new int[5];
             bool ok = w.Length == 7;
             for (int i = 0; ok && i < 5; i++) ok = int.TryParse(w[2 + i], out a[i]);
             if (!ok || a[0] < 1) return "RESULT REFUSED command (use: rebase mask slot i0 j0 i1 j1, slot from 1 | rebase mask off)";
-            int v = MultiWindowNative.Mask(a[0], a[1], a[2], a[3], a[4]);
+            string why;
+            int v = ArmSlot(a[0], new MwArmCore.Cells { I0 = a[1], J0 = a[2], I1 = a[3], J1 = a[4] }, out why);
+            if (why != null) return "RESULT REFUSED rebase mask: " + why + "; the mask stays as it was";
             return v == 1 ? "RESULT CHECKED rebase mask: slot " + a[0] + " armed for cells x [" + a[1] + ", " + a[3] + ") z [" + a[2] + ", " + a[4] + ")"
                 : "RESULT REFUSED rebase mask " + v + " (" + (v == -90 ? "[MultiWindow] Mask=0" : v == -92 ? "no terrain grid" : v == -93 ? "rectangle outside the grid" : v == -94 ? "over two slots"
                     : v == -95 ? "part of the grid: the table passes are not masked yet" : "slot id") + "); nothing armed";
@@ -527,6 +569,20 @@ namespace Atlas
                 p = v[v.Count - 1];
             }
             catch (Exception) { return; }      // position unreadable: the window stays
+            if (sSlots.Count > 0)
+            {
+                // MW-2: slots stand in cells of their own: the one that holds the selected Sim is the one that slides
+                int at = MwArmCore.Find(sSlots, p.x, p.z);
+                if (at != SlideSlot)
+                {
+                    MwArmCore.Cells c; string why = "the selected Sim stands in no slot";
+                    int v = at != 0 && sSlots.Get(at, out c) ? ArmSlot(at, c, out why) : 0;
+                    string say = v == 1 ? "armed for slot " + at + ", which holds the selected Sim" : "the window stays: " + (why ?? "the arm of slot " + at + " was refused, code " + v);
+                    if (say != sDriveArm) { sDriveArm = say; Say("drive: " + say); }
+                    if (v == 1) sDrive.Clear();   // another slot's window: its edges and waits are its own
+                    return;                        // the box is read again at the next tick
+                }
+            }
             int[] want = SlideDriveCore.Want(b, p.x, p.z, edge);
             if (want == null) { sDrive.Idle(); return; }
             int ax = want[0] != 0 ? 0 : 1, shift = ShiftNow(ax);
@@ -746,6 +802,7 @@ namespace Atlas
                     s.InteractionQueue.CancelAllInteractions();
                     s.Destroy();
                     SlideParkCore.Parked rec = new SlideParkCore.Parked(d.SimDescriptionId, p.x, p.y, p.z, d);
+                    rec.Slot = PartSlot;
                     if (ParkTile()) SlideParkCore.ToTile(rec, ShiftNow(0), ShiftNow(1));   // §8.8.29: at rest as tile + local
                     SlideParkCore.Add(sParked, rec);
                     n++; sParkedTotal++;
@@ -795,6 +852,7 @@ namespace Atlas
                     o.RemoveFromWorld();
                     if (o.InWorld) { odd++; continue; }   // an override that kept it in the world: left, the precheck refuses
                     SlideParkCore.Parked rec = new SlideParkCore.Parked(o.ObjectId.Value, p.x, p.y, p.z, o);
+                    rec.Slot = PartSlot;
                     if (ParkTile()) SlideParkCore.ToTile(rec, ShiftNow(0), ShiftNow(1));   // §8.8.29: at rest as tile + local
                     SlideParkCore.Add(sParkedObj, rec);
                     n++; sObjParkedTotal++;
@@ -809,9 +867,9 @@ namespace Atlas
         static string RestoreParkedObjects(int dx, int dz)
         {
             if (!AtlasNative.Has(AtlasNative.kRebase) || !ParkedCall()) return null;
-            SlideParkCore.Shift(sParkedObj, dx, dz, ShiftNow(0), ShiftNow(1));
+            SlideParkCore.Shift(sParkedObj, dx, dz, ShiftNow(0), ShiftNow(1), PartSlot);
             int back = 0, skip = 0, moved = 0;
-            List<SlideParkCore.Parked> due = SlideParkCore.TakeDue(sParkedObj, Box());
+            List<SlideParkCore.Parked> due = SlideParkCore.TakeDue(sParkedObj, Box(), PartSlot);
             foreach (SlideParkCore.Parked p in due)
             {
                 GameObject o = p.Handle as GameObject;
@@ -828,7 +886,8 @@ namespace Atlas
             return due.Count == 0 && dx == 0 && dz == 0 ? null : "parked objects: restored " + back + (moved > 0 ? " (" + moved + " moved to their tile-local record)" : "") + ", skipped " + skip + ", still parked " + sParkedObj.Count + " (total parked " + sObjParkedTotal + ")";
         }
         // [Rebase] ParkTileLocal (§8.8.29): the window shift now (metres) and the switch (read back from atlas.asi)
-        static int ShiftNow(int axis) { return (int)RebaseNative.Window(4 + axis); }
+        // MW-2: with one slot armed for part of the grid, that slot's frame (the window shift plus its extra)
+        static int ShiftNow(int axis) { return (int)RebaseNative.Window(4 + axis) + SlotExtra(axis); }
         static bool ParkTile() { return AtlasNative.Has(AtlasNative.kRebase) && (int)RebaseNative.Window(14) == 1; }
         // a parked object back inside the window: slides after its parking moved neither its native items (outside the
         // window) nor its script fields, so it is moved by (record - its position) natively (EA's SetPosition) and through
@@ -906,9 +965,9 @@ namespace Atlas
         // after a one-way slide: parked positions follow it, the ones inside the window again come back
         static string RestoreParked(int dx, int dz)
         {
-            SlideParkCore.Shift(sParked, dx, dz, ShiftNow(0), ShiftNow(1));
+            SlideParkCore.Shift(sParked, dx, dz, ShiftNow(0), ShiftNow(1), PartSlot);
             int back = 0, skip = 0;
-            foreach (SlideParkCore.Parked p in SlideParkCore.TakeDue(sParked, Box()))
+            foreach (SlideParkCore.Parked p in SlideParkCore.TakeDue(sParked, Box(), PartSlot))
             {
                 SimDescription d = p.Handle as SimDescription;
                 try
@@ -1128,7 +1187,7 @@ namespace Atlas
         // ---- Rd: the script-held positions (P3: RebaseWalk, a bounded heap walk from the live objects and the statics) ----
 
         static List<Type> sStaticTypes;
-        internal static void ForgetTypes() { sDrive.Clear(); sDriveDir = -1; sDriveOff = null; sDriveSaid = false; sAutoCmd = false; LazyDrop(); ForgetRegistry(); sParked.Clear(); sParkedObj.Clear(); sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
+        internal static void ForgetTypes() { sDrive.Clear(); sDriveDir = -1; sDriveOff = null; sDriveSaid = false; sAutoCmd = false; sSlots.Clear(); sStripSlot = 0; sDriveArm = null; LazyDrop(); ForgetRegistry(); sParked.Clear(); sParkedObj.Clear(); sStaticTypes = null; sAuditKey = null; RebaseWalk.Forget(); if (sClock != null) { try { sClock.Dispose(); } catch (Exception) { } sClock = null; } }
 
         // EA's microsecond StopWatch for the walk's slices (the game's System.dll has no Stopwatch); freed at Halt
         static StopWatch sClock;
@@ -1735,6 +1794,19 @@ namespace Atlas
         // the gate (not damaged): pending sidecar line before EA's body; a slid window that cannot be recorded refuses the save
         static uint WindowGate(string kind, LoadSaveFileInfo info)
         {
+            // MW-2 [our choice, handoff §17]: a slot that slid alone stands at an extra shift the R-1 line does not hold,
+            // and no load puts it back yet: that save could not be restored, so it is refused like a window that cannot be
+            // recorded. Asked only once slots stand in cells of their own.
+            if (sSlots.Count > 0 && AtlasNative.Has(AtlasNative.kMultiWindow) && MultiWindowNative.Mask(-3, 0, 0, 0, 0) == 1)
+            {
+                Say("window save: refused: a slot stands moved alone; the sidecar holds the window shift only and no load restores a slot's own shift yet");
+                if (kind == "save")
+                {
+                    try { StyledNotification.Show(new StyledNotification.Format("Boundless Atlas refused this save: it could not record the world position beside it. Your last save is intact.", StyledNotification.NotificationStyle.kSystemMessage)); }
+                    catch (Exception) { }
+                }
+                return SaveBracket.kRefuseCode;
+            }
             string id = null; try { id = info != null ? info.ID : null; } catch (Exception) { }
             sSaveKey = GameKey(string.IsNullOrEmpty(id) ? LoadedSaveId() : id);   // Save As: the new name, not the loaded one
             sSaveTicks = Sims3.Gameplay.Utilities.SimClock.CurrentTicks; sSaveWitness = Witness();

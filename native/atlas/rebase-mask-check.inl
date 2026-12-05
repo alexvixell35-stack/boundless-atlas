@@ -386,6 +386,24 @@ static void SelfCheckMask() {
       Chk(MkStepGate(256, 0) == mwm::kGo && MkStepGate(0, -256) == mwm::kGo && MkStepGate(512, 0) == mwm::kStepOverGuard && MkStepGate(0, -512) == mwm::kStepOverGuard && MkStepGate(-256, 512) == mwm::kStepOverGuard,
           "mask step: a slot alone steps one guard's width; a larger step on either axis is refused");
       MkHReset(); g_mk = m0; g_ttActive = act0; g_shift[0] = s0x; g_shift[1] = s0z; }
+    // ---- the script half's reads (AtlasRebaseMask -4, -5): the extra shift of a slot's cells ----
+    { const MkState m0 = g_mk; int (* const gr0)(int*, int*) = g_spGrid; const int q0 = g_quiet;
+      const mwm::Rect west = { 0, 0, 2, 4 };
+      MkHReset(); g_spGrid = MkFkGrid; g_quiet = 1;
+      Chk(AtlasRebaseMask(-4, 0, 0, 0, 0) == 0 && AtlasRebaseMask(-5, 0, 0, 0, 0) == 0 && AtlasRebaseMask(-4, 0, 0, 2, 4) == 0 && AtlasRebaseMask(-5, 2, 0, 4, 4) == 0 && AtlasRebaseMask(-4, 0, 0, 5, 4) == mwm::kNoExtra,
+          "mask extra: no slot has moved: nothing armed answers 0, every slot is at home, cells outside the grid are no slot");
+      Chk(MkShiftStep(4, 4, west, -256, 512) == 1 && AtlasRebaseMask(-4, 0, 0, 2, 4) == -256 && AtlasRebaseMask(-5, 0, 0, 2, 4) == 512 && AtlasRebaseMask(-4, 2, 0, 4, 4) == 0 && AtlasRebaseMask(-5, 2, 0, 4, 4) == 0,
+          "mask extra: the slot that slid alone has its step on x and on z, the other slot none");
+      Chk(AtlasRebaseMask(-4, 1, 0, 3, 4) == mwm::kNoExtra && AtlasRebaseMask(-5, 0, 0, 4, 4) == mwm::kNoExtra && AtlasRebaseMask(-4, 0, 0, 0, 0) == 0, "mask extra: cells of two slots have no one extra; nothing armed still answers 0");
+      g_mk.slot = 6; g_mk.r = west; g_mk.cols = 4; g_mk.rows = 4;
+      const int ax = AtlasRebaseMask(-4, 0, 0, 0, 0), az = AtlasRebaseMask(-5, 3, 3, 3, 3);
+      g_mk.r.i0 = 2; g_mk.r.i1 = 4;
+      Chk(ax == -256 && az == 512 && AtlasRebaseMask(-4, 0, 0, 0, 0) == 0 && AtlasRebaseMask(-4, 0, 0, 2, 4) == -256, "mask extra: without a rectangle the armed slot's own; a rectangle given is read whatever is armed");
+      g_spGrid = NULL;
+      const int kept = AtlasRebaseMask(-5, 0, 0, 2, 4);
+      MkHReset();
+      Chk(kept == 512 && AtlasRebaseMask(-4, 0, 0, 2, 4) == mwm::kNoExtra, "mask extra: the table carries its own grid; with no table and no terrain grid there is no slot");
+      g_spGrid = gr0; g_quiet = q0; g_mk = m0; }
     free(g_mkHBuf); g_mkH = h0; g_mkHBuf = b0; g_mkHCols = c0; g_mkHRows = r0; g_ttShift[0] = s0; g_ttShift[1] = s1; g_r7Src = src0; g_r7Calls[7] = calls0; }
   SelfCheckMaskRt();
   SelfCheckMaskTt();

@@ -237,6 +237,7 @@ static partial class MwTest
         BudgetTests();   // MW-5 (MwBudgetTest.cs)
         SidecarTests();  // MW-8 (MwSidecarTest.cs)
         SameSlotTests(); // MW-10 first piece (MwSameSlotTest.cs)
+        ArmTests();      // MW-2 script half (MwArmTest.cs)
         Console.WriteLine("multiwindow selftest: " + (fail == 0 ? "PASS" : "FAIL") + " (" + n + " checks, " + fail + " failed)");
         return fail == 0 ? 0 : 1;
     }

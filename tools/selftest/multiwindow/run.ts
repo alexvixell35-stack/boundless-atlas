@@ -3,7 +3,7 @@
 // the merge-else-world-switch policy, a fuzz, the small-scale test-mode fit numbers, clustering with hysteresis, pockets,
 // tiers and dwell, the TestTier gate. MW-4 (content pager per 64 m square, MwPageCore.cs; MwPageTest.cs), MW-5 (budget
 // controller, MwBudgetCore.cs; MwBudgetTest.cs), MW-8 (sidecar `slots`, MwSidecarCore.cs; MwSidecarTest.cs),
-// MW-10 first piece (InSameSlot, MwSameSlotCore.cs; MwSameSlotTest.cs).
+// MW-10 first piece (InSameSlot, MwSameSlotCore.cs; MwSameSlotTest.cs), the MW-2 script half (MwArmCore.cs; MwArmTest.cs).
 // Then mutation runs: each mutant of a core must compile and fail the check.
 //   node tools/selftest/multiwindow/run.ts
 // Windows-only by nature: the .NET Framework C# compiler (TS3_CSC names another).
@@ -16,8 +16,8 @@ const CSC = process.env.TS3_CSC ?? 'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.
 const out = join(ROOT, 'mods', 'atlas', 'out', 'selftest');
 mkdirSync(out, { recursive: true });
 const src = join(ROOT, 'mods', 'atlas', 'src');
-const tests = ['MwTest.cs', 'MwPageTest.cs', 'MwBudgetTest.cs', 'MwSidecarTest.cs', 'MwSameSlotTest.cs'].map(f => join(import.meta.dirname, f));
-const cores = ['MwSlotsCore.cs', 'MwTrackCore.cs', 'MwPageCore.cs', 'MwBudgetCore.cs', 'MwSidecarCore.cs', 'MwSameSlotCore.cs'];
+const tests = ['MwTest.cs', 'MwPageTest.cs', 'MwBudgetTest.cs', 'MwSidecarTest.cs', 'MwSameSlotTest.cs', 'MwArmTest.cs'].map(f => join(import.meta.dirname, f));
+const cores = ['MwSlotsCore.cs', 'MwTrackCore.cs', 'MwPageCore.cs', 'MwBudgetCore.cs', 'MwSidecarCore.cs', 'MwSameSlotCore.cs', 'MwArmCore.cs'];
 
 function build(exe: string, swap?: [string, string]) {
   execFileSync(CSC, ['/nologo', '/optimize+', '/platform:x86', '/langversion:5', '/warnaserror+', `/out:${exe}`, ...tests,
@@ -84,6 +84,27 @@ const mutants: [string, string, string, string][] = [
   ['MwSameSlotCore.cs', 'any |= a || b;', '', 'a slot sees the space outside the windows'],
   ['MwSameSlotCore.cs', 'mE = new Entry[n]; Array.Copy(e, mE, n);', 'mE = e;', 'the table follows the caller\'s buffer'],
   ['MwSameSlotCore.cs', 'return x >= X0 && x < X1 && z >= Z0 && z < Z1;', 'return x >= X0 && x <= X1 && z >= Z0 && z <= Z1;', 'closed rectangle'],
+  ['MwArmCore.cs', 'if (stripSlot != 0 && stripSlot != slot) return', 'if (stripSlot != 0) return', 'MW-2 arm: the slot whose strip pends cannot be armed again'],
+  ['MwArmCore.cs', 'if (stripSlot != 0 && stripSlot != slot) return', 'if (stripSlot < 0 && stripSlot != slot) return', 'MW-2 arm: another slot armed while a strip is being built'],
+  ['MwArmCore.cs', 'if (o.Key == slot) continue;', '', 'MW-2 arm: a slot is its own neighbour'],
+  ['MwArmCore.cs', 'c.I1 + guard <= q.I0 || q.I1 + guard <= c.I0 || c.J1 + guard <= q.J0 || q.J1 + guard <= c.J0', 'c.I1 <= q.I0 || q.I1 + guard <= c.I0 || c.J1 + guard <= q.J0 || q.J1 + guard <= c.J0', 'MW-2 guard: none to the east of the new slot'],
+  ['MwArmCore.cs', 'c.I1 + guard <= q.I0 || q.I1 + guard <= c.I0 || c.J1 + guard <= q.J0 || q.J1 + guard <= c.J0', 'c.I1 + guard <= q.I0 || q.I1 <= c.I0 || c.J1 + guard <= q.J0 || q.J1 + guard <= c.J0', 'MW-2 guard: none to the west of the new slot'],
+  ['MwArmCore.cs', 'c.I1 + guard <= q.I0 || q.I1 + guard <= c.I0 || c.J1 + guard <= q.J0 || q.J1 + guard <= c.J0', 'c.I1 + guard <= q.I0 || q.I1 + guard <= c.I0 || c.J1 <= q.J0 || q.J1 + guard <= c.J0', 'MW-2 guard: none to the south of the new slot'],
+  ['MwArmCore.cs', 'c.I1 + guard <= q.I0 || q.I1 + guard <= c.I0 || c.J1 + guard <= q.J0 || q.J1 + guard <= c.J0', 'c.I1 + guard <= q.I0 || q.I1 + guard <= c.I0 || c.J1 + guard <= q.J0 || q.J1 <= c.J0', 'MW-2 guard: none to the north of the new slot'],
+  ['MwArmCore.cs', 'x >= 256f * q.I0 && x < 256f * q.I1 && z >= 256f * q.J0 && z < 256f * q.J1', 'x >= 256f * q.I0 && x <= 256f * q.I1 && z >= 256f * q.J0 && z < 256f * q.J1', 'MW-2 find: the east edge is the slot\'s'],
+  ['MwArmCore.cs', 'x >= 256f * q.I0 && x < 256f * q.I1 && z >= 256f * q.J0 && z < 256f * q.J1', 'x >= 256f * q.I0 && x < 256f * q.I1 && z >= 256f * q.J0 && z <= 256f * q.J1', 'MW-2 find: the south edge is the slot\'s'],
+  ['MwArmCore.cs', 'x >= 256f * q.I0 && x < 256f * q.I1 && z >= 256f * q.J0 && z < 256f * q.J1', 'x > 256f * q.I0 && x < 256f * q.I1 && z >= 256f * q.J0 && z < 256f * q.J1', 'MW-2 find: the west edge is not the slot\'s'],
+  ['MwArmCore.cs', 'x >= 256f * q.I0 && x < 256f * q.I1 && z >= 256f * q.J0 && z < 256f * q.J1', 'x >= 256f * q.I0 && x < 256f * q.I1 && z >= 256f * q.I0 && z < 256f * q.I1', 'MW-2 find: z measured against the x cells'],
+  ['MwArmCore.cs', 'return busy ? slideSlot : stripPending > 0 ? stripSlot : 0;', 'return busy ? slideSlot : stripSlot;', 'MW-2 held: a slot held with no strip pending'],
+  ['MwArmCore.cs', 'return busy ? slideSlot : stripPending > 0 ? stripSlot : 0;', 'return stripPending > 0 ? stripSlot : busy ? slideSlot : 0;', 'MW-2 held: a pending strip hides the running command\'s slot'],
+  ['MwArmCore.cs', 'return busy ? slideSlot : stripPending > 0 ? stripSlot : 0;', 'return busy ? slideSlot : 0;', 'MW-2 held: a pending strip holds nothing'],
+  ['MwArmCore.cs', 'return busy ? slideSlot : stripPending > 0 ? stripSlot : 0;', 'return busy ? slideSlot : stripPending > 1 ? stripSlot : 0;', 'MW-2 held: the last pending cell does not hold'],
+  ['MwArmCore.cs', 'return code == -89 ? "mask-step-over-guard"', 'return code == -95 ? "mask-step-over-guard"', 'MW-2 why: the guard refusal is not named'],
+  ['MwArmCore.cs', 'code == -97 ? "mask-slot-moved" : code == -98 ? "mask-needs-terrain"', 'code == -98 ? "mask-slot-moved" : code == -97 ? "mask-needs-terrain"', 'MW-2 why: two refusals swapped'],
+  ['MwArmCore.cs', 'if (exM % 256 != 0 || ezM % 256 != 0) return false;', 'if (ezM % 256 != 0) return false;', 'MW-2 place: an x extra that is not one slot\'s is written'],
+  ['MwArmCore.cs', 'if (exM % 256 != 0 || ezM % 256 != 0) return false;', 'if (exM % 256 != 0) return false;', 'MW-2 place: a z extra that is not one slot\'s is written'],
+  ['MwArmCore.cs', 's.Ax = exM / 256; s.Az = ezM / 256;', 's.Ax = ezM / 256; s.Az = exM / 256;', 'MW-2 place: the offset\'s axes swapped'],
+  ['MwArmCore.cs', 's.X0 = 256f * c.I0; s.Z0 = 256f * c.J0;', 's.X0 = 256f * c.J0; s.Z0 = 256f * c.I0;', 'MW-2 place: the rectangle\'s axes swapped'],
 ];
 let caught = 0;
 for (const [i, [core, from, to, what]] of mutants.entries()) {

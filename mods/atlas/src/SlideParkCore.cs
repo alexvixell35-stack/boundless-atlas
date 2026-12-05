@@ -46,6 +46,7 @@ namespace Atlas
         public sealed class Parked
         {
             public ulong Id; public float X, Y, Z; public object Handle;
+            public int Slot;   // MW-2: the one slot whose slide parked it (its frame: the window shift plus that slot's extra); 0 = the whole window
             public bool Tl; public int Tx, Tz; public double Lx, Lz;   // [Rebase] ParkTileLocal: tile id + position local to it (double: exact for every float position)
             public Parked(ulong id, float x, float y, float z, object handle) { Id = id; X = x; Y = y; Z = z; Handle = handle; }
         }
@@ -71,10 +72,15 @@ namespace Atlas
         }
         // after a slide (dx, dz) that left the window shift at (sx, sz): a tile-local record takes its tile's origin now,
         // any other record carries the step
-        public static void Shift(List<Parked> list, int dx, int dz, int sx, int sz)
+        public static void Shift(List<Parked> list, int dx, int dz, int sx, int sz) { Shift(list, dx, dz, sx, sz, 0); }
+        // MW-2: slot = the one slot that slid (its records only: another slot's content stood, and so do its records);
+        // 0 = the whole window slid, every record follows. (sx, sz) is then that slot's frame.
+        public static bool Of(Parked p, int slot) { return slot == 0 || p.Slot == slot; }
+        public static void Shift(List<Parked> list, int dx, int dz, int sx, int sz, int slot)
         {
             foreach (Parked p in list)
             {
+                if (!Of(p, slot)) continue;
                 if (!p.Tl) { p.X += dx; p.Z += dz; continue; }
                 Place(p, sx, sz);
             }
@@ -92,10 +98,12 @@ namespace Atlas
             return (float)(cx + dx) == p.X && (float)(cz + dz) == p.Z;
         }
         // the parked items whose position is inside the window now; they leave the list (the caller restores them)
-        public static List<Parked> TakeDue(List<Parked> list, float[] b)
+        public static List<Parked> TakeDue(List<Parked> list, float[] b) { return TakeDue(list, b, 0); }
+        // MW-2: b is the window of the slot that slid; a record of another slot is not measured against it
+        public static List<Parked> TakeDue(List<Parked> list, float[] b, int slot)
         {
             List<Parked> due = new List<Parked>();
-            for (int i = list.Count - 1; i >= 0; i--) if (InBox(b, list[i].X, list[i].Z)) { due.Insert(0, list[i]); list.RemoveAt(i); }
+            for (int i = list.Count - 1; i >= 0; i--) if (Of(list[i], slot) && InBox(b, list[i].X, list[i].Z)) { due.Insert(0, list[i]); list.RemoveAt(i); }
             return due;
         }
         // §8.8.37: what a one-way slide does with a non-Sim object in its dropped column. Leave: not this rule's (a Sim:
