@@ -57,7 +57,8 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int SlotsChar(int index);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int SlotsWrite(string key, string text);
         // MW-6: the camera slot's live rectangle for the hooks (on = 0: off); 1 when the hooks are installed. IsoCount: what
-        // site 0..4 (quadtree cull, linear cull, camera visibility, on-screen call, fog marker) skipped; 5 -> installed
+        // site 0..4 (quadtree cull, linear cull, camera visibility, on-screen call, fog marker) skipped; 5 -> installed;
+        // 6 -> lots the lot scoring site sent far (G-570)
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int Isolate(float x0, float z0, float x1, float z1, int on);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int IsoCount(int site);
         // MW-2 (native 7+): the slide's mask. slot > 0 arms it for cells [i0, i1) x [j0, j1): 1 armed, -90 Mask=0, -91 slot id,
@@ -214,7 +215,7 @@ namespace Atlas
                 {
                     if (AtlasNative.Has(AtlasNative.kMultiWindow))   // never call a missing internal call (icall-guard-check)
                         Say("atlas:mw isolate quit sets=" + t.mIsoSets + " skipped quadtree=" + MultiWindowNative.IsoCount(0) + " linear=" + MultiWindowNative.IsoCount(1)
-                            + " cameraVisible=" + MultiWindowNative.IsoCount(2) + " onScreen=" + MultiWindowNative.IsoCount(3) + " fogMarkers=" + MultiWindowNative.IsoCount(4));
+                            + " cameraVisible=" + MultiWindowNative.IsoCount(2) + " onScreen=" + MultiWindowNative.IsoCount(3) + " fogMarkers=" + MultiWindowNative.IsoCount(4) + " lotsFar=" + MultiWindowNative.IsoCount(6));
                 }
                 catch (Exception) { }
             }
@@ -390,7 +391,7 @@ namespace Atlas
             mIsoKey = key; mIsoLines++;
             Say("atlas:mw isolate on L" + cam.Id + " tier " + cam.Tier + " rect (" + r.X0.ToString("F0") + ", " + r.Z0.ToString("F0") + ")-(" + r.X1.ToString("F0") + ", " + r.Z1.ToString("F0")
                 + ") skipped quadtree=" + MultiWindowNative.IsoCount(0) + " linear=" + MultiWindowNative.IsoCount(1) + " cameraVisible=" + MultiWindowNative.IsoCount(2)
-                + " onScreen=" + MultiWindowNative.IsoCount(3) + " fogMarkers=" + MultiWindowNative.IsoCount(4));
+                + " onScreen=" + MultiWindowNative.IsoCount(3) + " fogMarkers=" + MultiWindowNative.IsoCount(4) + " lotsFar=" + MultiWindowNative.IsoCount(6));
         }
 
         void IsolateOff(string why)

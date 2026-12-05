@@ -1856,3 +1856,46 @@ this boot line) and the subway menus' `mDestination` (looked up on each definiti
 fault.
 
 build pkg=d9772f93; icall-guard, swap-target-check, selfcheck-standdown-check PASS; the fix not run in a game.
+
+## 53. G-570: lot scoring keeps Max Active Lots in the camera slot (MW-6 site 5) (2026-12-05)
+
+docs/049 §3.2 (lot scoring row) and fact 12: EA scores every lot by camera distance each update and keeps the best
+`Max Active Lots` active (their objects in the scene). Lots of a neighbouring slot can take those places from far lots
+of the camera slot. The rule there: lots outside the camera slot score as unreachable.
+
+**EA's code, read in the Steam 1.67 image [verified, capstone]:**
+
+- The scorer `0xC6C290` (main thread; ts3native's lotstream measures its entry) builds one record per lot `{lot,
+  distSq, priority, score}`. Priority is 4 for the focus lot (`0xC60D30`), 3 for the lot under the camera point
+  (`0xC7E1B0`), else `[lot+0xC4]` (`0xAB1870`). It partly sorts the records (`0xC64050`: the higher priority first, then the lower score), then walks the
+  first `cap` of them: while fewer than the
+  cap are active, a record with priority > 0, or with `distSq` under the Lot LOD distance squared, is activated
+  (`0xAC20E0` 1); every other lot is deactivated (`0xAC20E0` 0).
+- The distance `0xC62D80` (thiscall; point*, lot*, float* distSq; `ret 0xC`) writes the squared distance from the
+  point to the lot's box and returns the score in st0: that distance, less a bonus `[this+0xE0]` when the lot is
+  already active (`0xAB1860` = `[lot+0xC1]`, hysteresis). Its only caller is the scorer, at `0xC6C5D7` (a scan of
+  every `call` / `jmp` rel32 in the image found no other).
+
+**Built.** A sixth Isolate site (`native/atlas/multiwindow.cpp`): a `call` to `MwLotStub` in place of EA's `call
+0xC62D80` at `0xC6C5D7`, as site 3 (on-screen plane test). When all four corners of the lot (`+0x134`, world x and z
+pairs, the same fields the rebase shifts) lie beyond one edge of the camera rectangle, the stub writes `FLT_MAX` as
+`distSq` and returns `FLT_MAX` as the score. The lot then sorts last and fails the LOD-distance test, so it goes
+inactive unless its priority is above 0. Otherwise the stub jumps to EA's function with the arguments as they were.
+A lot across an edge, touching it, turned past a corner without lying wholly beyond one edge, or with a NaN corner
+keeps EA's score.
+
+- The household: a lot of priority > 0 (the focus lot, the lot under the camera point, a lot whose script priority
+  `[lot+0xC4]` is set) is activated whatever its distance, as EA does. A lot's active state adds its objects to the
+  scene or takes them out (docs/049 §3.5: inactive is vanilla for a lot far from the camera); no sim state is written.
+- Install: with the other five sites, all or none, under `[MultiWindow] Isolate=1` on Steam 1.67 after the self-check.
+  Shapes: the call bytes, EA's entry `0xC62D80`, its `ret 0xC` at `0xC63034`, and the scorer's next instructions at
+  `0xC6C5DC` (it reloads edx / ecx and pops the score, so the stub may use eax, edx and xmm).
+- `IsoCount(6)` is the number of lots sent far; the script's isolate lines add `lotsFar=`. The install line now ends
+  "fog markers, lot scoring)".
+- ts3native: no table entry overlaps `0xC6C5D7` (overlap.py, ts3native and Atlas sources); its lotstream hook is the
+  scorer's entry `0xC6C290`, 6 bytes, which this site does not touch.
+
+**Checks.** The isolate self-check (now 27): nine lot cases (inside, wholly beyond each edge, across, touching, turned
+past a corner, NaN) against the rule, and the stub on a fake lot: `FLT_MAX` as score and `distSq`, `ret 0xC`, the tally
+restored. A mutant that drops the high z edge fails the lot case. The whole rebase self-check 1173 PASS, icall-guard,
+swap-target-check, selfcheck-standdown-check PASS. Not run in a game: Isolate has not run yet (the T-MW3 job).

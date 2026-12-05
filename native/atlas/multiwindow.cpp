@@ -102,13 +102,19 @@ static int __cdecl IcMwCommitMB() {
 //   2 camera visibility helper 0x980D50 (feeds the agent on-screen byte): its sphere argument -> EA's "not visible" return
 //   3 IC_World_IsObjectOnScreenImpl 0x78AAB0, the plane test call 0x78ABD3: its sphere argument -> 0 (off screen)
 //   4 fog compute 0x6FE890, marker loop 0x6FE978: marker position +0x10 -> next marker 0x6FEB74
+//   5 lot scoring (G-570): the scorer 0xC6C290's only call of the lot distance 0xC62D80, at 0xC6C5D7 (thiscall WM, point*,
+//     lot*, float* distSq; ret 0xC; score in st0): a lot whose four corners (+0x134, world x, z pairs) all lie beyond one
+//     edge -> distSq and score FLT_MAX. The scorer then sorts it last and its LOD-distance test fails, so it goes inactive
+//     and leaves Max Active Lots to the camera slot. A lot of priority > 0 ([lot+0xC4], the focus lot, the lot under the
+//     camera point) is activated whatever its distance, as EA does.
 // A sphere is skipped only when it lies wholly outside the rectangle; a radius <= 0 or any NaN keeps EA's path (an unset
-// bound is never culled). Render and on-screen answers only: no sim state is written. Rectangle off (the default, CAS,
-// no camera location): every stub runs EA's path after one load and one compare.
+// bound is never culled). Render and on-screen answers only: no sim state is written (a lot's active state only adds its
+// objects to the scene or takes them out, docs/049 §3.5). Rectangle off (the default, CAS, no camera location): every
+// stub runs EA's path after one load and one compare.
 struct MwRect { float x0, z0, x1, z1; DWORD on; };
 static MwRect g_mwIsoBuf[2];
 static MwRect* volatile g_mwIsoCur = &g_mwIsoBuf[0];   // the writer fills the idle buffer, then stores the pointer: no torn rectangle
-static DWORD g_mwIsoCulled[5];                         // per site; plain adds on the render thread: a tally, not exact
+static DWORD g_mwIsoCulled[6];                         // per site; plain adds on the render / main thread: a tally, not exact
 static bool g_mwIsoInstalled;
 
 static void MwIsoSet(float x0, float z0, float x1, float z1, int on) {
@@ -123,6 +129,22 @@ static bool MwIsoRejects(const MwRect* r, float x, float z, float rad) {
   return r->x0 - rad > x || x - rad > r->x1 || r->z0 - rad > z || z - rad > r->z1;
 }
 static bool MwIsoRejectsPoint(const MwRect* r, float x, float z) { return r->on && (r->x0 > x || x > r->x1 || r->z0 > z || z > r->z1); }
+// 5: c = the lot's four corners (x, z pairs). Every test is "a > b", false on NaN: a NaN corner keeps EA's score.
+static bool MwIsoRejectsLot(const MwRect* r, const float* c) {
+  if (!r->on) return false;
+  bool lx = true, hx = true, lz = true, hz = true;
+  for (int k = 0; k < 4; k++) {
+    const float x = c[2 * k], z = c[2 * k + 1];
+    lx = lx && r->x0 > x; hx = hx && x > r->x1; lz = lz && r->z0 > z; hz = hz && z > r->z1;
+  }
+  return lx || hx || lz || hz;
+}
+static int __cdecl MwLotOut(DWORD lot) {
+  if (!lot || !MwIsoRejectsLot(g_mwIsoCur, (const float*)(DWORD_PTR)(lot + 0x134))) return 0;
+  g_mwIsoCulled[5]++;
+  return 1;
+}
+static const float kMwLotFar = 3.4028235e38f;   // FLT_MAX: past any Lot LOD distance, last in the sort
 
 // rc: a register holding g_mwIsoCur; jumps to keep when the rectangle is off
 #define MW_ISO_ON(rc, keep) __asm mov rc, g_mwIsoCur __asm cmp dword ptr [rc + 16], 0 __asm je keep
@@ -228,6 +250,26 @@ static __declspec(naked) void MwFogStub() {
   __asm push 0x006FEB74
   __asm ret
 }
+// 5: in place of "call 0xC62D80" at 0xC6C5D7. On entry: [esp] = return, +4 point*, +8 lot*, +12 distSq*; ecx = EA's this.
+// EA's caller reloads every register it uses after the call and pops the score with fstp; eax, edx and xmm are free here
+// as at any call.
+static __declspec(naked) void MwLotStub() {
+  __asm push ecx
+  __asm push dword ptr [esp + 12]            // the lot
+  __asm call MwLotOut
+  __asm add esp, 4
+  __asm pop ecx
+  __asm test eax, eax
+  __asm jnz o_far
+  __asm push 0x00C62D80                      // EA's distance with the arguments and return as they were
+  __asm ret
+  __asm o_far:
+  __asm mov eax, dword ptr [esp + 12]
+  __asm mov edx, dword ptr [kMwLotFar]
+  __asm mov dword ptr [eax], edx             // distSq, as EA writes it
+  __asm fld dword ptr [kMwLotFar]            // the score, as EA returns it
+  __asm ret 0Ch
+}
 // the same macros on a C call, for the self-check: bit 0 = rejected, bit 1 = xmm0 / xmm1 came back unchanged
 static __declspec(naked) int __cdecl MwIsoAsmSphere(const float*) {
   __asm mov ecx, dword ptr [esp + 4]
@@ -280,7 +322,8 @@ static const MwHook kMwHooks[] = {
   { "linear cull mask reject 0x6E5A07", 0x006E5A07, 6, 0xE9, { 0x0F, 0x85, 0x88, 0x08, 0x00, 0x00 }, (void*)MwLinStub },
   { "camera visibility 0x980D50", 0x00980D50, 6, 0xE9, { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 }, (void*)MwSeenStub },
   { "on-screen plane test call 0x78ABD3", 0x0078ABD3, 5, 0xE8, { 0xE8, 0x58, 0x25, 0xF0, 0xFF }, (void*)MwIcStub },
-  { "fog marker 0x6FE978", 0x006FE978, 5, 0xE9, { 0xF3, 0x0F, 0x10, 0x40, 0x38 }, (void*)MwFogStub } };
+  { "fog marker 0x6FE978", 0x006FE978, 5, 0xE9, { 0xF3, 0x0F, 0x10, 0x40, 0x38 }, (void*)MwFogStub },
+  { "lot scoring distance call 0xC6C5D7", 0x00C6C5D7, 5, 0xE8, { 0xE8, 0xA4, 0x67, 0xFF, 0xFF }, (void*)MwLotStub } };
 enum { kMwHookN = sizeof kMwHooks / sizeof kMwHooks[0] };
 // EA code the stubs return into or rely on, read only
 struct MwShape { const char* name; DWORD addr; BYTE len; BYTE want[8]; };
@@ -295,7 +338,10 @@ static const MwShape kMwShapes[] = {
   { "frustum plane test 0x68D130", 0x0068D130, 6, { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 } },
   { "frustum plane test ret 4 0x68D1EF", 0x0068D1EF, 3, { 0xC2, 0x04, 0x00 } },
   { "fog marker compare 0x6FE97D", 0x006FE97D, 8, { 0x0F, 0x2F, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00 } },
-  { "fog marker next 0x6FEB74", 0x006FEB74, 5, { 0x8B, 0x40, 0x40, 0x85, 0xC0 } } };
+  { "fog marker next 0x6FEB74", 0x006FEB74, 5, { 0x8B, 0x40, 0x40, 0x85, 0xC0 } },
+  { "lot distance 0xC62D80", 0x00C62D80, 6, { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 } },
+  { "lot distance ret 0xC 0xC63034", 0x00C63034, 3, { 0xC2, 0x0C, 0x00 } },
+  { "scorer after the call: fstp score 0xC6C5DC", 0x00C6C5DC, 8, { 0x8B, 0x54, 0x24, 0x7C, 0x8B, 0x4C, 0x24, 0x34 } } };
 
 // the bytes a hook writes at `at`
 static void MwHookBytes(const MwHook* h, const BYTE* at, BYTE* put) {
@@ -375,6 +421,31 @@ static bool MwIsoSelfCheck() {
   MwIsoSet(300, 200, 100, 400, 1); bool e1 = g_mwIsoCur->on == 0;
   MwIsoSet(nan, 200, 100, 400, 1);
   MwIsoChk(e1 && g_mwIsoCur->on == 0, "an empty or NaN rectangle never isolates");
+  // 5: lot corners against the rectangle, then the stub's far answer on a fake lot (its other path enters EA's code)
+  MwIsoSet(100, 200, 300, 400, 1);
+  struct { float c[8]; bool out; const char* what; } lt[] = {
+    { { 150, 250, 160, 250, 160, 260, 150, 260 }, false, "lot inside" },
+    { { 90, 250, 99, 250, 99, 260, 90, 260 }, true, "lot wholly below x0" },
+    { { 90, 250, 101, 250, 101, 260, 90, 260 }, false, "lot across x0" },
+    { { 90, 250, 100, 250, 100, 260, 90, 260 }, false, "lot touching x0 stays" },
+    { { 301, 250, 310, 250, 310, 260, 301, 260 }, true, "lot wholly above x1" },
+    { { 150, 180, 160, 180, 160, 199, 150, 199 }, true, "lot wholly below z0" },
+    { { 150, 401, 160, 401, 160, 420, 150, 420 }, true, "lot wholly above z1" },
+    { { 95, 205, 105, 195, 95, 185, 85, 195 }, false, "a turned lot past the corner but on no one side: kept" },
+    { { 90, 250, nan, 250, 99, 260, 90, 260 }, false, "a NaN corner: kept" } };
+  bool lk = true;
+  for (int i = 0; i < (int)(sizeof lt / sizeof lt[0]); i++) { const bool r = MwIsoRejectsLot(g_mwIsoCur, lt[i].c); if (r != lt[i].out) { lk = false; MwLog("atlas:mw isolate self-check lot case: %s", lt[i].what); } }
+  MwIsoChk(lk, "lot corners: wholly beyond one edge is skipped, across, touching, turned or NaN kept");
+  typedef float (__fastcall *MwLotFn)(DWORD self, DWORD unused, const float* pt, DWORD lot, float* distSq);   // thiscall, ret 0xC
+  __declspec(align(16)) BYTE fake[0x160]; memset(fake, 0, sizeof fake);
+  memcpy(fake + 0x134, lt[1].c, sizeof lt[1].c);
+  __declspec(align(16)) float lpt[4] = { 0, 0, 0, 1 }; float dsq = 0;
+  const DWORD c5 = g_mwIsoCulled[5];
+  const float lsc = ((MwLotFn)(void*)MwLotStub)(0x1234, 0, lpt, (DWORD)(DWORD_PTR)fake, &dsq);
+  MwIsoChk(lsc == kMwLotFar && dsq == kMwLotFar && g_mwIsoCulled[5] == c5 + 1, "lot stub: a lot outside gets FLT_MAX as score and distSq, ret 0xC");
+  g_mwIsoCulled[5] = c5;   // the live tally stays as the game left it
+  MwIsoSet(100, 200, 300, 400, 0);
+  MwIsoChk(!MwLotOut((DWORD)(DWORD_PTR)fake) && !MwLotOut(0), "rectangle off or no lot: EA's score");
   // hook bytes on a buffer
   BYTE buf[16], put[10]; bool hk = true;
   for (int i = 0; i < kMwHookN; i++) {
@@ -425,7 +496,7 @@ static bool MwIsoInstall() {
     return false;
   }
   g_mwIsoInstalled = true;
-  MwLog("atlas:mw isolate installed: %d hooks (quadtree and linear cull, camera visibility, on-screen call, fog markers), %d shapes; rectangle off until the script half sets it",
+  MwLog("atlas:mw isolate installed: %d hooks (quadtree and linear cull, camera visibility, on-screen call, fog markers, lot scoring), %d shapes; rectangle off until the script half sets it",
         (int)kMwHookN, (int)(sizeof kMwShapes / sizeof kMwShapes[0]));
   return true;
 }
@@ -587,9 +658,10 @@ static bool MwRayInstall() {
   return true;
 }
 
-// 0..4: what MW-6 site skipped so far; 5: MW-6 installed; 7: MW-10 rays clipped so far; 8: MW-10 ray clip installed
+// 0..4: what MW-6 site skipped so far; 5: MW-6 installed; 6: lots the MW-6 lot scoring site sent far; 7: MW-10 rays
+// clipped so far; 8: MW-10 ray clip installed
 static int __cdecl IcMwIsoCount(int site) {
-  return site >= 0 && site < 5 ? (int)g_mwIsoCulled[site] : site == 5 ? (g_mwIsoInstalled ? 1 : 0)
+  return site >= 0 && site < 5 ? (int)g_mwIsoCulled[site] : site == 5 ? (g_mwIsoInstalled ? 1 : 0) : site == 6 ? (int)g_mwIsoCulled[5]
        : site == 7 ? (int)g_mwRayClips : site == 8 ? (g_mwRayInstalled ? 1 : 0) : -1;
 }
 
@@ -714,7 +786,7 @@ static void MwSelfCheck() {
   MW_CHECK(IcMwSlotsWrite(&ms, &ms) == 1 && IcMwSlotsLen(&ms) == -2 && IcMwSlotsChar(0) == -1, "a bad key is refused before any path is built");
   g_mwIsolate = 1; g_mwSameSlot = 1;
   MW_CHECK(MwSwitchByName("Isolate") == 1 && MwSwitchByName("SameSlot") == 1, "MW-6 and MW-10 switch names");
-  MW_CHECK(IcMwIsolate(0, 0, 10, 10, 1) == 0 && IcMwIsoCount(5) == 0 && IcMwIsoCount(0) == 0 && IcMwIsoCount(6) == -1, "no hooks installed: Isolate answers 0 and sets nothing");
+  MW_CHECK(IcMwIsolate(0, 0, 10, 10, 1) == 0 && IcMwIsoCount(5) == 0 && IcMwIsoCount(0) == 0 && IcMwIsoCount(6) == 0 && IcMwIsoCount(9) == -1, "no hooks installed: Isolate answers 0 and sets nothing");
   g_mwMask = 0;
   MW_CHECK(IcMwMask(-4, 0, 0, 0, 0) == 0 && IcMwMask(-5, 0, 0, 16, 16) == 0, "Mask=0: no slot has an extra shift");
   g_mwMaskProbe = 1;
