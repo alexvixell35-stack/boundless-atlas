@@ -205,6 +205,7 @@ namespace Atlas
                     + " worldObjs=" + t.mPage.WorldObjsLoaded + " loaded=" + t.mPage.Loaded.Count + " queue=" + t.mPage.Queue.Count
                     + (t.mSimOnly ? " simOnlyPlans=" + t.mSimOnlyPlans : ""));
             MultiWindowSlots.sTable = null;
+            sIsoTestHalf = 0f;   // TEST ONLY shrink (IsoProbe) ends with the world
             string rays = "";   // MW-10 native ray clip ([MultiWindow] RayClip=1): rays ended at their slot's edge
             try
             {
@@ -396,7 +397,7 @@ namespace Atlas
             MwTrackCore.Location cam = null;
             foreach (MwTrackCore.Location l in mTrack.Locations) if (id != 0 && l.Sims.Contains(id)) cam = l;
             if (cam == null) { IsolateOff("no camera location (the selected Sim is in no location)"); return; }
-            MwPageCore.Rect r = MwPageCore.LiveRect(cam.MinX, cam.MinZ, cam.MaxX, cam.MaxZ, cam.Tier / 2f);
+            MwPageCore.Rect r = TestShrink(MwPageCore.LiveRect(cam.MinX, cam.MinZ, cam.MaxX, cam.MaxZ, cam.Tier / 2f), sel);
             if (mClamp) CameraCut(sel, r);
             MultiWindowNative.Isolate(r.X0, r.Z0, r.X1, r.Z1, 1);
             mIsoApplied = true; mIsoSets++;
@@ -424,8 +425,19 @@ namespace Atlas
 
         // TEST ONLY (harness reflect_call, Atlas.MultiWindowTask.IsoProbe): "state" = switches, the last rectangle and the
         // tallies; "camera out" = the camera moved (target and eye together, EA's setter) 300 m past one edge of the
-        // rectangle, inside the world; "camera check" = where the target is now. Changes the camera only; nothing else.
+        // rectangle, inside the world; "camera check" = where the target is now; "shrink:<m>" = TEST ONLY, the camera rectangle
+        // bounded round the selected Sim (TestShrink). Changes the camera and that bound only; nothing else.
         static float sProbeX0, sProbeZ0, sProbeX1, sProbeZ1;
+        // TEST ONLY (IsoProbe "shrink:<m>"): the camera rectangle bounded to a square of half-side m round the selected Sim, so the
+        // camera probes have room on a world no larger than the tier (Sunset Valley at tier 2048: "no room"). 0 = off; world quit clears it.
+        static float sIsoTestHalf;
+        static MwPageCore.Rect TestShrink(MwPageCore.Rect r, Sim sel)
+        {
+            if (sIsoTestHalf <= 0f || sel == null) return r;
+            Vector3 p = sel.RabbitHoleCurrent != null ? sel.RabbitHoleCurrent.Position : sel.Position;
+            if (p == Vector3.Invalid || p == Vector3.Zero) return r;
+            return new MwPageCore.Rect(Math.Max(r.X0, p.x - sIsoTestHalf), Math.Max(r.Z0, p.z - sIsoTestHalf), Math.Min(r.X1, p.x + sIsoTestHalf), Math.Min(r.Z1, p.z + sIsoTestHalf));
+        }
         public static Dictionary<string, object> IsoProbe(string step)
         {
             Dictionary<string, object> d = new Dictionary<string, object>();
@@ -434,11 +446,20 @@ namespace Atlas
             if (t == null || !AtlasNative.Has(AtlasNative.kMultiWindow)) return d;   // never call a missing internal call
             d["isolate"] = t.mIsolate; d["clamp"] = t.mClamp; d["applied"] = t.mIsoApplied; d["sets"] = t.mIsoSets; d["cuts"] = t.mCuts;
             for (int k = 0; k <= 11; k++) d["n" + k] = MultiWindowNative.IsoCount(k);
+            if (step != null && step.StartsWith("shrink:"))
+            {
+                float m;
+                if (!float.TryParse(step.Substring(7), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out m)
+                    || (m != 0f && (m < 64f || m > 4096f))) { d["why"] = "shrink wants 0 (off) or 64 to 4096 m"; return d; }
+                sIsoTestHalf = m; d["shrink"] = m;
+                Say("atlas:mw isoprobe shrink: the camera rectangle is bounded to " + m.ToString("F0") + " m round the selected Sim (TEST ONLY; 0 = off, cleared at world quit)");
+                return d;
+            }
             MwTrackCore.Location cam = null;
             Sim sel = PlumbBob.SelectedActor;
             foreach (MwTrackCore.Location l in t.mTrack.Locations) if (sel != null && l.Sims.Contains(sel.ObjectId.Value)) cam = l;
             if (cam == null) { d["why"] = "no camera location"; return d; }
-            MwPageCore.Rect r = MwPageCore.LiveRect(cam.MinX, cam.MinZ, cam.MaxX, cam.MaxZ, cam.Tier / 2f);
+            MwPageCore.Rect r = TestShrink(MwPageCore.LiveRect(cam.MinX, cam.MinZ, cam.MaxX, cam.MaxZ, cam.Tier / 2f), sel);
             d["x0"] = r.X0; d["z0"] = r.Z0; d["x1"] = r.X1; d["z1"] = r.Z1;
             Vector3 tg = CameraController.GetTarget();
             d["tx"] = tg.x; d["tz"] = tg.z;

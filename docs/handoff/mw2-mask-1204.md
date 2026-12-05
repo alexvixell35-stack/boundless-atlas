@@ -2120,3 +2120,19 @@ Mutants run by hand: without the case, and with a half-cell trigger, both fail. 
   nothing armed".
 
 Docs only. Not run in a game: the arm gate still keeps `-95`.
+
+## 62. IsoProbe shrink: the camera probes get room on Sunset Valley (2026-12-05)
+
+`atlas-mw2-1205p` (7faca4c) FAILED at the IsoProbe camera check [verified, its logs]. The camera-out step answered
+`no room: the rectangle covers the world`: on SV the camera location is tier 2048, and its live rectangle
+(-57, -304)-(1994, 1751) leaves under 300 m to every world edge. The step returned before it stored its rectangle, so
+every camera check compared the target with (0, 0)-(0, 0) and logged OUTSIDE. A test design bug, not a clamp bug: the
+clamp had nothing to do while the rectangle was the world. `TestTier` cannot help, since it is honoured only on
+`Atlas...` worlds and none is installed here.
+
+**Built (TEST ONLY):** `IsoProbe("shrink:<m>")` bounds the camera rectangle to a square of half-side m round the
+selected Sim (its rabbit hole when it is in one). `IsolateSet` (the native rectangle, the camera cut) and the probe's own
+rectangle both go through `TestShrink`, so they agree. Accepted values: 0 (off) or 64 to 4096 m. World quit clears it.
+Nothing else reads it; the pager and the slot table keep the tier's rectangle.
+
+build pkg=b9e055cb; icall-guard PASS. Not run in a game: the rerun is queued (1205s).
