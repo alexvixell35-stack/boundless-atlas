@@ -25,7 +25,8 @@
 // GrimReaperSituation.AddGraveToRandomMausoleum puts a non-household Sim's grave into a mausoleum of the slot it died in;
 // the daily NPC protest (ImprovedProtestSituation.ScheduleTodaysprotest) gets an organizer from its lot's slot (MwProtestHook).
 // H5: the day's location opportunities (OpportunityManager.GetLotTarget) land in the active household's home slot; an
-// active career's job house lots (Occupation.TryGetCandidateResidentialLots) keep to the owner's home slot (MwJobLotsHook).
+// active career's job house lots (Occupation.TryGetCandidateResidentialLots) keep to the owner's home slot (MwJobLotsHook);
+// scavenger items (ScavengerOpportunity.OnAdded) land near community lots of the Sim's home slot (MwScavengerHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -90,7 +91,8 @@ namespace Atlas
                                                    new Type[] { typeof(Sims3.Gameplay.Opportunities.Opportunity), typeof(List<Lot>) },
                                                    typeof(MwLotPicksHook), "OppLotHook", "OppLotOrig"))
                 + ", job house lots " + In(FreezeSwap.Patch(typeof(Occupation), "TryGetCandidateResidentialLots",
-                                                   new Type[] { typeof(JobId), typeof(List<Lot>).MakeByRefType() }, typeof(MwJobLotsHook), "LotsHook", "LotsOrig"));
+                                                   new Type[] { typeof(JobId), typeof(List<Lot>).MakeByRefType() }, typeof(MwJobLotsHook), "LotsHook", "LotsOrig"))
+                + ", scavenger lots " + In(Scavenger());
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -102,6 +104,13 @@ namespace Atlas
             string c = FreezeSwap.Patch(p, "Create", new Type[] { typeof(Sim), typeof(Lot), typeof(DateAndTime), typeof(int),
                                         typeof(Sims3.SimIFace.Enums.ImprovedProtestSituationType), typeof(Sims3.SimIFace.Enums.ImprovedProtestCauses) }, typeof(MwProtestHook), "CreateHook", "CreateOrig");
             return c ?? FreezeSwap.Patch(p, "ScheduleTodaysprotest", Type.EmptyTypes, typeof(MwProtestHook), "ScheduleHook", "ScheduleOrig");
+        }
+        // the list hook first, as for the protest: without the OnAdded flag it is inert
+        static string Scavenger()
+        {
+            string c = FreezeSwap.Patch(typeof(LotManager), "GetAllCommunityLots", Type.EmptyTypes, typeof(MwScavengerHook), "CommunityHook", "CommunityOrig");
+            return c ?? FreezeSwap.Patch(typeof(Sims3.Gameplay.Opportunities.ScavengerOpportunity), "OnAdded", Type.EmptyTypes,
+                                         typeof(MwScavengerHook), "AddedHook", "AddedOrig");
         }
 
         // the table when it separates slots, else null (EA's own pick)
@@ -349,6 +358,40 @@ namespace Atlas
             return true;
         }
         public bool LotsOrig(JobId jobId, out List<Lot> lots) { lots = null; return false; }  // stub: receives EA's body
+    }
+
+    // H5 (scavenger opportunities): ScavengerOpportunity.OnAdded places the missing metals, gems or insects near lots drawn
+    // uniformly from LotManager.GetAllCommunityLots(). Inside OnAdded only, that list keeps the community lots in the slot
+    // of the opportunity Sim's home (its position when it has no home), so each item is drawn over the slot: EA's draw
+    // restricted to it. No community lot in the slot: EA's list (lotPicksNone). Every other GetAllCommunityLots caller
+    // gets EA's list. s3 ts3fixes swaps OnAdded too (scavengernolot: no community lot at all, it skips the placing);
+    // both bodies call their orig, and its count reads this list.
+    public class MwScavengerHook
+    {
+        static Sim sActor;   // the opportunity Sim while its OnAdded runs (sim thread only)
+        public void AddedHook()
+        {
+            Sim prev = sActor;
+            sActor = ((Sims3.Gameplay.Opportunities.Opportunity)(object)this).Actor;
+            try { AddedOrig(); } finally { sActor = prev; }
+        }
+        public void AddedOrig() { }  // stub: receives EA's body (or ts3fixes' hook)
+        public static List<Lot> CommunityHook()
+        {
+            List<Lot> all = CommunityOrig();
+            Sim a = sActor;
+            MwSameSlotCore.Table t = a != null && all != null ? MwLotPicks.Live() : null;
+            if (t == null) return all;
+            MwLotPicks.sPicks++;
+            Vector3 c = a.LotHome != null ? a.LotHome.GetCenterPosition() : a.Position;
+            List<Lot> inSlot = new List<Lot>();
+            foreach (Lot l in all)
+                if (l != null && MwLotPicks.Same(t, c.x, c.z, l)) inSlot.Add(l);
+            if (inSlot.Count > 0) return inSlot;
+            MwLotPicks.sNone++;
+            return all;
+        }
+        public static List<Lot> CommunityOrig() { return null; }  // stub: receives EA's body
     }
 
     // H6 (wild animals: NPCAnimal.GetRandomLotToVisit, private, called by ChooseAndVisitNewRandomLot for raccoons, deer and the

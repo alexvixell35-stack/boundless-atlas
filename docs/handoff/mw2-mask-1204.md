@@ -1254,9 +1254,18 @@ home. With none in the slot, EA's list stays.
 Both serve household Sims. Per §3.5's household rule they need no exemption: with one window the list and the draw are
 EA's for everyone.
 
-**Not hooked: `OpportunityManager.FindValidTargets` and `ScavengerOpportunity.OnAdded`.** s3 ts3fixes swaps both
-(docs/data/ts3fixes-swap-targets.txt). A filter there needs ts3fixes' bodies read first, as with H4.
+**Scavenger items (hooked, follow-up commit).** `ScavengerOpportunity.OnAdded` places each missing metal, gem or insect
+near a lot drawn uniformly from `LotManager.GetAllCommunityLots()`. `MwScavengerHook` sets the opportunity's `Actor`
+around `OnAdded`. While it is set, `GetAllCommunityLots` keeps the community lots in the slot of that Sim's home (its
+position when it has no home). Each item is then drawn over the slot: EA's draw restricted to it. With no community
+lot in the slot, EA's list stays. Every other caller of `GetAllCommunityLots` gets EA's list. s3 ts3fixes swaps
+`OnAdded` too (`BScHook`, scavengernolot: no community lot at all skips the placing). Both bodies call their orig, and
+its count reads the same list, which is never empty when EA's is not.
 
-Boot line: `.., protest organizer in, location opportunity in, job house lots in`.
+**Not hooked: `OpportunityManager.FindValidTargets`.** ts3fixes swaps it (`ComboOppHook.FindHook`, which adds the combo
+building, then calls its orig). EA's body draws its fallback lots inline (a loop over `LotManager.AllLots` with
+`GetRandomObjectFromList`), then adds map tags and FX in the same body. No seam composes there: it needs a whole body.
+
+Boot line: `.., protest organizer in, location opportunity in, job house lots in, scavenger lots in`.
 
 build pkg=42f56df6; icall-guard, swap-target-check and selfcheck-standdown-check PASS; not run in a game.
