@@ -15,12 +15,16 @@
 // swapped too; every other overload calls one of the two hooked bodies.
 // H2 first piece, same switch and rules: Service.FindLotForServiceNPCToDisappearInto (4 callers, a service NPC's random
 // residential lot to walk to and vanish) draws from the lots in the slot of the lot it leaves. The world-quit counts
-// (lotPicks, lotPicksNone) add up all three hooks.
+// (lotPicks, lotPicksNone) add up all the hooks.
+// H6 first piece, same switch and rules: Career.FindClosestCareerLocation(SimDescription, OccupationNames) (25 callers,
+// the place a Sim's job or school is at) takes the nearest location in the home lot's slot.
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
 using Sims3.Gameplay.Actors;
 using Sims3.Gameplay.Core;
+using Sims3.Gameplay.CAS;
+using Sims3.Gameplay.Careers;
 using Sims3.Gameplay.Routing;
 using Sims3.Gameplay.Services;
 using Sims3.Gameplay.Utilities;
@@ -51,7 +55,10 @@ namespace Atlas
                                         typeof(MwLotPicksHook), "DisappearHook", "DisappearOrig");
             string e = FreezeSwap.Patch(typeof(LotManager), "GetNearestLot", new Type[] { typeof(Vector3), typeof(Vector3).MakeByRefType(), typeof(bool),
                                         typeof(bool), typeof(TerrainType), typeof(sbyte[]) }, typeof(MwLotPicksHook), "NearestPosHook", "NearestPosOrig");
-            sState = "nearest " + In(a) + ", nearest with a position " + In(e) + ", farthest " + In(b) + ", service leaving " + In(d);
+            string f = FreezeSwap.Patch(typeof(Career), "FindClosestCareerLocation", new Type[] { typeof(SimDescription), typeof(OccupationNames) },
+                                        typeof(MwLotPicksHook), "CareerHook", "CareerOrig");
+            sState = "nearest " + In(a) + ", nearest with a position " + In(e) + ", farthest " + In(b) + ", service leaving " + In(d)
+                + ", career place " + In(f);
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -166,5 +173,31 @@ namespace Atlas
             return DisappearOrig(current);
         }
         public static Lot DisappearOrig(Lot current) { return null; }  // stub: receives EA's body
+
+        // H6 (career place, 25 callers): EA's nearest career location to the home lot (its distance, strict compare, first
+        // on a tie), over the locations whose rabbit hole stands in the home's slot. No home or no career: EA's body (its
+        // random pick); no location in the slot: EA's body
+        public static CareerLocation CareerHook(SimDescription s, OccupationNames careerName)
+        {
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            Lot home = t != null && s != null && s.Household != null ? s.Household.LotHome : null;
+            Career c = home != null ? CareerManager.GetStaticCareer(careerName) : null;
+            if (c == null) return CareerOrig(s, careerName);
+            MwLotPicks.sPicks++;
+            Vector3 h = home.GetCenterPosition();
+            CareerLocation result = null;
+            float best = float.MaxValue;
+            foreach (CareerLocation l in c.Locations)
+            {
+                Vector3 p = l.Owner.RabbitHoleProxy.Position;
+                if (!MwSameSlotCore.InSameSlot(t, h.x, h.z, p.x, p.z)) continue;
+                float d = home.GetDistanceToObject(l.Owner.RabbitHoleProxy);
+                if (d < best) { result = l; best = d; }
+            }
+            if (result != null) return result;
+            MwLotPicks.sNone++;
+            return CareerOrig(s, careerName);
+        }
+        public static CareerLocation CareerOrig(SimDescription s, OccupationNames careerName) { return null; }  // stub: receives EA's body
     }
 }

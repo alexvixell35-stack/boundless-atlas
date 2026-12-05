@@ -1060,3 +1060,20 @@ The other LotManager pickers take no reference (`FindLotOfType`, `FindAllLotsOfT
 `SelectRandomLotForNPCMoveIn`): their slot is the caller's, so they need per-caller hooks (docs/049 §3.5, H6 style).
 
 build pkg=350361e5; icall-guard PASS. Not run in a game (queue atlas-mw2-1205d runs 2b12de4, without this one).
+
+## 25. MW-10 H6, first piece: the career place nearest the home, in the home's slot (2026-12-05)
+
+docs/049 §3.5, "Career, school place": `Career.FindClosestCareerLocation(SimDescription, OccupationNames)` (the body
+the `Sim` overloads call; 25 callers: joining a job or school, the work trip) takes the location whose rabbit hole is
+nearest the household's home lot over every location in town. With two slots, a location of another slot can be the
+nearest in EA space when the home is near its slot's edge.
+
+Fifth swap of `MwLotPicks` (same switch, app startup, EA's body while no slot separates): EA's distance
+(`home.GetDistanceToObject(rabbit hole)`), strict compare and order, over the locations whose rabbit hole stands in
+the home lot's slot. No home or no career: EA's body (its random pick, its null). No location in the slot: EA's body.
+This one decides for household Sims, and the decision is kept (the job's place). It needs no exemption by the
+docs/049 §3.5 rule: with one window, or before a masked slide moved a slot, EA's body runs. ts3fixes does not swap it.
+Boot line: `.., service leaving in, career place in`. The pkg named in §24 was the build before its header comment;
+the committed source of §24 builds as `cca491a2`.
+
+build pkg=ecb6451e; icall-guard PASS. Not run in a game.
