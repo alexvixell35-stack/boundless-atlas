@@ -1207,7 +1207,9 @@ trigger call `Create` directly and are untouched. Not read: how the situation re
 | `DrillHole.TriggerConvictEscape` | its only caller is the debug interaction |
 | `PrivateEye.EnsureLawEnforcementWorkers` | called by `SetAttributesForNewJob`: the active career of a household Sim |
 | `Theatre.ForceShowAtRandomTheatre` | no call, callvirt or ldftn site in the two assemblies |
-| graduation (`School.StartGraduationCallback`), prom (`PromSituation.FindValidLocation`), `Occupation.TryCreateJobCreationSpec` | not read yet |
+| prom (`PromSituation.FindValidLocation`, from `Create()`) | one prom per world for every teen, the household's teens included, on a school drawn over the world; nothing anchors it to a slot, so a per-slot prom is a design choice, not a pick filter |
+| graduation (`School.StartGraduationCallback`, from `ShowGraduationMessageCallback`) | the household's graduation message; the city hall pick is inline |
+| `Occupation.TryCreateJobCreationSpec` | `Medical.InitiateHouseCall` (a household Sim's active career) and `SpawnJob` (a test interaction): household-facing, with the opportunities in H5 |
 
 Boot line: `.., arrest station in, grave mausoleum in, protest organizer in`. A missing method shows as
 `REFUSED <reason>`. The protest is refused as a pair: `Create` is swapped first, and the flag swap only when that worked.
