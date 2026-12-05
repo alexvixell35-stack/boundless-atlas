@@ -537,7 +537,7 @@ the game (§16.7).
 | Parent links | The maker leaves 0; the split writes the cursor's parent (`0x6655CF`) and the child setter writes it again. The root's stays 0 (the root is assigned by `0x664330`, a counted pointer store: the new node's count up, the old one's down and released at 0) | verified |
 | Counts | None of nodes: the insert reads the tree's `+0x20` (planner), `+0x24` (root) and `+0x40` (levels) only. Of the two planner calls made when a node goes, `0x625560` empties the children of an internal node through the child setter, and `0xB9C560` is an empty function (`ret 4`) | verified |
 | Levels | The insert does not split at depth `[tree+0x40]` - 1 (`0x665463`) | verified |
-| `+0x04` bits 3-23 of an internal node | 0 from the maker; a loaded tree takes the low 24 bits from the stream (`0x6651AD`). The test `0x667960` has three callers, each reads the kind first: `0x66ACA1` and `0x669D59` skip an internal node; `0x66B76E` compares the kind with a register whose value was not traced | verified, bar the third caller |
+| `+0x04` bits 3-23 of an internal node | 0 from the maker; a loaded tree takes the low 24 bits from the stream (`0x6651AD`). The test `0x667960` has three callers, each reads the kind first: `0x66ACA1` and `0x669D59` skip an internal node; `0x66B76E` compares the kind with `bl`, which is 1 there, so it skips an internal node too (§45) | verified |
 | Who holds the routing lock | EA's deferred inserts and removes run inside the pin / unpin flush, which the gate calls under `world+0x918`. That every user of the node pool holds it | inferred: not every caller was read; settle with the first game job (§16.7) |
 | The count of a node in the tree | 1 after the flush (its parent's). A higher count only delays the free, as in EA's release | inferred |
 | Cached search cells | EA's own collapse frees a node with no call to a cache (`0xB9C560` is empty). That no cached cell keeps the pointer of a freed node | inferred; item 6 of §15.4 stands |
@@ -1609,5 +1609,22 @@ The field trip's rabbit hole is set outside the school's alarm path (`School.Beg
 pass are hooked already (§21, §37) or radius-limited. "Same lot" tests between two world-lot objects stay unhooked:
 both ends are on the world lot only when both stand outside every lot, and the reach checks that follow use EA
 distances. The docs/049 row moves from inferred to read, with H4 and the not-read rows left.
+
+Doc only; no build.
+
+## 45. MW-2: the third caller of the node test skips internal nodes too (2026-12-05)
+
+§16.5 item 9, first half (§16.1 table, the `+0x04` bits 3-23 row). [verified, disassembly of TS3W.exe Steam 1.67]
+
+The third caller of `0x667960` sits in `0x66B6E0` (`ret 0x1C`). At `0x66B76E` it loads the node's `+0x04`, keeps the
+kind (`and dl, 3`) and compares it with `bl` (`0x66B774`); equal jumps past the call to `0x66B787`. `ebx` is set to 1 at
+`0x66B72E`, before the loop head `0x66B733`. The loop writes it once more: `lea ebx, [eax + 4]` at `0x66B85E`, stored
+at `0x66B861`, then `mov ebx, 1` at `0x66B864`, three instructions later, with no jump landing between them. The back
+edge is `0x66B8B9` (to `0x66B733`); `pop ebx` and `ret` follow the loop. Calls keep `ebx` (callee-saved). So `bl` is 1
+at the compare on every pass, and kind 1 is the internal node the maker `0x628B70` makes.
+
+All three callers of the node test (`0x66ACA1`, `0x669D59`, `0x66B76E`) skip an internal node, so the test never reads an
+internal node's bits 3-23. The §16.1 row is now verified. The second half of item 9 (does every user of the node pool
+hold the routing lock) stays inferred, for the first masked game job.
 
 Doc only; no build.
