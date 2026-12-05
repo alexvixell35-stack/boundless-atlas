@@ -254,13 +254,25 @@ static int UhPolys(DWORD P, const DWORD* trees, int nt, float dx, float dz, int 
 // ---- UH-3: lot entries ----
 
 static __declspec(align(16)) BYTE g_uhLotLike[0x1C0];
+static int g_uhStaleLines;  // UH-3 stale-matrix diagnostic lines this session (cap 4)
 static int UhLotEntry(DWORD e, DWORD lot, float dx, float dz, int w, int h, int oneWay) {
   // the stored matrices must be EA's builders of the lot as it is (sim thread, as EA's lot add)
   __declspec(align(16)) float a[16], b[16];
   memset(g_uhLotLike, 0, sizeof g_uhLotLike);
   memcpy(g_uhLotLike + 0x190, (const void*)(DWORD_PTR)(lot + 0x190), 16); memcpy(g_uhLotLike + 0x1A0, (const void*)(DWORD_PTR)(lot + 0x1A0), 4);
   g_lotW2L((DWORD)(DWORD_PTR)g_uhLotLike, a); g_lotL2W((DWORD)(DWORD_PTR)g_uhLotLike, b);
-  if (memcmp(a, (const void*)(DWORD_PTR)(e + 0xA0), 64) || memcmp(b, (const void*)(DWORD_PTR)(e + 0xE0), 64)) { g_uhWhy = "uh3-matrix-stale"; return -1; }
+  if (memcmp(a, (const void*)(DWORD_PTR)(e + 0xA0), 64) || memcmp(b, (const void*)(DWORD_PTR)(e + 0xE0), 64)) {
+    // first live run (2026-12-05): every entry refused here; name the first differing value of each matrix
+    if (g_uhStaleLines++ < 4) {
+      int i = 0, j = 0;
+      while (i < 16 && Bits(a[i]) == RD(e + 0xA0 + 4 * i)) i++;
+      while (j < 16 && Bits(b[j]) == RD(e + 0xE0 + 4 * j)) j++;
+      Log("UH-3 stale: entry 0x%08lX lot 0x%08lX origin (%.3f, %.3f) +0x1A0 0x%08lX: w2l [%d] stored %.9g built %.9g, l2w [%d] stored %.9g built %.9g",
+          (unsigned long)e, (unsigned long)lot, RF(lot + 0x190), RF(lot + 0x198), (unsigned long)RD(lot + 0x1A0),
+          i, i < 16 ? RF(e + 0xA0 + 4 * i) : 0.0f, i < 16 ? a[i] : 0.0f, j, j < 16 ? RF(e + 0xE0 + 4 * j) : 0.0f, j < 16 ? b[j] : 0.0f);
+    }
+    g_uhWhy = "uh3-matrix-stale"; return -1;
+  }
   float ox = RF(lot + 0x190), oz = RF(lot + 0x198);
   if (!UhShiftOk(ox, dx) || !UhShiftOk(oz, dz)) return -1;
   RF((DWORD)(DWORD_PTR)g_uhLotLike + 0x190) = Sh(ox, dx); RF((DWORD)(DWORD_PTR)g_uhLotLike + 0x198) = Sh(oz, dz);
