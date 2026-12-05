@@ -22,6 +22,8 @@
 // WildHorses.FindGoodLot draws the inner body again until the lot is in the horse's slot. SimArrestSituation's
 // CreateCopAndRoute.Init (private nested) draws the police station the arrested Sim is taken to: after the inner body, a
 // station outside the arrest place's slot is drawn again over that slot's stations (MwArrestHook).
+// GrimReaperSituation.AddGraveToRandomMausoleum puts a non-household Sim's grave into a mausoleum of the slot it died in;
+// the daily NPC protest (ImprovedProtestSituation.ScheduleTodaysprotest) gets an organizer from its lot's slot (MwProtestHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -78,11 +80,22 @@ namespace Atlas
                 + ", career place " + In(f) + ", animal visit " + In(g)
                 + ", horse lot " + In(FreezeSwap.Patch(typeof(WildHorses), "FindGoodLot", new Type[] { typeof(SimDescription) },
                                                        typeof(MwLotPicksHook), "HorseHook", "HorseOrig"))
-                + ", arrest station " + In(h);
+                + ", arrest station " + In(h)
+                + ", grave mausoleum " + In(FreezeSwap.Patch(typeof(GrimReaperSituation), "AddGraveToRandomMausoleum",
+                                                             new Type[] { typeof(Sims3.Gameplay.Objects.Urnstone) }, typeof(MwLotPicksHook), "GraveHook", "GraveOrig"))
+                + ", protest organizer " + In(Protest());
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
         static string In(string refused) { return refused == null ? "in" : "REFUSED " + refused; }
+        // Create first: a Create hook without the schedule flag is inert, a flag without the Create hook does nothing
+        static string Protest()
+        {
+            Type p = typeof(ImprovedProtestSituation);
+            string c = FreezeSwap.Patch(p, "Create", new Type[] { typeof(Sim), typeof(Lot), typeof(DateAndTime), typeof(int),
+                                        typeof(Sims3.SimIFace.Enums.ImprovedProtestSituationType), typeof(Sims3.SimIFace.Enums.ImprovedProtestCauses) }, typeof(MwProtestHook), "CreateHook", "CreateOrig");
+            return c ?? FreezeSwap.Patch(p, "ScheduleTodaysprotest", Type.EmptyTypes, typeof(MwProtestHook), "ScheduleHook", "ScheduleOrig");
+        }
 
         // the table when it separates slots, else null (EA's own pick)
         internal static MwSameSlotCore.Table Live()
@@ -244,6 +257,34 @@ namespace Atlas
             return pick ?? first;
         }
         public static Lot HorseOrig(SimDescription horse) { return null; }  // stub: receives EA's body (or ts3fixes' hook)
+
+        // H6: GrimReaperSituation.AddGraveToRandomMausoleum moves a grave into a mausoleum drawn uniformly over the world.
+        // Callers: ReapSoul.HandleNPCGrave (the grave of a Sim who was not in the active household, fading out where it died,
+        // off the active household's home lot, kept when the household cared about the Sim) and LastSimCleanup (the
+        // household's own graves, travel worlds only). A grave standing in the world goes to a mausoleum of its own slot,
+        // drawn uniformly over that slot's mausoleums: EA's draw restricted to the slot. EA's body runs as is in a travel
+        // world, for a grave not in the world, when every mausoleum is in the slot (one window: same list, same draw) and
+        // when the slot has none (counted in lotPicksNone).
+        public static void GraveHook(Sims3.Gameplay.Objects.Urnstone urn)
+        {
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            if (t == null || urn == null || !urn.InWorld || urn.InInventory || GameUtils.IsAnyTravelBasedWorld()) { GraveOrig(urn); return; }
+            MwLotPicks.sPicks++;
+            Vector3 p = urn.Position;
+            List<IMausoleum> all = new List<IMausoleum>(Sims3.Gameplay.Queries.GetObjects<IMausoleum>());
+            List<IMausoleum> inSlot = new List<IMausoleum>();
+            foreach (IMausoleum m in all)
+            {
+                Vector3 q = m.Position;
+                if (MwSameSlotCore.InSameSlot(t, p.x, p.z, q.x, q.z)) inSlot.Add(m);
+            }
+            if (inSlot.Count == 0) MwLotPicks.sNone++;
+            if (inSlot.Count == 0 || inSlot.Count == all.Count) { GraveOrig(urn); return; }
+            IMausoleum pick = RandomUtil.GetRandomObjectFromList(inSlot);
+            foreach (Sim s in new List<Sim>(urn.ReferenceList)) s.InteractionQueue.PurgeInteractions(urn);   // as EA, before the move
+            pick.Inventory.TryToAdd(urn);
+        }
+        public static void GraveOrig(Sims3.Gameplay.Objects.Urnstone urn) { }  // stub: receives EA's body
     }
 
     // H6 (wild animals: NPCAnimal.GetRandomLotToVisit, private, called by ChooseAndVisitNewRandomLot for raccoons, deer and the
@@ -312,5 +353,49 @@ namespace Atlas
             return MwSameSlotCore.InSameSlot(t, p.x, p.z, q.x, q.z);
         }
         public void InitOrig(SimArrestSituation parent) { }  // stub: receives EA's body
+    }
+
+    // H6: ImprovedProtestSituation.ScheduleTodaysprotest (the daily NPC protest) draws the lot over the parks and the first
+    // city hall, and the organizer over every instantiated, non-selectable adult who is not a service Sim, each over the
+    // world. Inside that call only, Create gets an organizer from the lot's slot: kept when it already stands there, else
+    // drawn again uniformly over the Sims of the same filter in that slot (1/N_in each: EA's draw restricted to the slot).
+    // No such Sim: EA's organizer stays (lotPicksNone). Megaphone and Podium announcements (a protest the player starts)
+    // and the debug trigger call Create directly and are untouched.
+    public static class MwProtestHook
+    {
+        static bool sInSchedule;
+        public static void ScheduleHook()
+        {
+            sInSchedule = true;
+            try { ScheduleOrig(); } finally { sInSchedule = false; }
+        }
+        public static void ScheduleOrig() { }  // stub: receives EA's body
+        public static ImprovedProtestSituation CreateHook(Sim organizer, Lot lot, DateAndTime toStart, int initialScore,
+                                                          Sims3.SimIFace.Enums.ImprovedProtestSituationType protestType, Sims3.SimIFace.Enums.ImprovedProtestCauses cause)
+        {
+            MwSameSlotCore.Table t = sInSchedule ? MwLotPicks.Live() : null;
+            if (t != null && organizer != null && lot != null)
+            {
+                MwLotPicks.sPicks++;
+                Vector3 c = lot.GetCenterPosition(), p = organizer.Position;
+                if (!MwSameSlotCore.InSameSlot(t, c.x, c.z, p.x, p.z))
+                {
+                    List<Sim> inSlot = new List<Sim>();
+                    foreach (SimDescription d in Household.AllSimsLivingInWorld())
+                    {
+                        Sim s = d.CreatedSim;
+                        if (d.IsServicePerson || !d.YoungAdultOrAbove || s == null || s.IsSelectable) continue;   // EA's filter
+                        Vector3 q = s.Position;
+                        if (MwSameSlotCore.InSameSlot(t, c.x, c.z, q.x, q.z)) inSlot.Add(s);
+                    }
+                    if (inSlot.Count == 0) MwLotPicks.sNone++;
+                    else organizer = RandomUtil.GetRandomObjectFromList(inSlot);
+                }
+            }
+            return CreateOrig(organizer, lot, toStart, initialScore, protestType, cause);
+        }
+        public static ImprovedProtestSituation CreateOrig(Sim organizer, Lot lot, DateAndTime toStart, int initialScore,
+                                                          Sims3.SimIFace.Enums.ImprovedProtestSituationType protestType, Sims3.SimIFace.Enums.ImprovedProtestCauses cause)
+        { return null; }  // stub: receives EA's body
     }
 }

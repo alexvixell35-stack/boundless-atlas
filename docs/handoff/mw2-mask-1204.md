@@ -1172,3 +1172,44 @@ allow-list aborts the object (s3 docs/122 §3.2-3.3). A slot test there needs po
 design with s3, as docs/049 §3.5 says.
 
 build pkg=5ef6dd92; icall-guard PASS. Not run in a game.
+
+## 30. MW-10 H6: graves and the daily protest keep to their slot; the rest of the singleton sites (2026-12-05)
+
+The §29 list, read in the decompile of the local copy. Callers come from a token scan of the IL (call, callvirt and
+ldftn) in Sims3GameplaySystems and Sims3GameplayObjects [verified].
+
+**Graves (hooked).** `GrimReaperSituation.AddGraveToRandomMausoleum(Urnstone)` puts the grave into a mausoleum drawn
+uniformly over the world. It has two callers:
+
+- `ReapSoul.HandleNPCGrave`. `CleanupAndDestroyDeadSim` calls it only when the dead Sim was not in the active household
+  and the reaper is not on the active household's home lot. It keeps the grave when the household cared about the Sim.
+- `LastSimCleanup`: the household's own graves, travel worlds only.
+
+`MwLotPicksHook.GraveHook` draws uniformly over the mausoleums in the slot of the grave's position (where the Sim died):
+EA's draw restricted to the slot. EA's body runs as is in a travel world, for a grave that is not in the world, when every
+mausoleum is in the slot (one window: same list, same draw) and when the slot has none (`lotPicksNone`). s3 ts3fixes
+does not swap this method.
+
+**Daily protest (hooked).** `ImprovedProtestSituation.ScheduleTodaysprotest` (private, from the `PostWorldLoad` alarm)
+draws the lot over the big and small parks plus the first city hall. It then draws the organizer over every
+instantiated, non-selectable adult who is not a service Sim. Both draws are world-wide, so the organizer can stand in
+another slot. Two swaps (`MwProtestHook`): `ScheduleTodaysprotest` sets a flag around its body, and `Create` replaces
+an organizer outside the lot's slot while the flag is set. The new organizer is drawn uniformly over the Sims of EA's
+filter in that slot (1/N_in each). Megaphone and Podium `AnnounceProtest` (a protest the player starts) and the debug
+trigger call `Create` directly and are untouched. Not read: how the situation recruits its attendees.
+
+**Left as they are:**
+
+| Site | Why |
+|---|---|
+| `KillSim.KillSimExecute`, `KillRoommate.KillSimExecute` (story progression) | the mausoleum pick is inline, and the Sim is often not in the world, so there is no position; it needs a body swap and a home-lot reference |
+| `FutureDescendantHouseholdInfo.KillDescendant` | the future world (travel) |
+| `DrillHole.TriggerConvictEscape` | its only caller is the debug interaction |
+| `PrivateEye.EnsureLawEnforcementWorkers` | called by `SetAttributesForNewJob`: the active career of a household Sim |
+| `Theatre.ForceShowAtRandomTheatre` | no call, callvirt or ldftn site in the two assemblies |
+| graduation (`School.StartGraduationCallback`), prom (`PromSituation.FindValidLocation`), `Occupation.TryCreateJobCreationSpec` | not read yet |
+
+Boot line: `.., arrest station in, grave mausoleum in, protest organizer in`. A missing method shows as
+`REFUSED <reason>`. The protest is refused as a pair: `Create` is swapped first, and the flag swap only when that worked.
+
+build pkg=c5dca9b3; not run in a game.
