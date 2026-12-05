@@ -1501,3 +1501,30 @@ Q6's city hall (docs/049 lists "city hall picks"): the `ICityHall` uses are the 
 (graduation is a household message) cover them. No other city hall pick was found by name.
 
 Doc only; no build change.
+
+## 41. G-578 Q1: each slot draws the day's hot spots and dead zones as a vanilla town would (2026-12-05)
+
+docs/049 §3.5, group Q1 (venue crowds), the `DecideTodaysHotSpotsAndDeadZones` entry ("daily random N over all public
+lots").
+
+**Read** [verified, decompiled; callers by IL scan]. `MetaAutonomyManager.DecideTodaysHotSpotsAndDeadZones` (EP3; run by
+`LotManager.CleanUpLotsAndInventories`) nulls `sHotSpots` and `sDeadZones`. It draws N from
+`kDailyPotentialHotSpotsMinMax`, halved when the world has fewer than 2N candidates. Then `SelectHotSpots(candidates, N)`
+and `SelectDeadZones(candidates, N)` run on the same list: each draws uniformly, removes its pick from the list, and stops
+when its own list holds the target. Both are private statics called only from there. ts3fixes swaps
+`MetaAutonomyManager::GetTuning` and `PruneLotsThatAreNotPlayerPreferred`, not these. With slots, the N are spread over
+the slots, so each slot gets fewer than a vanilla town.
+
+**Hook.** `MwHotSpotHook` swaps both. With a live table, it groups the candidates by the slot of the venue's position (a
+lot's centre, else the object's position; venues in no slot form one more group, in list order). It runs EA's body once
+per group with the target raised by N: the day's list was nulled by the caller, so before each call it holds exactly the
+picks made so far. Each pick also leaves the caller's list, so the dead zones never take a hot spot. Every slot thus draws
+N hot spots and N dead zones, as a vanilla town would. EA's halving still reads the world's count, and in a slot with
+fewer than 2N venues the hot spots come first. One window: EA's body.
+
+Left of Q1: `Autonomy.GetDesiredNumSimsForMetaObject` and `MetaAutonomyManager.CalculateTotalDesiredNumSims` (the
+ratio of desired Sims, averaged over all slots).
+
+Boot line: `.., marine cap in, hot spots in`.
+
+build pkg=cb5b6e97; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.

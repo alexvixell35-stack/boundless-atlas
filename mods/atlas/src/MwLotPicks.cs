@@ -35,6 +35,7 @@
 // G-578 Q4': a teleport gone wrong lands in the actor's slot (MwTeleportHook).
 // G-578 Q5: the ghost cap counts the ghosts of the urn's slot (MwGhostCapHook).
 // G-578 Q5: the marine life cap counts the marine life of the spawner's slot (MwMarineCapHook).
+// G-578 Q1: each slot draws the day's hot spots and dead zones as a vanilla town would (MwHotSpotHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -115,7 +116,8 @@ namespace Atlas
                                                              new Type[] { typeof(Sim) }, typeof(MwTeleportHook), "RandHook", "RandOrig"))
                 + ", ghost cap " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Urnstone), "GhostsInWorld", new Type[] { typeof(bool) },
                                                        typeof(MwGhostCapHook), "CountHook", "CountOrig"))
-                + ", marine cap " + In(MarineCap());
+                + ", marine cap " + In(MarineCap())
+                + ", hot spots " + In(HotSpots());
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -136,6 +138,13 @@ namespace Atlas
                                          typeof(MwScavengerHook), "AddedHook", "AddedOrig");
         }
 
+        static string HotSpots()
+        {
+            Type m = typeof(Sims3.Gameplay.Autonomy.MetaAutonomyManager);
+            Type[] args = { typeof(List<IMetaObject>), typeof(int) };
+            return FreezeSwap.Patch(m, "SelectHotSpots", args, typeof(MwHotSpotHook), "HotHook", "HotOrig")
+                ?? FreezeSwap.Patch(m, "SelectDeadZones", args, typeof(MwHotSpotHook), "DeadHook", "DeadOrig");
+        }
         // the cap first: without the lot seam it answers EA's cap
         static string MarineCap()
         {
@@ -677,6 +686,60 @@ namespace Atlas
             return cap + outside;
         }
         public static int CapOrig(DeviceConfig.ProcessorLevel level) { return 0; }  // stub: receives EA's body
+    }
+
+    // G-578 Q1 (docs/049 §3.5, venue crowds): MetaAutonomyManager.DecideTodaysHotSpotsAndDeadZones (daily, EP3) nulls the
+    // day's lists, then draws N hot spots (SelectHotSpots) and N dead zones (SelectDeadZones, on what is left of the same
+    // list) over every candidate venue of the world; each Select draws until its list holds the target. With slots the N
+    // are spread over the slots, fewer per slot than in a vanilla town. Both run EA's body once per slot over that slot's
+    // candidates (by the venue's position; venues in no slot form one more group), the target raised by N each time, so
+    // every slot draws N as a vanilla town would. The picks leave the caller's list as EA's do. EA halves N when the
+    // world has fewer than 2N candidates; per slot the hot spots come first. One window: EA's body.
+    public static class MwHotSpotHook
+    {
+        public static void HotHook(List<IMetaObject> candidates, int targetHotSpots) { PerSlot(candidates, targetHotSpots, true); }
+        public static void HotOrig(List<IMetaObject> candidates, int targetHotSpots) { }  // stub: receives EA's body
+        public static void DeadHook(List<IMetaObject> candidates, int targetDeadZones) { PerSlot(candidates, targetDeadZones, false); }
+        public static void DeadOrig(List<IMetaObject> candidates, int targetDeadZones) { }  // stub: receives EA's body
+
+        static void PerSlot(List<IMetaObject> candidates, int target, bool hot)
+        {
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            if (t == null || candidates == null || candidates.Count == 0)
+            {
+                if (hot) HotOrig(candidates, target); else DeadOrig(candidates, target);
+                return;
+            }
+            MwLotPicks.sPicks++;
+            Dictionary<int, List<IMetaObject>> groups = new Dictionary<int, List<IMetaObject>>();
+            List<int> order = new List<int>();
+            foreach (IMetaObject m in candidates)
+            {
+                int k = Group(t, m);
+                List<IMetaObject> g;
+                if (!groups.TryGetValue(k, out g)) { groups[k] = g = new List<IMetaObject>(); order.Add(k); }
+                g.Add(m);
+            }
+            int picked = 0;   // the caller nulled the day's list, so the list holds exactly our picks
+            foreach (int k in order)
+            {
+                List<IMetaObject> g = groups[k], before = new List<IMetaObject>(g);
+                if (hot) HotOrig(g, picked + target); else DeadOrig(g, picked + target);
+                foreach (IMetaObject m in before)
+                    if (!g.Contains(m)) { candidates.Remove(m); picked++; }
+            }
+        }
+        // the slot index of a venue's position, -1 for none or no position
+        static int Group(MwSameSlotCore.Table t, IMetaObject m)
+        {
+            Vector3 p;
+            Lot l = m as Lot;
+            if (l != null) p = l.GetCenterPosition();
+            else if (m is IGameObject) p = ((IGameObject)m).Position;
+            else return -1;
+            for (int i = 0; i < t.N; i++) if (t[i].Has(p.x, p.z)) return i;
+            return -1;
+        }
     }
 
     // H3 (docs/049 §3.5, V-049-10): World.FindPlaceOnRoadOffScreen, the script wrapper of the native road search, returns the
