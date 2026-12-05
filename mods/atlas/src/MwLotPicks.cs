@@ -27,6 +27,7 @@
 // H5: the day's location opportunities (OpportunityManager.GetLotTarget) land in the active household's home slot; an
 // active career's job house lots (Occupation.TryGetCandidateResidentialLots) keep to the owner's home slot (MwJobLotsHook);
 // scavenger items (ScavengerOpportunity.OnAdded) land near community lots of the Sim's home slot (MwScavengerHook).
+// H3: footpath and sidewalk road-search points (World.FindPlaceOnRoadOffScreen) keep to the search centre's slot (MwRoadHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -92,7 +93,11 @@ namespace Atlas
                                                    typeof(MwLotPicksHook), "OppLotHook", "OppLotOrig"))
                 + ", job house lots " + In(FreezeSwap.Patch(typeof(Occupation), "TryGetCandidateResidentialLots",
                                                    new Type[] { typeof(JobId), typeof(List<Lot>).MakeByRefType() }, typeof(MwJobLotsHook), "LotsHook", "LotsOrig"))
-                + ", scavenger lots " + In(Scavenger());
+                + ", scavenger lots " + In(Scavenger())
+                + ", road search " + In(FreezeSwap.Patch(typeof(Sims3.SimIFace.World), "FindPlaceOnRoadOffScreen",
+                                        new Type[] { typeof(IScriptProxy), typeof(Vector3), typeof(FindPlaceOnRoadOption), typeof(float),
+                                                     typeof(Vector3[]).MakeByRefType(), typeof(Quaternion[]).MakeByRefType() },
+                                        typeof(MwRoadHook), "RoadHook", "RoadOrig"));
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -392,6 +397,42 @@ namespace Atlas
             return all;
         }
         public static List<Lot> CommunityOrig() { return null; }  // stub: receives EA's body
+    }
+
+    // H3 (docs/049 §3.5, V-049-10): World.FindPlaceOnRoadOffScreen, the script wrapper of the native road search, returns the
+    // road points found around pos, off screen first. A footpath ring reaches sqrt(3) r: 346 m at GetPositionInRandomLot's
+    // r = 200 m, past a slot's guard. Non-Road results keep the points in pos's slot, in EA's order. None left: false with
+    // empty arrays, which each caller handles on its own path: GetPositionInRandomLot (service and visitor spawns) falls back
+    // to FindPlaceOutsideLot next to its lot, CheckOutUFO (reads [0] after true) ends, LearnToDrive plans no extra stop.
+    // The Road option is not filtered: the native search route-checks its candidates, and a plan fails across the guard.
+    // s3 ts3fixes jobyieldroad swaps ScriptCore.World.FindPlaceOnRoadOffScreen, the native-side method this wrapper calls.
+    public static class MwRoadHook
+    {
+        public static bool RoadHook(IScriptProxy scriptHandle, Vector3 pos, FindPlaceOnRoadOption option, float distance,
+                                    out Vector3[] posResults, out Quaternion[] orientResults)
+        {
+            bool ok = RoadOrig(scriptHandle, pos, option, distance, out posResults, out orientResults);
+            MwSameSlotCore.Table t = ok && option != FindPlaceOnRoadOption.Road ? MwLotPicks.Live() : null;
+            if (t == null || posResults == null || orientResults == null || posResults.Length == 0 || orientResults.Length != posResults.Length) return ok;
+            MwLotPicks.sPicks++;
+            bool[] keep = new bool[posResults.Length];
+            int n = 0;
+            for (int i = 0; i < posResults.Length; i++)
+                if (keep[i] = MwSameSlotCore.InSameSlot(t, pos.x, pos.z, posResults[i].x, posResults[i].z)) n++;
+            if (n == posResults.Length) return true;
+            Vector3[] p = new Vector3[n];
+            Quaternion[] q = new Quaternion[n];
+            for (int i = 0, k = 0; i < keep.Length; i++)
+                if (keep[i]) { p[k] = posResults[i]; q[k] = orientResults[i]; k++; }
+            posResults = p;
+            orientResults = q;
+            if (n > 0) return true;
+            MwLotPicks.sNone++;
+            return false;
+        }
+        public static bool RoadOrig(IScriptProxy scriptHandle, Vector3 pos, FindPlaceOnRoadOption option, float distance,
+                                    out Vector3[] posResults, out Quaternion[] orientResults)
+        { posResults = null; orientResults = null; return false; }  // stub: receives EA's body
     }
 
     // H6 (wild animals: NPCAnimal.GetRandomLotToVisit, private, called by ChooseAndVisitNewRandomLot for raccoons, deer and the

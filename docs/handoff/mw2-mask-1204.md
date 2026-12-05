@@ -1269,3 +1269,31 @@ building, then calls its orig). EA's body draws its fallback lots inline (a loop
 Boot line: `.., protest organizer in, location opportunity in, job house lots in, scavenger lots in`.
 
 build pkg=42f56df6; icall-guard, swap-target-check and selfcheck-standdown-check PASS; not run in a game.
+
+## 32. MW-10 H3: road-search points keep to the search centre's slot (2026-12-05)
+
+docs/049 §3.5 (V-049-10, the guard note in item 4): the native road search behind `World.FindPlaceOnRoadOffScreen`
+takes streets whose projected point lies within sqrt(3) r. A footpath search with r = 200 m (`GetPositionInRandomLot`'s
+second try) reaches 346 m, past a slot's guard. "H3 ships with the first multi-slot build."
+
+**Hook.** `MwRoadHook` swaps the script wrapper `Sims3.SimIFace.World.FindPlaceOnRoadOffScreen` (static). Its results
+for every option but `Road` keep the points in the slot of the search centre `pos`, in EA's order (off screen first).
+When none is left, it returns false with empty arrays. s3 ts3fixes `jobyieldroad` swaps
+`ScriptCore.World.FindPlaceOnRoadOffScreen`, the native-side method this wrapper calls, so the two compose.
+
+**Callers** (IL scan, call / callvirt / ldftn) [verified, read]:
+
+| Caller | Option | On false |
+|---|---|---|
+| `Service.GetPositionInRandomLot` (service and visitor spawns, two calls: 30 m, then 200 m) | FootpathOrSidewalk | the 200 m try, then `LotManager.FindPlaceOutsideLot(lot)` next to the lot, then the entry point |
+| `UFOInvasionSituation.CheckOutUFO.Run` | FootpathOrSidewalk, 50 m | the interaction ends; after true it reads `[0]`, so an empty true result would throw: the hook never returns one |
+| `LearnToDriveSkill.LearnToDrive.Plan` | FootpathOrSidewalk | no extra stop; the plan runs on, and a plan with no vehicle path exits RouteFailed as before |
+| `IceCreamTruckManager.AddTruckIntoWorld`, `FoodTruckManager.AddTruckIntoWorld`, `CarNpcManager.FindOffScreenPlaceOnRoad`, `TrafficManager.UpdateTrafficTask.Simulate` | Road (ice cream read; the others per §3.5's cars and trucks row) | not filtered |
+
+The Road option is left as it is because the native search route-checks each candidate, and a plan fails across the
+guard (§3.5 row). Not changed: the ice-cream truck always starts at the first non-world lot in `LotManager.AllLots`, so
+in a multi-window world it always spawns in that lot's slot.
+
+Boot line: `.., scavenger lots in, road search in`.
+
+build pkg=c9b73aa8; icall-guard, swap-target-check PASS; not run in a game.
