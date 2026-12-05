@@ -126,7 +126,8 @@ namespace Atlas
         string mLoadKey = "", mLoadLine, mLoadState = "off";
         long mLoadTicks;
         // MW-6
-        bool mIsolate, mIsoApplied;
+        bool mIsolate, mIsoApplied, mClamp;   // mClamp: the camera clamp (G-571) is installed
+        int mCuts;
         string mIsoKey = "";
         int mIsoSets, mIsoLines;
         // MW-10
@@ -163,6 +164,7 @@ namespace Atlas
                 {
                     t.mIsolate = MultiWindowNative.IsoCount(5) == 1;
                     if (!t.mIsolate) Say("atlas:mw isolate off: the hooks are not installed (the native half's 'atlas:mw isolate' line says why)");
+                    t.mClamp = t.mIsolate && MultiWindowNative.IsoCount(10) == 1;   // [MultiWindow] CameraClamp=1; the native line says why not
                 }
             }
             catch (Exception) { }
@@ -384,6 +386,7 @@ namespace Atlas
             foreach (MwTrackCore.Location l in mTrack.Locations) if (id != 0 && l.Sims.Contains(id)) cam = l;
             if (cam == null) { IsolateOff("no camera location (the selected Sim is in no location)"); return; }
             MwPageCore.Rect r = MwPageCore.LiveRect(cam.MinX, cam.MinZ, cam.MaxX, cam.MaxZ, cam.Tier / 2f);
+            if (mClamp) CameraCut(sel, r);
             MultiWindowNative.Isolate(r.X0, r.Z0, r.X1, r.Z1, 1);
             mIsoApplied = true; mIsoSets++;
             string key = cam.Id + ":" + cam.Tier;
@@ -391,7 +394,21 @@ namespace Atlas
             mIsoKey = key; mIsoLines++;
             Say("atlas:mw isolate on L" + cam.Id + " tier " + cam.Tier + " rect (" + r.X0.ToString("F0") + ", " + r.Z0.ToString("F0") + ")-(" + r.X1.ToString("F0") + ", " + r.Z1.ToString("F0")
                 + ") skipped quadtree=" + MultiWindowNative.IsoCount(0) + " linear=" + MultiWindowNative.IsoCount(1) + " cameraVisible=" + MultiWindowNative.IsoCount(2)
-                + " onScreen=" + MultiWindowNative.IsoCount(3) + " fogMarkers=" + MultiWindowNative.IsoCount(4) + " lotsFar=" + MultiWindowNative.IsoCount(6));
+                + " onScreen=" + MultiWindowNative.IsoCount(3) + " fogMarkers=" + MultiWindowNative.IsoCount(4) + " lotsFar=" + MultiWindowNative.IsoCount(6) + (mClamp ? " cameraCuts=" + mCuts : " cameraClamp=off"));
+        }
+
+        // G-571, docs/049 §6.6: the camera looks outside the new camera rectangle (the player selected a Sim in another
+        // location): cut to the Sim with EA's setter, the view offset kept, instead of letting the clamp drop the target on
+        // the rectangle's nearest edge. A target already inside is left to the clamp.
+        void CameraCut(Sim sel, MwPageCore.Rect r)
+        {
+            Vector3 t = CameraController.GetTarget();
+            if (t.x >= r.X0 && t.x <= r.X1 && t.z >= r.Z0 && t.z <= r.Z1) return;
+            Vector3 s = sel.RabbitHoleCurrent != null ? sel.RabbitHoleCurrent.Position : sel.Position;
+            if (s == Vector3.Invalid || s == Vector3.Zero) return;
+            Vector3 p = CameraController.GetPosition();
+            CameraController.SetPositionAndTarget(s + (p - t), s);
+            mCuts++;
         }
 
         void IsolateOff(string why)

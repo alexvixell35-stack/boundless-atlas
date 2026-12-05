@@ -6,12 +6,12 @@
 //   Atlas.MultiWindowNative::CommitMB()     -> private commit of the process in MB, -1 unknown (MW-5: growth since load)
 //   Atlas.MultiWindowNative::Isolate(float x0, float z0, float x1, float z1, int on) -> the camera slot's live rectangle for the
 //     MW-6 hooks; 1 when they are installed. IsoCount(int site) -> what site 0..4 skipped so far; 5 -> installed;
-//     7 -> MW-10 segment rays clipped so far; 8 -> the MW-10 ray clip installed
+//     7 -> MW-10 segment rays clipped so far; 8 -> the MW-10 ray clip installed; 10 -> the MW-6 camera clamp installed
 //   Atlas.MultiWindowNative::SlotsLen(string key) / SlotsChar(int) / SlotsWrite(string key, string text) -> the MW-8 sidecar
 //     <Documents>\Electronic Arts\The Sims 3\ts3native\atlas\<key>.slots.jsonl (never in the .sims3), as freeze.cpp's place file
 // Registered whatever the switches say (Track defaults to 0: the script half then starts nothing). The only file written
-// is the slots sidecar, and only with [MultiWindow] Sidecar=1. The only code patched is MW-6's five hook sites, and only
-// with [MultiWindow] Isolate=1, and MW-10's 28 segment ray calls, only with [MultiWindow] RayClip=1 and SameSlot=1 (each
+// is the slots sidecar, and only with [MultiWindow] Sidecar=1. The only code patched is MW-6's six hook sites, and only
+// with [MultiWindow] Isolate=1 (its four camera bound reads also with CameraClamp=1), and MW-10's 28 segment ray calls, only with [MultiWindow] RayClip=1 and SameSlot=1 (each
 // through the patch registry, after its self-check and every shape matched).
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -111,16 +111,19 @@ static int __cdecl IcMwCommitMB() {
 // bound is never culled). Render and on-screen answers only: no sim state is written (a lot's active state only adds its
 // objects to the scene or takes them out, docs/049 §3.5). Rectangle off (the default, CAS, no camera location): every
 // stub runs EA's path after one load and one compare.
-struct MwRect { float x0, z0, x1, z1; DWORD on; };
+// clamp (+20): the camera clamp (G-571, below) may use the rectangle: on, and wider and deeper than its two 50 m insets
+struct MwRect { float x0, z0, x1, z1; DWORD on, clamp; };
 static MwRect g_mwIsoBuf[2];
 static MwRect* volatile g_mwIsoCur = &g_mwIsoBuf[0];   // the writer fills the idle buffer, then stores the pointer: no torn rectangle
 static DWORD g_mwIsoCulled[6];                         // per site; plain adds on the render / main thread: a tally, not exact
 static bool g_mwIsoInstalled;
+static const float kMwCamInset = 50.0f;                // EA's camera clamp inset (0xFED328, read at 0x978CA7; docs/021 §8)
 
 static void MwIsoSet(float x0, float z0, float x1, float z1, int on) {
   MwRect* idle = g_mwIsoCur == &g_mwIsoBuf[0] ? &g_mwIsoBuf[1] : &g_mwIsoBuf[0];
   idle->x0 = x0; idle->z0 = z0; idle->x1 = x1; idle->z1 = z1;
   idle->on = on && x0 < x1 && z0 < z1 ? 1 : 0;   // an empty or NaN rectangle never isolates
+  idle->clamp = idle->on && x1 - x0 > 2 * kMwCamInset && z1 - z0 > 2 * kMwCamInset ? 1 : 0;   // narrower: EA's world box
   g_mwIsoCur = idle;
 }
 // the rule the stubs code, in C (the self-check holds the assembly to it)
@@ -270,6 +273,34 @@ static __declspec(naked) void MwLotStub() {
   __asm fld dword ptr [kMwLotFar]            // the score, as EA returns it
   __asm ret 0Ch
 }
+// ---- MW-6 camera clamp (G-571; docs/021 §8, docs/049 §6.6) ----
+// EA's main camera update 0x976FC0 clamps its target to [WM+0xB4 + 50, WM+0xBC - 50] x [WM+0xB8 + 50, WM+0xC0 - 50]
+// (edi = WM, loaded from [0x11ECBC4] at 0x978AF5), reading each bound with one 8-byte "movss xmm0, [edi+N]": 0x978CD3
+// (+0xB8), 0x978D08 (+0xB4), 0x978D53 (+0xC0), 0x978DA7 (+0xBC). With [MultiWindow] CameraClamp=1 each read takes the
+// camera rectangle's matching edge (MwRect has EA's order: rect + N - 0xB4) while the rectangle's clamp flag is set, so
+// the target stays 50 m inside the camera slot. eax is live there and kept; the flags are dead (the next flag user is a
+// sar / and before any jump). Camera only: nothing else reads these loads.
+#define MW_CLAMP_BODY(N, ea, done) \
+  __asm push eax  __asm mov eax, g_mwIsoCur  __asm cmp dword ptr [eax + 20], 0  __asm je ea \
+  __asm movss xmm0, dword ptr [eax + (N - 0B4h)]  __asm pop eax  __asm jmp done \
+  __asm ea:  __asm pop eax  __asm movss xmm0, dword ptr [edi + N] \
+  __asm done:
+static __declspec(naked) void MwCamZ0() { MW_CLAMP_BODY(0B8h, z0_ea, z0_ok) __asm push 0x00978CDB __asm ret }
+static __declspec(naked) void MwCamX0() { MW_CLAMP_BODY(0B4h, x0_ea, x0_ok) __asm push 0x00978D10 __asm ret }
+static __declspec(naked) void MwCamZ1() { MW_CLAMP_BODY(0C0h, z1_ea, z1_ok) __asm push 0x00978D5B __asm ret }
+static __declspec(naked) void MwCamX1() { MW_CLAMP_BODY(0BCh, x1_ea, x1_ok) __asm push 0x00978DAF __asm ret }
+// the same body on a C call, for the self-check: edi = a fake WM, eax = a marker; *out = what the camera update reads;
+// returns eax as the body left it
+#define MW_CLAMP_TEST(name, N) \
+static __declspec(naked) DWORD __cdecl name(const BYTE*, float*) { \
+  __asm push edi  __asm mov edi, dword ptr [esp + 8]  __asm mov eax, 5A5A1234h \
+  MW_CLAMP_BODY(N, t_ea, t_ok) \
+  __asm mov ecx, dword ptr [esp + 12]  __asm movss dword ptr [ecx], xmm0  __asm pop edi  __asm ret }
+MW_CLAMP_TEST(MwCamAsmX0, 0B4h)
+MW_CLAMP_TEST(MwCamAsmZ0, 0B8h)
+MW_CLAMP_TEST(MwCamAsmX1, 0BCh)
+MW_CLAMP_TEST(MwCamAsmZ1, 0C0h)
+static bool g_mwClampInstalled;
 // the same macros on a C call, for the self-check: bit 0 = rejected, bit 1 = xmm0 / xmm1 came back unchanged
 static __declspec(naked) int __cdecl MwIsoAsmSphere(const float*) {
   __asm mov ecx, dword ptr [esp + 4]
@@ -342,6 +373,20 @@ static const MwShape kMwShapes[] = {
   { "lot distance 0xC62D80", 0x00C62D80, 6, { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 } },
   { "lot distance ret 0xC 0xC63034", 0x00C63034, 3, { 0xC2, 0x0C, 0x00 } },
   { "scorer after the call: fstp score 0xC6C5DC", 0x00C6C5DC, 8, { 0x8B, 0x54, 0x24, 0x7C, 0x8B, 0x4C, 0x24, 0x34 } } };
+// the camera clamp's four bound reads (G-571), installed after the isolate hooks with [MultiWindow] CameraClamp=1
+static const MwHook kMwCamHooks[] = {
+  { "camera clamp z0 read 0x978CD3", 0x00978CD3, 8, 0xE9, { 0xF3, 0x0F, 0x10, 0x87, 0xB8, 0x00, 0x00, 0x00 }, (void*)MwCamZ0 },
+  { "camera clamp x0 read 0x978D08", 0x00978D08, 8, 0xE9, { 0xF3, 0x0F, 0x10, 0x87, 0xB4, 0x00, 0x00, 0x00 }, (void*)MwCamX0 },
+  { "camera clamp z1 read 0x978D53", 0x00978D53, 8, 0xE9, { 0xF3, 0x0F, 0x10, 0x87, 0xC0, 0x00, 0x00, 0x00 }, (void*)MwCamZ1 },
+  { "camera clamp x1 read 0x978DA7", 0x00978DA7, 8, 0xE9, { 0xF3, 0x0F, 0x10, 0x87, 0xBC, 0x00, 0x00, 0x00 }, (void*)MwCamX1 } };
+enum { kMwCamHookN = sizeof kMwCamHooks / sizeof kMwCamHooks[0] };
+static const MwShape kMwCamShapes[] = {
+  { "camera WM load 0x978AF5", 0x00978AF5, 6, { 0x8B, 0x3D, 0xC4, 0xCB, 0x1E, 0x01 } },
+  { "camera inset load 0x978CA7", 0x00978CA7, 8, { 0xF3, 0x0F, 0x10, 0x25, 0x28, 0xD3, 0xFE, 0x00 } },
+  { "camera resume 0x978CDB", 0x00978CDB, 4, { 0xF3, 0x0F, 0x58, 0xC4 } },
+  { "camera resume 0x978D10", 0x00978D10, 6, { 0xF3, 0x0F, 0x11, 0x6C, 0x24, 0x0C } },
+  { "camera resume 0x978D5B", 0x00978D5B, 8, { 0xF3, 0x0F, 0x11, 0x6C, 0x24, 0x14, 0x8B, 0xD0 } },
+  { "camera resume 0x978DAF", 0x00978DAF, 4, { 0x8B, 0xD0, 0xF7, 0xD2 } } };
 
 // the bytes a hook writes at `at`
 static void MwHookBytes(const MwHook* h, const BYTE* at, BYTE* put) {
@@ -446,6 +491,26 @@ static bool MwIsoSelfCheck() {
   g_mwIsoCulled[5] = c5;   // the live tally stays as the game left it
   MwIsoSet(100, 200, 300, 400, 0);
   MwIsoChk(!MwLotOut((DWORD)(DWORD_PTR)fake) && !MwLotOut(0), "rectangle off or no lot: EA's score");
+  // camera clamp: the stubs' body against a fake WM (EA's world box at +0xB4)
+  {
+    __declspec(align(16)) BYTE wm[0xD0]; memset(wm, 0, sizeof wm);
+    float* box = (float*)(wm + 0xB4); box[0] = -10; box[1] = -20; box[2] = 5000; box[3] = 6000;
+    typedef DWORD (__cdecl *MwCamFn)(const BYTE*, float*);
+    const MwCamFn fn[4] = { MwCamAsmX0, MwCamAsmZ0, MwCamAsmX1, MwCamAsmZ1 };   // EA's order: x0, z0, x1, z1
+    const float rim[4] = { 100, 200, 300, 400 };
+    bool ck = true; float o;
+    MwIsoSet(100, 200, 300, 400, 1);
+    ck = ck && g_mwIsoCur->clamp == 1;
+    for (int k = 0; k < 4; k++) { o = 0; ck = ck && fn[k](wm, &o) == 0x5A5A1234 && o == rim[k]; }
+    MwIsoChk(ck, "camera clamp: a rectangle wider and deeper than 100 m gives each read its edge; eax kept");
+    ck = true;
+    MwIsoSet(100, 200, 200, 400, 1);   // 100 m wide: no room inside the two insets
+    ck = ck && g_mwIsoCur->on == 1 && g_mwIsoCur->clamp == 0;
+    for (int k = 0; k < 4; k++) { o = 0; ck = ck && fn[k](wm, &o) == 0x5A5A1234 && o == box[k]; }
+    MwIsoSet(100, 200, 300, 400, 0);
+    for (int k = 0; k < 4; k++) { o = 0; ck = ck && fn[k](wm, &o) == 0x5A5A1234 && o == box[k]; }
+    MwIsoChk(ck, "camera clamp: rectangle off or 100 m or narrower: EA's world box");
+  }
   // hook bytes on a buffer
   BYTE buf[16], put[10]; bool hk = true;
   for (int i = 0; i < kMwHookN; i++) {
@@ -456,6 +521,14 @@ static bool MwIsoSelfCheck() {
       && !MwPoke(buf, put, h->len) && buf[0] == h->op && (DWORD)(DWORD_PTR)buf + 5 + *(DWORD*)(buf + 1) == (DWORD)(DWORD_PTR)h->to
       && (h->op == 0xE8 ? h->len == 5 && h->want[0] == 0xE8 : true);
     for (int k = 5; k < h->len; k++) hk = hk && buf[k] == 0x90;
+    hk = hk && !MwPoke(buf, h->want, h->len) && !memcmp(buf, h->want, h->len);
+  }
+  for (int i = 0; i < kMwCamHookN; i++) {
+    const MwHook* h = &kMwCamHooks[i];
+    memcpy(buf, h->want, h->len);
+    MwHookBytes(h, buf, put);
+    hk = hk && h->len == 8 && h->op == 0xE9 && h->to && !MwPoke(buf, put, h->len) && buf[0] == 0xE9
+      && (DWORD)(DWORD_PTR)buf + 5 + *(DWORD*)(buf + 1) == (DWORD)(DWORD_PTR)h->to && buf[5] == 0x90 && buf[6] == 0x90 && buf[7] == 0x90;
     hk = hk && !MwPoke(buf, h->want, h->len) && !memcmp(buf, h->want, h->len);
   }
   MwIsoChk(hk, "each hook: a jmp or call rel32 to its stub, no-ops after, and the roll-back restores EA's bytes");
@@ -471,7 +544,33 @@ static bool MwSteam167() {
   return *(const DWORD*)(nt + 8) == kMwHostStamp && *(const DWORD*)(nt + 0x50) == kMwHostSize;
 }
 
-// Patch registry install (atlas.cpp): all five hooks or none. false = nothing was written.
+// The camera clamp (G-571): run by MwIsoInstall once its hooks are in (the clamp reads Isolate's rectangle and was
+// self-checked with it), with [MultiWindow] CameraClamp=1. All four reads or none.
+static bool MwCamInstall(const wchar_t* ini) {
+  if ((int)GetPrivateProfileIntW(L"MultiWindow", L"CameraClamp", 0, ini) != 1) return false;
+  bool ok = AtlasReadable(0x00FED328, 4) && *(const float*)(DWORD_PTR)0x00FED328 == kMwCamInset;
+  if (!ok) MwLog("atlas:mw camera clamp shape-mismatch site=inset 0xFED328 is not 50");
+  for (int i = 0; i < kMwCamHookN; i++)
+    if (!AtlasReadable(kMwCamHooks[i].addr, kMwCamHooks[i].len) || memcmp((void*)(DWORD_PTR)kMwCamHooks[i].addr, kMwCamHooks[i].want, kMwCamHooks[i].len)) { ok = false; MwLog("atlas:mw camera clamp shape-mismatch site=%s (another module's patch or another game build)", kMwCamHooks[i].name); }
+  for (int i = 0; i < (int)(sizeof kMwCamShapes / sizeof kMwCamShapes[0]); i++)
+    if (!AtlasReadable(kMwCamShapes[i].addr, kMwCamShapes[i].len) || memcmp((void*)(DWORD_PTR)kMwCamShapes[i].addr, kMwCamShapes[i].want, kMwCamShapes[i].len)) { ok = false; MwLog("atlas:mw camera clamp shape-mismatch site=%s", kMwCamShapes[i].name); }
+  if (!ok) { MwLog("atlas:mw camera clamp SKIP shape mismatch: no hook written"); return false; }
+  for (int i = 0; i < kMwCamHookN; i++) {
+    BYTE put[10]; BYTE* at = (BYTE*)(DWORD_PTR)kMwCamHooks[i].addr;
+    MwHookBytes(&kMwCamHooks[i], at, put);
+    const char* why = MwPoke(at, put, kMwCamHooks[i].len);
+    if (!why) continue;
+    MwLog("atlas:mw camera clamp FAULT step=install site=%s %s: rolling back", kMwCamHooks[i].name, why);
+    for (int k = i; k >= 0; k--) MwPoke((BYTE*)(DWORD_PTR)kMwCamHooks[k].addr, kMwCamHooks[k].want, kMwCamHooks[k].len);
+    return false;
+  }
+  g_mwClampInstalled = true;
+  MwLog("atlas:mw camera clamp installed: %d bound reads of the camera update, %d shapes; the target stays 50 m inside the camera rectangle while it is set",
+        (int)kMwCamHookN, (int)(sizeof kMwCamShapes / sizeof kMwCamShapes[0]));
+  return true;
+}
+
+// Patch registry install (atlas.cpp): all six hooks or none. false = nothing was written.
 typedef bool (*AtlasInstallFn)();
 void AtlasPatchRegister(const char* name, AtlasInstallFn fn);
 static bool MwIsoInstall() {
@@ -498,6 +597,7 @@ static bool MwIsoInstall() {
   g_mwIsoInstalled = true;
   MwLog("atlas:mw isolate installed: %d hooks (quadtree and linear cull, camera visibility, on-screen call, fog markers, lot scoring), %d shapes; rectangle off until the script half sets it",
         (int)kMwHookN, (int)(sizeof kMwShapes / sizeof kMwShapes[0]));
+  MwCamInstall(ini);
   return true;
 }
 static int __cdecl IcMwIsolate(float x0, float z0, float x1, float z1, int on) {
@@ -659,8 +759,9 @@ static bool MwRayInstall() {
 }
 
 // 0..4: what MW-6 site skipped so far; 5: MW-6 installed; 6: lots the MW-6 lot scoring site sent far; 7: MW-10 rays
-// clipped so far; 8: MW-10 ray clip installed
+// clipped so far; 8: MW-10 ray clip installed; 10: the MW-6 camera clamp installed
 static int __cdecl IcMwIsoCount(int site) {
+  if (site == 10) return g_mwClampInstalled ? 1 : 0;
   return site >= 0 && site < 5 ? (int)g_mwIsoCulled[site] : site == 5 ? (g_mwIsoInstalled ? 1 : 0) : site == 6 ? (int)g_mwIsoCulled[5]
        : site == 7 ? (int)g_mwRayClips : site == 8 ? (g_mwRayInstalled ? 1 : 0) : -1;
 }

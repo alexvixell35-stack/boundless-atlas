@@ -1899,3 +1899,44 @@ keeps EA's score.
 past a corner, NaN) against the rule, and the stub on a fake lot: `FLT_MAX` as score and `distSq`, `ret 0xC`, the tally
 restored. A mutant that drops the high z edge fails the lot case. The whole rebase self-check 1173 PASS, icall-guard,
 swap-target-check, selfcheck-standdown-check PASS. Not run in a game: Isolate has not run yet (the T-MW3 job).
+
+## 54. G-571: the camera stays in the camera slot (MW-6 camera clamp and cut) (2026-12-05)
+
+docs/049 §3.2 (camera row), §6.6 and fact 11: EA clamps the camera target to the world box less 50 m. With several
+slots in one world box the camera can pan from the camera slot into a neighbouring slot, where Isolate culls
+everything. The rule there: clamp to the camera slot's live rectangle; selecting a Sim in another slot cuts the camera.
+
+**EA's code, read in the Steam 1.67 image [verified, capstone; docs/021 §8]:** the main camera update `0x976FC0` loads
+the world manager into edi (`mov edi, [0x11ECBC4]` at `0x978AF5`) and the inset 50.0 (`[0xFED328]`, read at
+`0x978CA7`). It reads each bound once, with an 8-byte `movss xmm0, [edi+N]`: `0x978CD3` (+0xB8, z0), `0x978D08`
+(+0xB4, x0), `0x978D53` (+0xC0, z1), `0x978DA7` (+0xBC, x1). It adds or subtracts the inset, and the compares that
+follow clamp the target. The flags are dead after each read: the next flag reader comes after a `sar` / `and` that
+sets them again. eax is live and is kept.
+
+**Built** (`native/atlas/multiwindow.cpp`, `mods/atlas/src/MultiWindow.cs`):
+
+- Four `jmp` hooks, one on each bound read. Each stub reads the camera rectangle's matching edge in place of EA's
+  bound while the rectangle's new `clamp` flag is set, else EA's own load; then it jumps back to the next instruction.
+  `MwRect` has EA's bound order, so a site reads `rect + N - 0xB4`. `clamp` is set by `MwIsoSet` when the rectangle is
+  on and is wider and deeper than the two 50 m insets (100 m); a narrower rectangle keeps EA's world box. The
+  rectangle is the double-buffered one Isolate already keeps, so the stub reads one pointer and never a torn rectangle.
+- Install: `[MultiWindow] CameraClamp=1`, run at the end of a successful Isolate install (it reads Isolate's
+  rectangle and is self-checked with it; no extra registry slot). All four or none, after shape checks: the four reads,
+  the WM load, the inset load and value 50.0, and the four resume instructions. Off, or Isolate off: no byte written.
+  `IsoCount(10)` = 1 when installed.
+- The cut (docs/049 §6.6): when the camera rectangle is set and the camera target lies outside it (the player selected
+  a Sim in another location), the script calls EA's `CameraController.SetPositionAndTarget` with the Sim (or its
+  rabbit hole) as the target and the old view offset kept, before the rectangle goes to the native half. Without it
+  the clamp would drop the target on the rectangle's nearest edge. A target already inside is left to the clamp.
+  The isolate log lines add `cameraCuts=` (or `cameraClamp=off`).
+- Left out of §6.6: the frame of black or fog over the cut and Apex's camera-cut notice (no Apex work), and zeroing
+  the camera velocities (EA's setter is used as is; the slide's `CamVelZero` runs inside its gated pass only).
+- The household: camera only. No sim, lot or object state is written; the clamp moves the view, the cut moves it once.
+- ts3native: no table entry overlaps `0x978CD3`, `0x978D08`, `0x978D53` or `0x978DA7` (overlap.py, ts3native and
+  Atlas sources).
+
+**Checks.** The isolate self-check (now 29): the stub body on a fake WM returns each rectangle edge with eax kept for
+a 200 m rectangle, and EA's box for a 100 m one and for a rectangle that is off; each camera hook is a `jmp rel32` to
+its stub with three no-ops, and the roll-back restores EA's bytes. A mutant that tests `on` instead of `clamp` fails
+the 100 m case. The rebase self-check 1173, icall-guard, swap-target-check and selfcheck-standdown-check PASS; the
+package builds. Not run in a game: Isolate has not run yet (the T-MW3 job).
