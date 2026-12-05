@@ -33,7 +33,7 @@ Status: **built now** (this branch), **built** (on main, offline, live proof ope
 | 19 | HoldMain as SplitRender's fallback | PR #64 | - |
 | 20 | **Fog and rings follow:** fog centres and effects shift (UH-5, UH-6), fog tiles are re-marked by the strip build, viewer points are read each update; `Fog.cs` rebuilds its lot centres and areas each update [verified by code read]; ring records keyed by lot id [inferred, docs/070] | built | live: job J12 |
 | 21 | Pixel table and fog fill across a window shift | PR #86 | - |
-| 22 | A held route's tile ids (`Fog.Held`) across a slide | unbuilt | minor: the hold ends at its ceiling |
+| 22 | A held route's tile ids (`Fog.Held`) across a slide | built now | the hold keeps its blocked point and the window shift it was read at (`RebaseNative.Window` 4 / 5); each wait round moves the point by the shift since (`FogCore.Follow`, a slide adds its step to every position and to the shift) and takes its tile again (fog self-check 60) |
 | 23 | **Known-case leftovers:** kc3 / kc4 self-check restores | PR #60, #61, #62 | - |
 | 24 | Sims parked for a slide that was then refused stayed out of the world | built now | §2.1 |
 | 25 | A hub command waits without limit for a household Sim to leave the column (`Busy` stays up, page-ins stop) | built now for the driver | manual commands wait as before (tests rely on it) |

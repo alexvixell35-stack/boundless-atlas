@@ -66,6 +66,8 @@ static class FogTest
     {
         // ---- tiles ----
         Check(FogCore.Tile(0f) == 0 && FogCore.Tile(2047.9f) == 0 && FogCore.Tile(2048f) == 1 && FogCore.Tile(-0.1f) == -1, "tile of a coordinate: 2048 m, floor");
+        Check(FogCore.Tile(FogCore.Follow(1900f, 0f, 256f)) == 1 && FogCore.Tile(FogCore.Follow(100f, 256f, 0f)) == -1
+            && FogCore.Follow(500f, -512f, -512f) == 500f, "a held point follows the land through a slide (tile 0 -> 1, 0 -> -1, no slide)");
         long k = FogCore.Key(-3, 7);
         Check(FogCore.KeyX(k) == -3 && FogCore.KeyZ(k) == 7, "tile key round trip (negative x)");
         Check(FogCore.Stage(true, 0) == FogCore.kGeneral && FogCore.Stage(true, 5) == FogCore.kGeneral, "terrain pending: general fog, lots or not");

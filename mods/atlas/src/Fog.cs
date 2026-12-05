@@ -219,7 +219,22 @@ namespace Atlas
         }
 
         // ---- crossing gate ----
-        sealed class Held { public ulong Lot; public int Tx, Tz, AtM, LenM, HeldMs; public bool Household, Top, Terrain, Approached; public int T0; public Route Edge; }
+        sealed class Held { public ulong Lot; public int Tx, Tz, AtM, LenM, HeldMs; public bool Household, Top, Terrain, Approached; public int T0; public Route Edge; public float X, Z, Sx, Sz; }
+        // slide-next §1 item 22: the held tile follows the land through a slide. X / Z are the blocked point read at window
+        // shift Sx / Sz (RebaseNative.Window 4 / 5); no rebase module: no window, nothing moves.
+        static bool Shift(out float sx, out float sz)
+        {
+            sx = sz = 0f;
+            if (!AtlasNative.Has(AtlasNative.kRebase)) return false;
+            try { sx = RebaseNative.Window(4); sz = RebaseNative.Window(5); return true; } catch (Exception) { sx = sz = 0f; return false; }
+        }
+        static void Refit(Held h)
+        {
+            float sx, sz;
+            if (!Shift(out sx, out sz) || (sx == h.Sx && sz == h.Sz)) return;
+            h.X = FogCore.Follow(h.X, h.Sx, sx); h.Z = FogCore.Follow(h.Z, h.Sz, sz); h.Sx = sx; h.Sz = sz;
+            h.Tx = FogCore.Tile(h.X); h.Tz = FogCore.Tile(h.Z);
+        }
         static readonly Dictionary<ulong, Held> sHeld = new Dictionary<ulong, Held>();   // by Sim object id
 
         internal static bool Waited(ulong lotId) { foreach (Held h in sHeld.Values) if (h.Lot == lotId) return true; return false; }
@@ -311,6 +326,7 @@ namespace Atlas
                     if (i < 0 && destPending && (sim.LotCurrent == null || sim.LotCurrent.LotId != destLot)) { i = n - 1; lot = destLot; terrain = false; }   // a pending end lot without corners in the area table
                     if (i < 0) return kRun;
                     h = new Held(); h.Lot = terrain ? 0 : lot; h.Terrain = terrain; h.Tx = FogCore.Tile(px[i]); h.Tz = FogCore.Tile(pz[i]);
+                    h.X = px[i]; h.Z = pz[i]; Shift(out h.Sx, out h.Sz);
                     h.Household = HouseholdOf(sim); h.T0 = Now(); h.AtM = (int)(Math.Min(i, n - 1) * step); h.LenM = (int)r.GetRouteLength();
                     sHeld[simId] = h;
                     HoldLine(h.Household, Who(simId, h) + " tile " + FogCore.TileName(h.Tx, h.Tz) + " why=" + (terrain ? "terrain" : "lot") + " held path " + h.AtM + "/" + h.LenM + " m");

@@ -23,6 +23,8 @@ namespace Atlas
         public static string StageName(int s) { return s >= 0 && s < kStage.Length ? kStage[s] : "?"; }
 
         public static int Tile(float m) { return (int)Math.Floor(m / kTileM); }
+        // a coordinate read at window shift s0, now at shift s1: a slide adds its step to every position and to the shift
+        public static float Follow(float m, float s0, float s1) { return m + (s1 - s0); }
         public static long Key(int tx, int tz) { return ((long)tx << 32) | (uint)tz; }
         public static int KeyX(long k) { return (int)(k >> 32); }
         public static int KeyZ(long k) { return (int)(uint)k; }
