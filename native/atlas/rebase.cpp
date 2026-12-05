@@ -3894,6 +3894,13 @@ static float __cdecl IcWindow(int i) {
   return v[i];
 }
 static int __cdecl IcDamaged() { return (int)g_damaged; }
+// MW-2 TEST ONLY (rebase-mask.inl op -6, [MultiWindow] MaskProbe): the probe of EA's node maker and release on the live world
+static int MkProbe() {
+  int r = -99;
+  __try { r = UhNodeProbe(RD(kWorldMgrPP), RD(kRoutingWorldPP)); }
+  __except (OurFault(GetExceptionInformation()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { r = -99; Log("UH-1 mask probe: FAIL fault (the block may not be back in EA's pool)"); }
+  return r;
+}
 // §8.8.45 (SiOp): a fault reading Mono's structures answers -1 (unknown), -2 for the watch scan, never a crash
 static int __cdecl IcStaticInit(int op, const BYTE* f, int i) {
   int r = -1;

@@ -13,6 +13,10 @@ static void UhFakeFlush(DWORD) { g_uhFakeFlushes++; }
 // from spare fake nodes of 0x20 bytes; the release records the node and empties the slot, as 0x664CE0 does.
 static DWORD g_uhFakeNodeAt, g_uhFakeBack[8]; static int g_uhFakeMade, g_uhFakeBackN;
 static void UhFakeMake(DWORD, DWORD* out) { const DWORD x = g_uhFakeNodeAt + 0x20 * (DWORD)g_uhFakeMade++; memset((void*)(DWORD_PTR)x, 0, 0x20); RD(x) = kUhInnerVt; RD(x + 4) = 0x01000001; *out = x; }
+// the test probe's pool (UhProbeOn): one free list, popped and pushed at its head as EA's
+static DWORD* g_uhFakeHead; static int g_uhFakePops, g_uhFakeOdd;
+static void UhFakePop(DWORD, DWORD* out) { const DWORD x = *g_uhFakeHead; g_uhFakePops++; *g_uhFakeHead = RD(x); memset((void*)(DWORD_PTR)x, 0, 0x1C); RD(x) = kUhInnerVt; RD(x + 4) = 0x01000001; if (g_uhFakeOdd == 1) RD(x + 8) = x; *out = x; }
+static void UhFakePush(DWORD* slot) { const DWORD x = *slot; if (g_uhFakeOdd != 2) { RD(x) = *g_uhFakeHead; *g_uhFakeHead = x; } *slot = 0; }
 static void UhFakeRelease(DWORD* slot) { if (g_uhFakeBackN < 8) g_uhFakeBack[g_uhFakeBackN] = *slot; g_uhFakeBackN++; *slot = 0; }
 static DWORD UhMapSum(DWORD map) { DWORD h = 0; UhMapWalk(map, 0, &h, 0, 0, 0, 0, NULL); return h; }
 
@@ -356,6 +360,24 @@ static void SelfCheckUh() {
         { const bool odd = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "mw-tree-shape") && g_uhFakeMade == 1 && g_uhFakeBackN == 3 && g_uhFakeBack[2] == N(12) && g_uh.nMade == 0; UhFree();
         Chk(odd && g_uhFakeBackN == 3, "UH-1 mask gate: a step refused after EA's maker ran gives the node back at once, and once"); }
         memcpy(nd, snap, 16 * 0x20);
+        // the test probe (MaskProbe=1): EA's maker and release once on this planner; no tree written, the pool as it was
+        { const int q0 = g_quiet; DWORD head = N(13); BYTE blk[0x20]; g_quiet = 1;
+          for (int i = 0; i < 0x20; i++) nd[13 * 0x20 + i] = (BYTE)(0xA0 + i);
+          RD(N(13)) = N(14); memcpy(blk, nd + 13 * 0x20, 0x20);
+          g_treeMake = UhFakePop; g_treeRelease = UhFakePush; g_uhFakeHead = &head; g_uhFakePops = g_uhFakeOdd = 0;
+          Chk(UhProbeOn(UA(rw), UA(wm), &head) == 1 && g_uhFakePops == 1 && head == N(13) && !memcmp(nd + 13 * 0x20, blk, 0x20) && !memcmp(nd, snap, 13 * 0x20),
+              "UH-1 mask probe: EA's maker and release run once; the pool's head and its block are byte for byte as before and no node of the tree is written");
+          RD(N(7) + 0xC + 8) = 0;   // B without a child: EA keeps no such node
+          const bool bare = UhProbeOn(UA(rw), UA(wm), &head) == 0; RD(N(7) + 0xC + 8) = N(11);
+          RD(N(4) + 8) = N(0);      // a parent link that is not the node above
+          const bool link = UhProbeOn(UA(rw), UA(wm), &head) == 0; RD(N(4) + 8) = N(1);
+          Chk(bare && link && head == N(13) && !memcmp(nd + 13 * 0x20, blk, 0x20) && !memcmp(nd, snap, 13 * 0x20), "UH-1 mask probe: a node without a child, or a parent link that is not the node above, fails it; still nothing is left behind");
+          g_uhFakeOdd = 1; const bool stale = UhProbeOn(UA(rw), UA(wm), &head) == 0 && head == N(13) && !memcmp(nd + 13 * 0x20, blk, 0x20);
+          g_uhFakeOdd = 2; const bool kept = UhProbeOn(UA(rw), UA(wm), &head) == 0 && head == N(14);   // a release that gives nothing back
+          Chk(stale && kept, "UH-1 mask probe: a node that is not EA's fresh one fails it (its block still goes back); a pool that is not as before fails it");
+          head = 0; g_uhFakeOdd = 0; g_uhFakePops = 0;
+          Chk(UhProbeOn(UA(rw), UA(wm), &head) == -4 && g_uhFakePops == 0 && head == 0, "UH-1 mask probe: a pool without a free block is not asked (the maker would grow it)");
+          g_quiet = q0; g_treeMake = UhFakeMake; g_treeRelease = UhFakeRelease; memcpy(nd, snap, 16 * 0x20); }
         // nothing armed: the same gate call is UH-1's origin step again
         g_mk.slot = 0; RF(UA(tree) + 4) = -1; RF(UA(tree) + 8) = -1; RF(UA(tree) + 0xC) = 2049; RF(UA(tree) + 0x10) = 2049; RF(UA(tree) + 0x38) = 4096;
         gr = UhGate(UA(rw), UA(wm), UA(R), win, -256, 0, 1, 1, &li, 1);

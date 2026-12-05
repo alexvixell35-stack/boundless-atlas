@@ -122,6 +122,17 @@ const mutants: [string, string, string][] = [
   ["? e[axis != 0] : kNoExtra;", "? e[axis == 0] : kNoExtra;", "extra: the axes swapped"],
   ["return Valid(r, cols, rows) && ShiftOf(tab, cols, r, &e[0], &e[1]) ?", "return (ShiftOf(tab, cols, r, &e[0], &e[1]), Valid(r, cols, rows)) ?", "extra: a rectangle over two slots answers one extra"],
   ["return Valid(r, cols, rows) && ShiftOf(tab, cols, r, &e[0], &e[1]) ?", "return (!tab || Valid(r, cols, rows)) && ShiftOf(tab, cols, r, &e[0], &e[1]) ?", "extra: without a table a rectangle outside the grid is at home"],
+  ["if ((rd(node + 4) >> 24) != 1) s->count++;", "if ((rd(node + 4) & 3) != 1) s->count++;", "census: the count read from the kind bits"],
+  ["if (rd(node + 8) != up) s->link++;", "if (rd(node + 8) != up && !up) s->link++;", "census: only the root's parent link is looked at"],
+  ["if (!any) s->bare++;", "", "census: a node without a child not counted"],
+  ["if (vt && rd(node) != vt) { s->odd++; return; }", "if (vt && rd(node) != vt) { s->odd++; }", "census: a node of another vtable walked"],
+  ["TreeCount(rd, c, node, vt, cap, depth + 1, s); }", "TreeCount(rd, c, up, vt, cap, depth + 1, s); }", "census: a child compared with the node two above"],
+  ["{ s->cut = 1; return; }", "{ s->cut = 1; }", "census: the cap does not stop the walk"],
+  ["rd(n + 4) != 0x01000001u || rd(n + 8)) return false;", "(rd(n + 4) & 0x00FFFFFF) != 1 || rd(n + 8)) return false;", "fresh: the count not looked at"],
+  ["rd(n + 4) != 0x01000001u || rd(n + 8)) return false;", "(rd(n + 4) & 0xFF000003) != 0x01000001u || rd(n + 8)) return false;", "fresh: bits below the count not looked at"],
+  ["rd(n + 4) != 0x01000001u || rd(n + 8)) return false;", "rd(n + 4) != 0x01000001u) return false;", "fresh: a parent link accepted"],
+  ["for (int k = 0; k < 4; k++) if (rd(n + 0xC + 4 * k)) return false;", "for (int k = 0; k < 3; k++) if (rd(n + 0xC + 4 * k)) return false;", "fresh: the last child not looked at"],
+  ["if (!n || (vt && rd(n) != vt) || rd(n + 4)", "if (!n || (vt && rd(n) == 0) || rd(n + 4)", "fresh: another vtable accepted"],
 ];
 
 const out = join(dir, 'out');

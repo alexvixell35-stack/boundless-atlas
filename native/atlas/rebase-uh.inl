@@ -1057,6 +1057,70 @@ static const UhSite kUhNodeSite[] = {
   { 0x00668BD5, 3, { 0x89, 0x50, 0x08 }, "EA's child setter 0x668BC0 writes the parent link +8" },
   { 0x00665463, 3, { 0x8B, 0x4B, 0x40 }, "EA's insert reads the tree's levels +0x40" },
 };
+// MW-2 test probe (UhNodeProbe): the pool the maker takes from and the release gives back to (capstone, the installed
+// Steam 1.67 copy, 2026-12-05). Read only when the probe runs; a differing byte and it does not run.
+static const UhSite kUhProbeSite[] = {
+  { 0x00667990, 12, { 0xA1, 0x30, 0xF4, 0x1C, 0x01, 0x56, 0x57, 0x8B, 0xF8, 0x8D, 0x70, 0x10 }, "pool take 0x667990: the pool [0x11CF430], its free list head +0x10" },
+  { 0x006679B9, 7, { 0x8B, 0x06, 0x8B, 0x08, 0x5F, 0x89, 0x0E }, "pool take pops the head: a free block's next is its +0" },
+  { 0x006679E1, 11, { 0x8B, 0x50, 0x10, 0x83, 0xC0, 0x10, 0x89, 0x11, 0x89, 0x08, 0xC3 }, "pool free 0x6679D0 pushes the block at the head" },
+};
+static const DWORD kUhNodePoolPP = 0x011CF430;
+// The probe on one planner (the self-check runs it on the fake world): head = where the pool keeps its free list head.
+// Under the routing lock. 1 pass, 0 a claim failed, -3 no world-lot trees, -4 the pool has no free block (the maker
+// would grow it, which cannot be taken back: not run).
+static int UhProbeOn(DWORD rw, DWORD wm, DWORD* head) {
+  const DWORD P = rw ? RD(rw + 0x95C) : 0, wl = wm ? RD(wm + 0xB0) : 0;
+  const DWORD e = P && wl && RD(P + 0x4C) && RD(P + 0x50) ? UhEntry(P, RD(wl + 0x48) | (u64)RD(wl + 0x4C) << 32) : 0;
+  const DWORD tb = e ? RD(e + 0x74) : 0, te = e ? RD(e + 0x78) : 0;
+  if (!e || te < tb || (te - tb) & 3 || (te - tb) / 4 > 32) { Log("UH-1 mask probe: no world lot entry with trees (planner 0x%08lX, entry 0x%08lX): not run", P, e); return -3; }
+  // 1) read only: what the tree step takes for granted, counted on every world-lot tree
+  mwm::TreeCensus s; memset(&s, 0, sizeof s); int trees = 0, shape = 0, level = 0;
+  for (DWORD q = tb; q < te; q += 4) {
+    const DWORD t = RD(q); if (!t) continue;
+    if (RD(t) != g_uhTreeVt || RD(t + 0x20) != P) { shape++; continue; }
+    trees++;
+    const float s0 = RF(t + 0x38); int d = 1; while (d < 20 && (float)(256 << d) < s0) d++;
+    if ((float)(256 << d) != s0 || (int)RD(t + 0x40) <= d) level++;   // no 256 m level with a node above it and room below
+    mwm::TreeCount([](unsigned a) -> unsigned { return RD(a); }, RD(t + 0x24), 0, kUhInnerVt, 200000, 0, &s);
+  }
+  // 2) EA's maker and release, once: the node is never linked, so no tree is written; the pool's block comes back
+  // with the bytes it had
+  const DWORD h0 = *head; BYTE was[0x1C]; DWORD n = 0, held = 0; bool fresh = false; int bytes = -1;
+  if (h0) {
+    memcpy(was, (const void*)(DWORD_PTR)h0, sizeof was);
+    g_treeMake(P, &n);
+    fresh = mwm::TreeFresh([](unsigned a) -> unsigned { return RD(a); }, n, kUhInnerVt);
+    held = n; if (n) g_treeRelease(&held);
+    if (n == h0 && !held && *head == h0) {   // the free list is as it was: its head block gets its bytes back
+      bytes = 0; for (int i = 0; i < (int)sizeof was; i++) bytes += ((const BYTE*)(DWORD_PTR)h0)[i] != was[i];
+      memcpy((void*)(DWORD_PTR)h0, was, sizeof was);
+    }
+  }
+  const bool round = h0 && fresh && bytes >= 0, sound = trees > 0 && !shape && !level && !s.link && !s.bare && !s.odd && !s.cut;
+  Log("UH-1 mask probe (TEST ONLY, MaskProbe=1): %s. World-lot trees %d (another shape %d, no 256 m level %d): internal nodes %d, leaves %d, count not 1: %d, parent link not the node above: %d, without a child: %d, another vtable: %d%s. EA's maker: pool head 0x%08lX, node 0x%08lX (%s); EA's release: slot %s, pool head 0x%08lX (%s), bytes of the block put back %d. No tree was written",
+      !h0 ? "NOT RUN (EA's pool has no free block)" : round && sound ? "PASS" : "FAIL", trees, shape, level, s.inner, s.leaves, s.count, s.link, s.bare, s.odd, s.cut ? " (the walk was cut)" : "",
+      h0, n, !h0 ? "not asked" : fresh ? "fresh: kind 1, count 1, no parent, no child" : "NOT EA's fresh node", !h0 ? "-" : held ? "NOT emptied" : "emptied", *head,
+      !h0 ? "-" : bytes >= 0 ? "as before" : "NOT as before: the pool is not as it was", bytes < 0 ? 0 : bytes);
+  return !h0 ? -4 : round && sound ? 1 : 0;
+}
+// TEST ONLY ([MultiWindow] MaskProbe=1 beside Mask=1, default 0; hub command "rebase mask probe"; handoff §17). The
+// tree step's two EA calls have run only as fakes: this runs them once in the game, on the live planner, and counts
+// on the real world-lot trees what the step takes for granted. Sim thread, under the routing lock, as the step.
+// Nothing stays: no tree is written, and EA's pool has its block back byte for byte. Never asked by a slide.
+// 1 pass, 0 fail, -1 no world, -2 EA's two calls or the pool's sites are not as read, -3, -4 (UhProbeOn), -5 the
+// lock was not taken; a fault is the caller's (MkProbe: -99).
+static int UhNodeProbe(DWORD wm, DWORD rw) {
+  if (!wm || !rw || !(*(volatile BYTE*)(DWORD_PTR)(wm + 0x41))) { Log("UH-1 mask probe: no world: not run"); return -1; }
+  const char* off = !g_treeMake || !g_treeRelease ? "EA's node maker and release are not set ([Rebase] WorldLotTree=0, or their sites differ)" : NULL;
+  for (const UhSite& x : kUhProbeSite) if (!off && memcmp((const void*)(DWORD_PTR)x.a, x.b, x.n)) off = x.what;
+  const DWORD pool = off ? 0 : RD(kUhNodePoolPP);
+  if (!off && !pool) off = "EA's node pool does not exist yet";
+  if (off) { Log("UH-1 mask probe: %s: not run", off); return -2; }
+  if (g_lockEnter && g_lockEnter(rw + 0x918) <= 0) { Log("UH-1 mask probe: the routing lock was not taken: not run"); return -5; }
+  int rc = -99;
+  __try { rc = UhProbeOn(rw, wm, (DWORD*)(DWORD_PTR)(pool + 0x10)); } __finally { if (g_lockLeave) g_lockLeave(rw + 0x918); }
+  return rc;
+}
 static const DWORD kUhArrayVt = 0x00FF99D8;   // SceneModelArray (ctor 0x6F9A10, +0x20 = 0x6F80A0 ignores the matrix): derived, not in V
 // Boot: switches read back, sites checked; any mismatch turns every UH part off
 static void UhBoot(const wchar_t* ini, bool (*readable)(DWORD, SIZE_T)) {

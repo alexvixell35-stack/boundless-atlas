@@ -292,6 +292,30 @@ template <class Rd, class Mk> int TreePlan(Rd rd, Mk mk, unsigned root, const Tr
   *nOut = n;
   return s->high ? kTreeHigh : s->edge ? kTreeEdge : s->leaving ? kTreeLeaving : s->make ? kTreeMake : s->emptied ? kTreeEmptied : full ? kTreeFull : kTreeGo;
 }
+// What the tree step takes for granted of EA's tree, counted on one tree (the test probe, handoff §17; read only):
+// internal nodes and leaves; internal nodes whose count byte +7 is not 1 (count), whose parent link is not the node
+// above them (link), that have no child (bare: EA keeps none), or that carry another vtable (odd; not walked
+// further). cut: the walk stopped at cap nodes or 32 levels.
+struct TreeCensus { int inner, leaves, count, link, bare, odd, cut; };
+template <class Rd> void TreeCount(Rd rd, unsigned node, unsigned up, unsigned vt, int cap, int depth, TreeCensus* s) {
+  if (!node) return;
+  if (s->inner + s->leaves >= cap || depth > 32) { s->cut = 1; return; }
+  if ((rd(node + 4) & 3) != 1) { s->leaves++; return; }
+  s->inner++;
+  if (vt && rd(node) != vt) { s->odd++; return; }
+  if ((rd(node + 4) >> 24) != 1) s->count++;
+  if (rd(node + 8) != up) s->link++;
+  bool any = false;
+  for (int k = 0; k < 4; k++) { const unsigned c = rd(node + 0xC + 4 * k); any |= c != 0; TreeCount(rd, c, node, vt, cap, depth + 1, s); }
+  if (!any) s->bare++;
+}
+// EA's fresh internal node, as its maker leaves it (handoff §16.1): kind 1 with every other bit below the count
+// clear, count 1, no parent, no child.
+template <class Rd> bool TreeFresh(Rd rd, unsigned n, unsigned vt) {
+  if (!n || (vt && rd(n) != vt) || rd(n + 4) != 0x01000001u || rd(n + 8)) return false;
+  for (int k = 0; k < 4; k++) if (rd(n + 0xC + 4 * k)) return false;
+  return true;
+}
 
 // ---- the mask: the rectangle argument of the slide (blocker 2) ----
 // May the slides that follow be limited to slot `slot` with cell rectangle r? tab: the site H table (NULL = none).

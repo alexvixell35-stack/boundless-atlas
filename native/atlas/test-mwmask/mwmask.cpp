@@ -314,6 +314,33 @@ static TN* TScene(TN** K, TN** B, TN** L, TN** M, TN** E, TN** F) {
   (*B)->ch[2] = TA(TNew(0)); (*E)->ch[1] = TA(TNew(0));
   return root;
 }
+// the test probe's census (TreeCount) and EA's fresh node (TreeFresh)
+static void ProbeTests() {
+  TN *K, *B, *L, *M, *E, *F; TN* root = TScene(&K, &B, &L, &M, &E, &F);
+  auto one = [](TN* x) { x->kind = (x->kind & 0x00FFFFFF) | 0x01000000; };
+  for (int i = 0; i < g_tnN; i++) one(&g_tn[i]);
+  mwm::TreeCensus s; memset(&s, 0, sizeof s);
+  mwm::TreeCount(TRd, TA(root), 0, kTnVt, 1000, 0, &s);
+  // root; 3 nodes of 1024 m; 4 of 512 m (K, B and L share one); B and E; 4 leaves and the two under B and E
+  Chk(s.inner == 10 && s.leaves == 6 && !s.count && !s.link && !s.bare && !s.odd && !s.cut, "census: a sound tree: every internal node counted once, count 1, linked to the node above, with a child");
+  B->kind += 0x01000000; memset(&s, 0, sizeof s); mwm::TreeCount(TRd, TA(root), 0, kTnVt, 1000, 0, &s);
+  Chk(s.count == 1 && s.inner == 10 && !s.link && !s.bare, "census: a node held twice is counted (its count byte, not the kind bits)");
+  one(B); const unsigned up = B->parent; B->parent = TA(root); memset(&s, 0, sizeof s); mwm::TreeCount(TRd, TA(root), 0, kTnVt, 1000, 0, &s);
+  Chk(s.link == 1 && !s.count && !s.bare, "census: a parent link that is not the node above");
+  B->parent = up; const unsigned kid = E->ch[1]; E->ch[1] = 0; memset(&s, 0, sizeof s); mwm::TreeCount(TRd, TA(root), 0, kTnVt, 1000, 0, &s);
+  Chk(s.bare == 1 && s.leaves == 5 && !s.link, "census: an internal node without a child");
+  E->ch[1] = kid; E->vt = 0x0BAD; memset(&s, 0, sizeof s); mwm::TreeCount(TRd, TA(root), 0, kTnVt, 1000, 0, &s);
+  Chk(s.odd == 1 && s.leaves == 5 && s.inner == 10 && !s.bare, "census: another vtable is counted and not walked");
+  E->vt = kTnVt; memset(&s, 0, sizeof s); mwm::TreeCount(TRd, TA(root), 0, kTnVt, 5, 0, &s);
+  Chk(s.cut == 1 && s.inner + s.leaves == 5, "census: the walk stops at its cap and says so");
+  memset(&s, 0, sizeof s); mwm::TreeCount(TRd, 0, 0, kTnVt, 1000, 0, &s);
+  Chk(!s.inner && !s.leaves && !s.cut, "census: a tree without a root");
+  TN* n = TNew(1); n->kind = 0x01000001;
+  Chk(mwm::TreeFresh(TRd, TA(n), kTnVt) && !mwm::TreeFresh(TRd, 0, kTnVt) && !mwm::TreeFresh(TRd, TA(n), 0x0BAD), "fresh: EA's node as its maker leaves it; no node; another vtable");
+  n->kind = 0x02000001; const bool twice = mwm::TreeFresh(TRd, TA(n), kTnVt); n->kind = 0x01000101; const bool bits = mwm::TreeFresh(TRd, TA(n), kTnVt); n->kind = 0x01000001;
+  n->parent = TA(root); const bool linked = mwm::TreeFresh(TRd, TA(n), kTnVt); n->parent = 0; n->ch[3] = TA(K); const bool child = mwm::TreeFresh(TRd, TA(n), kTnVt); n->ch[3] = 0;
+  Chk(!twice && !bits && !linked && !child && mwm::TreeFresh(TRd, TA(n), kTnVt), "fresh: a count of 2, another bit below the count, a parent link or a child is not fresh");
+}
 static void TreeTests() {
   const mwm::Rect west = { 0, 0, 4, 8 }, east = { 4, 0, 8, 8 }, none = { 4, 0, 4, 8 }, neg = { -1, 0, 4, 8 };
   mwm::TreeGeo g, g2; static mwm::TreeWrite w[1200]; mwm::TreeStat s; int n = 0; static unsigned before[256];
@@ -450,6 +477,7 @@ int main() {
   WinTests();
   SlideTests();
   TreeTests();
+  ProbeTests();
   printf("mwmask self-check: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
   return g_fails ? 1 : 0;
 }

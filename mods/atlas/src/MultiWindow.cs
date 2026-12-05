@@ -62,7 +62,8 @@ namespace Atlas
         // masked yet). 0 disarms. -1: the one slot the slides are limited to (0: the whole window). -2: the armed slot id.
         // -3: 1 once a masked slide has moved a slot alone (the per-cell table of site H exists)
         // native 8+: -4 / -5 the extra shift in metres on x / z of cells [i0, i1) x [j0, j1), or with i1 <= i0 of the armed slot
-        // (MwArmCore.kNoExtra: not one slot's cells)
+        // (MwArmCore.kNoExtra: not one slot's cells). -6 TEST ONLY ([MultiWindow] MaskProbe=1): EA's node maker and release once
+        // on the live planner, no tree written: 1 pass, 0 fail, < 0 not run (-90 the switch is off)
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int Mask(int slot, int i0, int j0, int i1, int j1);
     }
 

@@ -512,10 +512,17 @@ namespace Atlas
         // MW-2 (docs/049 §6.1): the slot the slides that follow are limited to. rebase mask <slot> <i0> <j0> <i1> <j1> (256 m
         // terrain cells, half open) arms, rebase mask off disarms. The native gate decides; only the whole grid is accepted
         // until the table passes take the rectangle, so an armed slide is the single window's. Every arm goes through
-        // ArmSlot (the guard between slots, a strip still pending).
+        // ArmSlot (the guard between slots, a strip still pending). rebase mask probe: TEST ONLY ([MultiWindow] MaskProbe=1).
         static string MaskCommand(string[] w)
         {
             if (!AtlasNative.Has(AtlasNative.kMultiWindow) || MultiWindowNative.Switch("Version") < 7) return "RESULT REFUSED rebase mask: no multi-window internal calls of native 7";
+            if (w.Length == 3 && w[2] == "probe")
+            {
+                // TEST ONLY ([MultiWindow] MaskProbe=1): EA's node maker and release once on the live planner; no tree is written
+                if (MultiWindowNative.Switch("Version") < 8 || MultiWindowNative.Switch("MaskProbe") != 1) return "RESULT REFUSED rebase mask probe: [MultiWindow] MaskProbe=0 (test only, needs Mask=1), or no native 8";
+                int pr = MultiWindowNative.Mask(-6, 0, 0, 0, 0);
+                return pr == 1 ? "RESULT CHECKED rebase mask probe: pass (the 'UH-1 mask probe' line has the counts)" : pr == 0 ? "RESULT FAIL rebase mask probe (the 'UH-1 mask probe' line says what)" : "RESULT REFUSED rebase mask probe: not run, code " + pr;
+            }
             if (w.Length == 3 && w[2] == "off")
             {
                 if (StripSlot != 0) return "RESULT REFUSED rebase mask off: strip-pending: the entered strip of slot " + StripSlot + " is still being built; the mask stays";

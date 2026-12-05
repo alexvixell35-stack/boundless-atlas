@@ -28,6 +28,7 @@ static int MkWholeGate() { return mwm::WholeVerdict(MkPart(), g_mkH, g_mkHCols, 
 static int MkPartGate() { return mwm::PartVerdict(MkPart(), g_ttActive != 0); }
 // The guard: one slot steps no further than the guard round it is wide (asked at the window, with MkWholeGate).
 static int MkStepGate(int dx, int dz) { return mwm::StepVerdict(MkPart(), dx, dz); }
+static int MkProbe();   // rebase.cpp: the test probe of EA's node maker and release (UhNodeProbe) on the live world
 // The commit's step of the window shift. A slot that slid alone leaves it: pass T put the step into the site H table
 // (MkShiftStep), so the slot's frame (MkSlotShift) has moved and the whole window's has not.
 static void MkShiftCommit(int dx, int dz) { if (MkPart()) return; g_shift[0] += dx; g_shift[1] += dz; }
@@ -37,6 +38,8 @@ static void MkShiftCommit(int dx, int dz) { if (MkPart()) return; g_shift[0] += 
 // -4 / -5 (native 8): the extra shift in metres, on x / z, of cells [i0, i1) x [j0, j1), or with i1 <= i0 of the armed
 // slot (0: nothing armed); mwm::kNoExtra when the cells are not one slot's. For the script half: a slot's frame is the
 // window shift plus this, and the sidecar's `off` is this in cells.
+// -6: TEST ONLY, EA's node maker and release once on the live planner (MkProbe; multiwindow.cpp asks it only with
+// [MultiWindow] MaskProbe=1).
 int AtlasRebaseMask(int slot, int i0, int j0, int i1, int j1) {
   if (slot == -1) return g_mk.slot && !mwm::IsFull(g_mk.r, g_mk.cols, g_mk.rows) ? g_mk.slot : 0;
   if (slot == -2) return g_mk.slot;
@@ -49,6 +52,7 @@ int AtlasRebaseMask(int slot, int i0, int j0, int i1, int j1) {
     if (!t && (!g_spGrid || !g_spGrid(&cols, &rows))) return mwm::kNoExtra;
     return mwm::ExtraOf(t, cols, rows, armed ? g_mk.r : asked, slot == -4 ? 0 : 1);
   }
+  if (slot == -6) return MkProbe();
   if (slot == 0) { if (g_mk.slot) Log("mask: slot %d disarmed (the slide is the whole window's)", g_mk.slot); g_mk.slot = 0; return 0; }
   int cols = 0, rows = 0;
   if (!g_spGrid || !g_spGrid(&cols, &rows)) cols = rows = 0;
