@@ -23,7 +23,8 @@
 //     bounds +0x10 / +0x14 / +0x18 / +0x1C (min x, z, max x, z: 0x80E570), valid byte +0x20 (0x80EC30). S on every
 //     point and the bounds. A footprint in more than one tree keeps the frame of the first one (not stored): refused.
 //     EA's pin / unpin flush of every tree (0x627100, thiscall planner) runs first at the gate, under the routing lock.
-//   LotEntries (UH-3) per shifted lot, its planner entry (entry+0x84 = the lot): the two matrices +0xA0 (world to
+//   LotEntries (UH-3) per shifted lot, its planner entry (entry+0x84 = the entry's own object, see the correction
+//     below): the two matrices +0xA0 (world to
 //     lot) and +0xE0 (lot to world) are written by EA's builders 0xAB2F00 / 0xAB2E30 (thiscall lot, out; they read
 //     only lot+0x190 (vec4) and lot+0x1A0, so they run on a scratch copy with the shifted origin); refused when the
 //     builders do not give the stored bytes for the lot as it is (stale entry, other FPU state). Portals of the
@@ -46,6 +47,18 @@
 // Values: every 4-byte value UH writes is planned at the gate (old, value after the first direction), compared before
 // it is written (a value that changed since the gate aborts the run: uh-changed) and written back by the rollback.
 // Re-keyed hashes are counted and hashed (order-free) before and after.
+//
+// CORRECTION from the first game runs (2026-12-05: two jobs in an EA world and a read of a third running game). The
+// lot hash and the entry layout above are as read; two readings were wrong:
+//   - The world lot has NO entry. EA's lookup 0x628A90 and its entry maker 0x630CF0 refuse the id of [WM+0xB0], and
+//     the only tree builder 0x62F8A0 asks 0x628A90 first [verified: capstone, and no game had the key]. In a game
+//     WorldLotTree (UH-1, UH-2) finds no tree and plans nothing: "world lot entry 0x00000000, trees 0".
+//   - Every tree hangs on a LOT entry and stands in the lot's own frame: box (-2, -2) to the lot's size + 2, root side
+//     32, 64 or 128 m (330 trees on 82 lots in the game read) [verified]. A slide leaves them alone; the entry's two
+//     matrices (UH-3) carry the lot's place.
+//   - entry+0x84 is not the lot. It is the entry's own object (0x630CF0: 0x4C bytes, ctor 0x80B3C0, vtable 0xFEAE08)
+//     with the lot id at +0xC / +0x10 [verified: capstone, 82 of 82 entries]. UH-3 asked for [entry+0x84] == lot and
+//     skipped every lot ("lot entries 0 (no entry 92)"): UhEntryIsOf.
 
 // gap sweep (rebase-gaps.inl, docs/022 §8.8.19): one-line hooks below, all no-ops with their [Rebase] switches off
 static bool GsHeldSame(); static bool GsLooseSame(); static void GsLooseRecord(); static bool GsFxQuiet(int on); static void GsBoot(const wchar_t* ini, bool (*readable)(DWORD, SIZE_T));
@@ -152,6 +165,11 @@ static DWORD UhEntry(DWORD P, u64 id) {
     if (RD(q) == (DWORD)id && RD(q + 4) == (DWORD)(id >> 32)) return q + 0x10;
   }
   return 0;
+}
+// the entry is this lot's: its own object at +0x84 carries the lot id at +0xC / +0x10 (EA's maker 0x630CF0 writes both)
+static bool UhEntryIsOf(DWORD e, u64 id) {
+  const DWORD o = RD(e + 0x84);
+  return o && RD(o + 0xC) == (DWORD)id && RD(o + 0x10) == (DWORD)(id >> 32);
 }
 // origin plan of one axis: min' = mn + d - m * half, the largest that still covers [mx - s0, lo]; 2 = none
 static int UhPick(float mn, float mx, float s0, float lo, float d, float* out) {
@@ -354,7 +372,7 @@ static int UhGate(DWORD rw, DWORD wm, DWORD R, const Win& win, float dx, float d
       if (it.holder != H_LOT || it.id == wid) continue;
       if (!In(win, RF(it.p + 0x190), RF(it.p + 0x198))) continue;   // L leaves it where it is
       DWORD e = UhEntry(P, it.id);
-      if (!e || RD(e + 0x84) != it.p) { skipped++; continue; }      // no routing entry (not registered)
+      if (!e || !UhEntryIsOf(e, it.id)) { skipped++; continue; }    // no routing entry (not registered)
       if (UhLotEntry(e, it.p, dx, dz, w, h, oneWay) < 0) rc = -1;
     }
     Log("UH-3 gate: lot entries %d (no entry %d), portals %d, edge keys %d in %d hashes, values %d", g_uh.entries, skipped, g_uh.portals, g_uh.keys, g_uh.nm, g_uh.n - n0);

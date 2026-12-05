@@ -2771,6 +2771,9 @@ static bool IsTs3n(DWORD a) {
   const wchar_t* b = wcsrchr(f, L'\\'); b = b ? b + 1 : f;
   return _wcsnicmp(b, L"ts3native", 9) == 0;
 }
+// a row of another unit's shape table (pagedlots.cpp, entered.inl): 0 differs or not mapped, 1 as read, 2 an entry
+// jmp into ts3native with the bytes after it as read (SiteOk)
+int AtlasSiteCheck(DWORD a, const BYTE* want, int n) { return Readable(a, (SIZE_T)n) ? SiteOk((const BYTE*)(DWORD_PTR)a, a, want, n, IsTs3n) : 0; }
 static char g_detoured[160];  // entries seen behind a ts3native detour, for the startup line
 static int ShapeCheck(const char** first) {
   int ok = 0; *first = NULL; g_detoured[0] = 0;

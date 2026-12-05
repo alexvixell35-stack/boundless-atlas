@@ -69,10 +69,15 @@ static const EntFn kEntFn[] = {
   { 0x00AB4920, 12, { 0x83, 0xEC, 0x20, 0x56, 0x8B, 0xF1, 0x8D, 0x86, 0xA8, 0x03, 0x00, 0x00 }, "lot routing load scope" },
   { 0x00628A90, 12, { 0x83, 0xEC, 0x08, 0x53, 0x8B, 0x5C, 0x24, 0x14, 0x56, 0x57, 0x8B, 0x7C }, "planner entry lookup" } };
 static const int kEntFnN = (int)(sizeof kEntFn / sizeof kEntFn[0]);
+int AtlasSiteCheck(DWORD a, const BYTE* want, int n);   // rebase.cpp: 0 differs, 1 as read, 2 behind a ts3native entry detour
+// A row passes as read. The planner entry lookup also passes behind s3 ts3native's entry detour: its route gate sits on
+// 0x628A90 in every session, runs EA's code, and every EA caller goes through it (first game run, 2026-12-05: the row
+// failed 15/16 and the probe stood down). No other row is taken detoured: the shell relies on EA's own bodies there.
+static bool EntRowOk(const EntFn& r, int site) { return site == 1 || (site == 2 && r.a == aPlannerHas); }
 // EA's functions and the two vtable slots as read; the first mismatch is named. Returns the count that match (of kEntFnN + 2).
 static int EntShapes(const char** first) {
   int ok = 0; *first = NULL;
-  for (int i = 0; i < kEntFnN; i++) { if (Readable(kEntFn[i].a, kEntFn[i].n) && !memcmp((const void*)(DWORD_PTR)kEntFn[i].a, kEntFn[i].b, kEntFn[i].n)) ok++; else if (!*first) *first = kEntFn[i].what; }
+  for (int i = 0; i < kEntFnN; i++) { if (EntRowOk(kEntFn[i], AtlasSiteCheck(kEntFn[i].a, kEntFn[i].b, kEntFn[i].n))) ok++; else if (!*first) *first = kEntFn[i].what; }
   if (Readable(kLotVtable, 0x28) && RD(kLotVtable + 0x18) == 0x00ACF9D0) ok++; else if (!*first) *first = "lot vtable +0x18";
   if (Readable(kAtlasLayerVtable, 0x48) && RD(kAtlasLayerVtable + 0x44) == 0x00AAA080) ok++; else if (!*first) *first = "layer vtable +0x44";
   return ok;
@@ -265,6 +270,9 @@ static void EntSelfCheck() {
   Chk(BornThunk((P)(DWORD_PTR)a, 0, 0, 0, 0, &flag) == 1 && !flag && g_entSeen == 3 && g_setN == set0 && bc.calls == calls0, "entered: the thunk leaves the shell in flight empty and it joins no born set");
   const char* first = NULL; const int ok = EntShapes(&first);
   Chk(ok >= 0 && ok <= kEntFnN + 2 && (ok == kEntFnN + 2) == (first == NULL), "entered: the shape count and the first mismatch agree");
+  { const EntFn& look = kEntFn[kEntFnN - 1];
+    Chk(look.a == aPlannerHas && EntRowOk(look, 1) && EntRowOk(look, 2) && !EntRowOk(look, 0) && EntRowOk(kEntFn[0], 1) && !EntRowOk(kEntFn[0], 2) && !EntRowOk(kEntFn[0], 0),
+        "entered: a row passes as read; behind a ts3native entry detour only the planner entry lookup passes"); }
   const int made0 = g_entMade; const u64 id0 = g_entIds[0];
   g_entMade = 0; g_entIds[0] = 0x61; Chk(!AtlasLotEnteredShell(0x61), "entered: no shell made, no lot is an entered shell");
   g_entMade = 1; Chk(AtlasLotEnteredShell(0x61) && !AtlasLotEnteredShell(0x62) && !AtlasLotEnteredShell(0), "entered: the shell made is a shell for the leaving strip, no other lot is");
