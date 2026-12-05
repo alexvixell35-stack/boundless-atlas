@@ -1701,3 +1701,49 @@ None of the 28 call sites overlaps an s3 native site.
 
 asi built at 4383eb6+dirty (commit field: the next commit); `AtlasSelfCheckMultiWindow` rayclip PASS (13 checks), all
 asi self-checks exit 0. Rerun queued as atlas-mw2-1205n.
+
+## 48. G-578 Q4' sibling sweep of the Store objects: wormhole, hot springs, dragon summons, balloon (2026-12-05)
+
+The Routine Machine (§46) sat in `Sims3StoreObjects.dll`, which no leakage census had scanned (docs/049 §3.5 and
+§21-§45 read `Sims3GameplaySystems` and `Sims3GameplayObjects`). Sweep of that DLL [verified, IL scan; each hit
+decompiled]: callers of `LotManager.AllLots`, `AllLotsWithoutCommonExceptions`, `GetAllCommunityLots`,
+`CarOwnable.GetValidCommunityLots`, `Sim.VisibleActors` and the non-generic `Queries.GetObjects`.
+
+| Hit | What it draws | Handling |
+|---|---|---|
+| `StasisChamber.GetRandomWormholeExit(actor, bJustParks, out pos, out fwd)` (the random wormhole) | a community lot or park, uniform over `GetEligibleWormholeLots` (`LotManager.GetAllCommunityLots`), redrawn without the lots that have no landing spot | **hooked** (`MwWormholeHook`) |
+| `StasisChamber.WormholeSelf.ChooseLocation` | the player's map-tag picker over the same list | player pick: left |
+| `WishingWell.ExploreUndergroundCaves.Run` | the hot spring the Sim comes out of, uniform over `GetHotSprings(well)` (every `hotSpringClassic` of every lot) | **hooked** (`MwHotSpringHook`) |
+| `BabyDragon.Friend.InitialSetup`, `BabyDragon.SomeoneNew.InitialSetup` | the target Sim, uniform over the actors of every lot (friends, or not friends); `RunFromInventory` cancels the target's queue and routes it to the actor | **hooked** (`MwDragonPickHook`) |
+| `HotairBalloon.FlyTo.Run`, autonomous | the landing lot, uniform over `GetValidFlyToLots(actor)` (every lot but the current one); not autonomous: `ChooseLot` | **hooked** (`MwBalloonHook`) |
+| `BabyDragon.Haunting.GhostsInWorld` | the haunting's ghost cap (`kGhostMaxGhostsInWorld`) over `Sim.VisibleActors`, as `Urnstone.GhostsInWorld` (§38) | left: static, no position, and its callers (`Run`, `RunFromInventory`) yield; needs a flag on the haunting's own start |
+| `BabyDragon.EnhanceParty.RunFromInventory` | adds party points to every party in town | world-wide by design: left |
+| `SaunaClassic.GetSimsInFootprint` | the sauna's own footprint | local |
+
+**Hooks** (all: one window = EA's body; no candidate in the slot = EA's list or pick, counted in `lotPicksNone`):
+
+- `MwWormholeHook`, a flag pair. `ExitHook` (on `GetRandomWormholeExit`) sets the actor's position and a flag around
+  EA's body; `ListHook` (on `GetEligibleWormholeLots`) keeps the lots in that slot only while the flag is up. EA's draw
+  then runs over the slot, landing-spot test and all, with no extra jig (each try of EA's makes and destroys one). The
+  player's picker and both menu tests read the whole list. The list hook is patched first, as for the protest (§30).
+- `MwHotSpringHook` on `GetHotSprings(target)`: the hot springs in the well's slot. Its menu test reads the same list,
+  so the menu shows where EA's would.
+- `MwDragonPickHook` on both `InitialSetup` overrides: EA's body again while the target (`mTargetSim`, found up the
+  base classes by reflection) is outside the actor's slot, up to 64 times, as the teleport mishap (§37); then the first
+  pick is put back. `InitialSetup` does not yield.
+- `MwBalloonHook` on `GetValidFlyToLots(actor)`: the lots in the actor's slot while the actor's current interaction is
+  an autonomous `FlyTo` (its `Run` yields, so the list is the seam). The player's flight and the menu test read the
+  whole list.
+
+ts3fixes swaps none of these methods (`docs/data/ts3fixes-swap-targets.txt`; its `BabyDragon` and `WishingWell`
+entries are other methods).
+
+**Limit of the sweep.** The scan lists direct calls only, and it misses generic instantiations:
+`RoutineMachine.TeleportToShop`'s `Queries.GetObjects<ShoppingRabbitHole>()` did not show in the `GetObjects` list.
+World-wide object queries by type in the Store DLL are therefore not swept. Seen while reading:
+`RoutineMachine.TeleportToShop` (a player picker over every store, left).
+
+Boot line: `.., teleport mishap in, routine machine in, wormhole in, hot spring exit in, dragon summons in, balloon
+flight in, ghost cap in, ..`.
+
+build pkg=1ef1366e; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.

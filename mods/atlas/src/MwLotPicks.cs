@@ -34,6 +34,8 @@
 // G-578 Q4': the subway's travel menus list the stations of the actor's slot (MwSubwayHook).
 // G-578 Q4': a teleport gone wrong lands in the actor's slot (MwTeleportHook).
 // G-578 Q4': the Routine Machine's random community lot keeps to the actor's slot (MwRoutineHook).
+// G-578 Q4' (Store): the random wormhole, the hot-spring exit, the dragon's summons and the autonomous balloon flight
+// keep to the slot (MwWormholeHook, MwHotSpringHook, MwDragonPickHook, MwBalloonHook).
 // G-578 Q5: the ghost cap counts the ghosts of the urn's slot (MwGhostCapHook).
 // G-578 Q5: the marine life cap counts the marine life of the spawner's slot (MwMarineCapHook).
 // G-578 Q1: each slot draws the day's hot spots and dead zones as a vanilla town would (MwHotSpotHook).
@@ -117,6 +119,10 @@ namespace Atlas
                 + ", teleport mishap " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Rewards.Teleporter), "TeleportToRandomLot",
                                                              new Type[] { typeof(Sim) }, typeof(MwTeleportHook), "RandHook", "RandOrig"))
                 + ", routine machine " + In(RoutineMachine())
+                + ", wormhole " + In(Wormhole())
+                + ", hot spring exit " + In(HotSprings())
+                + ", dragon summons " + In(Dragon())
+                + ", balloon flight " + In(Balloon())
                 + ", ghost cap " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Urnstone), "GhostsInWorld", new Type[] { typeof(bool) },
                                                        typeof(MwGhostCapHook), "CountHook", "CountOrig"))
                 + ", marine cap " + In(MarineCap())
@@ -136,6 +142,38 @@ namespace Atlas
             Type[] a = { typeof(IGameObject).MakeByRefType(), typeof(Lot).MakeByRefType() };
             return FreezeSwap.Patch(c, "PreTeleport", a, typeof(MwRoutineHook), "CommHook", "CommOrig")
                 ?? FreezeSwap.Patch(p, "PreTeleport", a, typeof(MwRoutineHook), "PointHook", "PointOrig");
+        }
+        static Type Nested(Type outer, string name) { return outer.GetNestedType(name, BindingFlags.Public | BindingFlags.NonPublic); }
+        // the list hook first: without the exit hook's flag it is inert, a flag without the list hook does nothing
+        static string Wormhole()
+        {
+            Type c = typeof(Sims3.Store.Objects.StasisChamber);
+            return FreezeSwap.Patch(c, "GetEligibleWormholeLots", new Type[] { typeof(bool) }, typeof(MwWormholeHook), "ListHook", "ListOrig")
+                ?? FreezeSwap.Patch(c, "GetRandomWormholeExit", new Type[] { typeof(Sim), typeof(bool), typeof(Vector3).MakeByRefType(), typeof(Vector3).MakeByRefType() },
+                                    typeof(MwWormholeHook), "ExitHook", "ExitOrig");
+        }
+        static string HotSprings()
+        {
+            Type e = Nested(typeof(Sims3.Store.Objects.WishingWell), "ExploreUndergroundCaves");
+            return e == null ? "no WishingWell.ExploreUndergroundCaves"
+                : FreezeSwap.Patch(e, "GetHotSprings", new Type[] { typeof(IGameObject) }, typeof(MwHotSpringHook), "SpringHook", "SpringOrig");
+        }
+        static string Dragon()
+        {
+            Type d = typeof(Sims3.Store.Objects.BabyDragon), f = Nested(d, "Friend"), n = Nested(d, "SomeoneNew");
+            for (Type b = f; b != null && MwDragonPickHook.sTarget == null; b = b.BaseType)
+                MwDragonPickHook.sTarget = b.GetField("mTargetSim", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+            if (f == null || n == null || MwDragonPickHook.sTarget == null || MwDragonPickHook.sTarget.FieldType != typeof(Sim)
+                || !MwDragonPickHook.sTarget.DeclaringType.IsAssignableFrom(n)) return "no dragon summons";
+            return FreezeSwap.Patch(f, "InitialSetup", Type.EmptyTypes, typeof(MwDragonPickHook), "FriendHook", "FriendOrig")
+                ?? FreezeSwap.Patch(n, "InitialSetup", Type.EmptyTypes, typeof(MwDragonPickHook), "NewHook", "NewOrig");
+        }
+        static string Balloon()
+        {
+            Type b = typeof(Sims3.Store.Objects.HotairBalloon);
+            MwBalloonHook.sFlyTo = Nested(b, "FlyTo");
+            if (MwBalloonHook.sFlyTo == null) return "no HotairBalloon.FlyTo";
+            return FreezeSwap.Patch(b, "GetValidFlyToLots", new Type[] { typeof(Sim) }, typeof(MwBalloonHook), "LotsHook", "LotsOrig");
         }
         // Create first: a Create hook without the schedule flag is inert, a flag without the Create hook does nothing
         static string Protest()
@@ -201,6 +239,17 @@ namespace Atlas
         {
             Vector3 c = l.GetCenterPosition();
             return MwSameSlotCore.InSameSlot(t, ax, az, c.x, c.z);
+        }
+        // the lots of `all` in the slot of `at`, counted as a pick; none: `all` itself (counted in sNone)
+        internal static List<Lot> InSlot(MwSameSlotCore.Table t, Vector3 at, List<Lot> all)
+        {
+            sPicks++;
+            List<Lot> inSlot = new List<Lot>();
+            foreach (Lot l in all)
+                if (l != null && Same(t, at.x, at.z, l)) inSlot.Add(l);
+            if (inSlot.Count > 0) return inSlot;
+            sNone++;
+            return all;
         }
     }
 
@@ -683,6 +732,109 @@ namespace Atlas
         }
         public bool CommOrig(out IGameObject destinationObject, out Lot targetLot) { destinationObject = null; targetLot = null; return false; }  // stub: receives EA's body
         public bool PointOrig(out IGameObject destinationObject, out Lot targetLot) { destinationObject = null; targetLot = null; return false; }  // stub: receives EA's body
+    }
+
+    // G-578 Q4' (Store objects): the Stasis Chamber's random wormhole, GetRandomWormholeExit(actor), draws a community
+    // lot (or park) uniformly over GetEligibleWormholeLots and drops the lots without a landing spot. A flag pair: the
+    // exit hook sets the actor's position, and the list hook keeps the lots in its slot only while that flag is up, so the
+    // draw runs over the slot as EA's does over the town. The player's own wormhole (ChooseLocation, a map-tag picker)
+    // and the menu tests read the whole list. No eligible lot in the slot: EA's list (lotPicksNone). One window: EA's.
+    public static class MwWormholeHook
+    {
+        static bool sOn;
+        static Vector3 sAt;
+        public static bool ExitHook(Sim actor, bool bJustParks, out Vector3 pos, out Vector3 forward)
+        {
+            if (actor == null || MwLotPicks.Live() == null) return ExitOrig(actor, bJustParks, out pos, out forward);
+            sAt = actor.Position;
+            sOn = true;
+            try { return ExitOrig(actor, bJustParks, out pos, out forward); }
+            finally { sOn = false; }
+        }
+        public static bool ExitOrig(Sim actor, bool bJustParks, out Vector3 pos, out Vector3 forward) { pos = forward = Vector3.Zero; return false; }  // stub: receives EA's body
+        public static List<Lot> ListHook(bool bJustParks)
+        {
+            List<Lot> all = ListOrig(bJustParks);
+            MwSameSlotCore.Table t = sOn && all != null ? MwLotPicks.Live() : null;
+            return t == null ? all : MwLotPicks.InSlot(t, sAt, all);
+        }
+        public static List<Lot> ListOrig(bool bJustParks) { return null; }  // stub: receives EA's body
+    }
+
+    // G-578 Q4' (Store objects): the Wishing Well's "explore underground caves" sends the Sim out of a hot spring drawn
+    // uniformly from every hot spring of the town (ExploreUndergroundCaves.GetHotSprings(well), read by its Run and its
+    // menu test). With a live table the list keeps the hot springs in the well's slot; none there: EA's list
+    // (lotPicksNone). One window: EA's list.
+    public static class MwHotSpringHook
+    {
+        public static List<Sims3.Gameplay.Abstracts.GameObject> SpringHook(IGameObject target)
+        {
+            List<Sims3.Gameplay.Abstracts.GameObject> all = SpringOrig(target);
+            MwSameSlotCore.Table t = target != null && all != null && all.Count > 0 ? MwLotPicks.Live() : null;
+            if (t == null) return all;
+            MwLotPicks.sPicks++;
+            Vector3 c = target.Position;
+            List<Sims3.Gameplay.Abstracts.GameObject> inSlot = new List<Sims3.Gameplay.Abstracts.GameObject>();
+            foreach (Sims3.Gameplay.Abstracts.GameObject o in all)
+            {
+                Vector3 p = o.Position;
+                if (MwSameSlotCore.InSameSlot(t, c.x, c.z, p.x, p.z)) inSlot.Add(o);
+            }
+            if (inSlot.Count == 0) { MwLotPicks.sNone++; return all; }
+            return inSlot;
+        }
+        public static List<Sims3.Gameplay.Abstracts.GameObject> SpringOrig(IGameObject target) { return null; }  // stub: receives EA's body
+    }
+
+    // G-578 Q4' (Store objects): the Baby Dragon's "summon a friend" and "summon someone new" (InitialSetup of
+    // BabyDragon.Friend and .SomeoneNew) draw the target Sim uniformly from the actors of every lot; RunFromInventory then
+    // cancels the target's queue and routes it to the actor. With a live table a target outside the actor's slot is drawn
+    // again (EA's body, up to 64 times), so the draw runs over the slot; none: EA's first pick (lotPicksNone). One
+    // window: EA's body.
+    public class MwDragonPickHook
+    {
+        const int kTries = 64;
+        internal static FieldInfo sTarget;   // mTargetSim, on a base class of both
+        public bool FriendHook() { bool ok = FriendOrig(); if (ok) Again(true); return ok; }
+        public bool FriendOrig() { return false; }  // stub: receives EA's body
+        public bool NewHook() { bool ok = NewOrig(); if (ok) Again(false); return ok; }
+        public bool NewOrig() { return false; }  // stub: receives EA's body
+        void Again(bool friend)
+        {
+            Sim actor = ((Sims3.Gameplay.Interactions.InteractionInstance)(object)this).InstanceActor;
+            Sim first = sTarget.GetValue(this) as Sim;
+            MwSameSlotCore.Table t = actor != null && first != null ? MwLotPicks.Live() : null;
+            if (t == null) return;
+            MwLotPicks.sPicks++;
+            Vector3 a = actor.Position;
+            Sim s = first;
+            for (int i = 0; ; i++)
+            {
+                if (s != null) { Vector3 p = s.Position; if (MwSameSlotCore.InSameSlot(t, a.x, a.z, p.x, p.z)) return; }
+                if (i >= kTries || !(friend ? FriendOrig() : NewOrig())) break;
+                s = sTarget.GetValue(this) as Sim;
+            }
+            sTarget.SetValue(this, first);
+            MwLotPicks.sNone++;
+        }
+    }
+
+    // G-578 Q4' (Store objects): the hot-air balloon's FlyTo, when autonomous, lands on a lot drawn uniformly from
+    // HotairBalloon.GetValidFlyToLots(actor) (every lot but the current one), a flight into another slot. Its Run yields,
+    // so the list is the seam: while the actor's running interaction is an autonomous FlyTo, the list keeps the lots in
+    // the actor's slot. The player's own flight (ChooseLot) and the menu test read the whole list. None in the slot: EA's
+    // list (lotPicksNone). One window: EA's list.
+    public static class MwBalloonHook
+    {
+        internal static Type sFlyTo;
+        public static List<Lot> LotsHook(Sim actor)
+        {
+            List<Lot> all = LotsOrig(actor);
+            Sims3.Gameplay.Interactions.InteractionInstance cur = actor != null && all != null ? actor.CurrentInteraction : null;
+            MwSameSlotCore.Table t = cur != null && cur.Autonomous && cur.GetType() == sFlyTo ? MwLotPicks.Live() : null;
+            return t == null ? all : MwLotPicks.InSlot(t, actor.Position, all);
+        }
+        public static List<Lot> LotsOrig(Sim actor) { return null; }  // stub: receives EA's body
     }
 
     // G-578 Q5 (docs/049 §3.5, object caps): Urnstone.GhostsInWorld counts the ghosts among every instantiated Sim, and its
