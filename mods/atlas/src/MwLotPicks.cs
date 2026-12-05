@@ -36,6 +36,7 @@
 // G-578 Q5: the ghost cap counts the ghosts of the urn's slot (MwGhostCapHook).
 // G-578 Q5: the marine life cap counts the marine life of the spawner's slot (MwMarineCapHook).
 // G-578 Q1: each slot draws the day's hot spots and dead zones as a vanilla town would (MwHotSpotHook).
+// MW-10 line of sight: no object is seen from another slot (MwCanSeeHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -117,7 +118,8 @@ namespace Atlas
                 + ", ghost cap " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Urnstone), "GhostsInWorld", new Type[] { typeof(bool) },
                                                        typeof(MwGhostCapHook), "CountHook", "CountOrig"))
                 + ", marine cap " + In(MarineCap())
-                + ", hot spots " + In(HotSpots());
+                + ", hot spots " + In(HotSpots())
+                + ", line of sight " + In(FreezeSwap.Patch(typeof(Sims3.SimIFace.World), "CanSeeObject", new Type[] { typeof(Vector3), typeof(ObjectGuid), typeof(bool) }, typeof(MwCanSeeHook), "SeeHook", "SeeOrig"));
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -740,6 +742,35 @@ namespace Atlas
             for (int i = 0; i < t.N; i++) if (t[i].Has(p.x, p.z)) return i;
             return -1;
         }
+    }
+
+    // MW-10 line of sight (docs/049 §3.4 ray census, G-565): World.CanSeeObject, the script wrapper of World_CanSeeObject
+    // 0x789DD0, casts a ray from start to the target. Across slots the ray crosses the empty guard, finds no blocker and
+    // answers "can see". With a live table the hook answers false when start and the target stand in two different slots.
+    // Either end in no slot, a target in an inventory or with no object: EA's answer. Callers: Sim.CanSeeObject (after its
+    // vision cone; a false tries the target's parent), Sim.CouldSeeObject, FirePit.ChairSlotCanSeeFirePit. The native
+    // caller in route goal building (0x75AC22) does not pass here; a route stays in its slot. ts3fixes swaps neither this
+    // nor the ScriptCore method; its shadow worker has no CanSeeObject on the allow-list, so a worker path here aborts on
+    // EA's call already.
+    public static class MwCanSeeHook
+    {
+        public static bool SeeHook(Vector3 start, ObjectGuid target, bool bIgnoreWindows)
+        {
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            int a = t == null ? 0 : MwSameSlotCore.SlotOf(t, start.x, start.z);
+            if (a != 0)
+            {
+                Sims3.Gameplay.Abstracts.GameObject o = Sims3.Gameplay.Abstracts.GameObject.GetObject<Sims3.Gameplay.Abstracts.GameObject>(target);
+                if (o != null && !o.InInventory)
+                {
+                    Vector3 p = o.Position;
+                    int b = MwSameSlotCore.SlotOf(t, p.x, p.z);
+                    if (b != 0 && b != a) { MwLotPicks.sPicks++; return false; }
+                }
+            }
+            return SeeOrig(start, target, bIgnoreWindows);
+        }
+        public static bool SeeOrig(Vector3 start, ObjectGuid target, bool bIgnoreWindows) { return false; }  // stub: receives EA's body
     }
 
     // H3 (docs/049 §3.5, V-049-10): World.FindPlaceOnRoadOffScreen, the script wrapper of the native road search, returns the

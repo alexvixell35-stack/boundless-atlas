@@ -1528,3 +1528,25 @@ ratio of desired Sims, averaged over all slots).
 Boot line: `.., marine cap in, hot spots in`.
 
 build pkg=cb5b6e97; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
+
+## 42. MW-10 line of sight: no object is seen from another slot (2026-12-05)
+
+docs/049 §3.4 ray census, the `World_CanSeeObject 0x789DD0` row ("across slots the ray crosses the empty guard and reports
+'can see'"; fix: answer false when the objects are in different slots), and the MW-10 plan item `CanSeeObject` (G-565).
+
+**Read** [verified, decompiled; callers by IL scan]. `Sims3.SimIFace.World.CanSeeObject(Vector3 start, ObjectGuid target,
+bool bIgnoreWindows)` is a one-call wrapper of `gWorld.CanSeeObject` (14 bytes of IL with a call: none of the six inlined
+shapes). Script callers: `Sim.CanSeeObject` (vision cone first; a false tries the target's parent; used by reactions,
+`ReactionBroadcaster.GetInRadiusSims`, paparazzi, animal watching, view and meditate routes), `Sim.CouldSeeObject`, and
+`FirePit.ChairSlotCanSeeFirePit`. The other native site (route goal building, `0x75AC22`, s3 docs/105) does not go through
+the script; a route stays in its slot. ts3fixes swaps neither this method nor `ScriptCore.World.CanSeeObject`.
+
+**Hook.** `MwCanSeeHook` swaps the wrapper. With a live table it answers false when `start` and the target's position stand
+in two different slots (`MwSameSlotCore.SlotOf`). Either end in no slot, a target in an inventory, or a guid with no object:
+EA's answer. The start slot is tested first, so the object lookup runs only when the ray starts in a slot. One window: EA's
+body. The ts3fixes shadow worker has no `CanSeeObject` on its allow-list, so a worker path here aborts on EA's call
+already; the hook adds no new abort.
+
+Counter: `MwLotPicks.sPicks` per forced false. Boot line: `.., hot spots in, line of sight in`.
+
+build pkg=dc20165b; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
