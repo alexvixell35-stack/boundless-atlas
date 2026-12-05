@@ -12,7 +12,7 @@ Tags: **[verified]** = read in the code or run here; **[inferred]** = reasoned, 
 | # | Blocker | Status | Where |
 |---|---|---|---|
 | 1 | R-9 one-way strip builder | **plan built** for a slot's rectangle, proved equal to `R9Plan`. The builder itself (`R9One`, `R9Gate`) still plans the whole grid | `mwmaskcore.h` `StripPlan`, `InLeaving` |
-| 2 | a rectangle on every slide pass | **settled and gated**: one armed mask that the passes read. The item passes need no change. **The table passes read it since the second step (§13)**; the gate still arms the whole grid only, until the world-lot tree step exists (`Session` narrows the window since the third step, §14) | `mwmaskcore.h` `ArmVerdict`, `rebase-mask.inl`, `[MultiWindow] Mask` |
+| 2 | a rectangle on every slide pass | **settled and gated**: one armed mask that the passes read. The item passes need no change. **The table passes read it since the second step (§13)**; the gate still arms the whole grid only, until the world-lot tree step is whole (`Session` narrows the window since the third step, §14; the tree step's plan half since the fourth, §15) | `mwmaskcore.h` `ArmVerdict`, `rebase-mask.inl`, `[MultiWindow] Mask` |
 | 3 | terrain sub-grid rotation | **built**, proved equal to `Rotate` and `TtRot`. Not called by a pass yet | `mwmaskcore.h` `RotSub`, `Wrapped`, `Scale` |
 | 4 | per-cell site H | **built and wired**: site H subtracts the cell's extra. No table exists until a slot slides alone | `mwmaskcore.h` `ShiftAt` / `ShiftAdd` / `ShiftOf`, `rebase.cpp` `g_mkH`, `rebase-r7.inl` |
 | 5 | a `Busy` flag per slot | **built and wired** (controller, tracker task). Always "no single slot" today | `MwBudgetCore.cs` `BusySlot`, `Rebase.SlideSlot`, `MultiWindow.cs` |
@@ -171,7 +171,8 @@ head. FAIL on `RESULT FAIL`, `damaged`, `MISMATCH`.
 ## 11. What remains for MW-2
 
 In order; each step can ship behind `Mask` and lifts `-95` only when all are in. **Steps 2, 3, 4 and 6 were done in
-the second step (§13), step 1 in the third (§14); left are 5, 7 and the list of §14.4.**
+the second step (§13), step 1 in the third (§14), the plan half of step 5 in the fourth (§15); left are the apply
+half of 5, 7 and the list of §15.4.**
 
 1. `Session`: `win` from the armed rectangle; the gate check of the routing origin against the cell grid; and
    `IcWindow(0..3)` answering that same rectangle, which is what makes the script half follow (not built: with the
@@ -362,6 +363,8 @@ hook's other steps touch EA state (`MkHReset` itself is checked).
 
 ### 14.4 Still open (the arm gate keeps `-95` until 1 to 3 are in)
 
+**The plan half of item 1 was built in the fourth step (§15); the list as it stands now is §15.4.**
+
 1. `UhApply` in pass Rt: the world-lot tree, footprint polygons, lot entries (docs/049 §6.1), with `UhTreePlan`'s
    window. Not started; the largest piece.
 2. The script half (§11 step 7): who arms, the slide driver per slot, the strip-pending part of Busy, the sidecar
@@ -400,3 +403,107 @@ None new can run: no part of the grid can be armed. M1 to M5 of §10 stand on th
 holds no `mask: slot .. slides alone` line and no `RESULT REFUSED mask-` line, and `window: shift` moves as on
 `8f8713d`. When `-95` goes: a slot's slide with `TerrainSlide=0` (`mask-needs-terrain`); after a slot's slide that
 passed, a whole-window slide (`mask-slot-moved`), and the same once the slot slid back (passes).
+
+## 15. Fourth step (2026-12-05): the world-lot tree of a slot's slide, the plan half
+
+Item 1 of §14.4, one commit on `4d2b4c7` (pushed): `fd14afd`, not pushed. Still build only. The arm gate is unchanged
+(`-95`). **The item is not finished: this is the plan half** (the coordinator's cut for a piece too big for one
+pass). What is left is §15.4.
+
+### 15.1 Built
+
+- **The step as planned values** (`mwm::TreeGeoOf`, `mwm::TreePlan` in `mwmaskcore.h`; `UhTreeMask` in
+  `rebase-uh.inl`). The tree, its origin and its side stand, so the other slots' content stands. The slot's subtrees of
+  256 m (depth d = log2(root side / 256)) move by the step: each child slot of a depth d - 1 parent that changes, and
+  the parent link of each moved subtree root that is an internal node, becomes one `UhVal` (as it is, after the
+  step). The existing writer does the rest: `UhApply` compares every value before it writes one, `UhVerify` checks
+  the end values, `UhUndo` and a round trip's way back write the gate values. No allocation in the tree, no EA call.
+- **`UhGate`** with a mask for part of the grid calls `UhTreeMask` in place of `UhTreePlan` (which moves the origin,
+  that is every slot), and `UhPolys` gets the slot's window: a footprint level whose bounds have their centre outside
+  it stands. The lot entries already tested the window.
+- **Which cells move.** `in`: the tree cells wholly inside the slot. `touch`: the tree cells that reach into it. They
+  differ when the tree's lattice is offset from the cell grid (the tree's min is `floor(rect - c)`, -1 on a world
+  from 0, and UH-1 moves it with every whole-window slide). The cells between cross the slot's edge.
+- **Refused, by name** (`RESULT REFUSED ..`, nothing written):
+
+| Reason | When | Counted in the `UH-1 mask:` line |
+|---|---|---|
+| `mw-tree-shape` | c is not 1, the root side is not 256 x 2^d with d >= 1, a node of an unknown kind or another vtable on the path, an internal subtree root whose `+0x08` is not the node above it | - |
+| `mw-tree-high-entries` | a cell of the slot lies under a leaf above depth d (an entry that covers 512 m or more) | `mwTreeHighEntries`: cells, not entries |
+| `mw-tree-edge-occupied` | a cell across the slot's edge holds a subtree | cells |
+| `mw-tree-leaving-occupied` | a subtree's place after the step is not the slot's | cells |
+| `mw-tree-parent-missing` | a subtree moves under a depth d - 1 parent that does not exist | parents |
+| `mw-tree-parent-emptied` | a parent is left with four empty children | parents |
+
+New log lines (2): `UH-1 mask: slot N, tree ..` per tree at the gate, and `UH-1 mask counters at ..` at world quit
+(only once a slot slid alone).
+
+### 15.2 Found on the way
+
+- **A leaf has no parent link** [the leaf layout is verified in s3 docs/98 §3.1; not read again in the binary].
+  docs/049 §6.1 and docs/022 §8.7.8 item 1 both said the step rewrites "the parent link `+0x08` of each moved subtree
+  root". A leaf keeps its entry list at `+0x08`: written there, the link would destroy the list. Both places are
+  corrected; the plan writes `+0x08` for internal roots only, and a mutant that writes it for a leaf is caught.
+  No code had the fault: UH-1 never wrote a parent link.
+- **`UhTreePlan` got the slot's window since §14** (the open line of §14.2): with a mask it is not called any more.
+- **Still against the whole table**: the three chunk range nets of UH-3 (`uh3-anchor-dropped`, `uh3-portal-dropped`,
+  `uh3-edge-key-dropped`) test the routing table's bounds, not the slot's chunk rectangle. Open (§15.4).
+
+### 15.3 Proof
+
+- **Nothing armed, or the whole grid.** Every new line sits behind `MkPart()`: `UhGate` calls `UhTreePlan` and passes
+  no window to `UhPolys`, as before. The forced-rectangle run (run 5) does not reach the tree code (it forces the
+  table passes, not `MkPart()`); it passes with the new checks in it, 1132 of 1132, five runs. One asi check runs
+  the same gate call on the same nodes without a mask: the origin moves, no node is written, every footprint moves.
+- **Pure core**: `test-mwmask` 80 checks (was 55), 78 / 78 mutants (was 51): 27 on the tree. Directed two-slot cases
+  (8 x 8 cells, two slots of 4 x 8): a step across two parents with one internal and three leaf roots, the east
+  slot alone, a step south, each refusal; and 400 random trees, slots, offsets and steps: 81 plans go and move
+  something, each checked cell by cell against the map before (the slot's cells hold what stood one step before,
+  every other cell is as before, every internal root points at the node above it, no leaf's list is written) and
+  written back to the same bytes; 61 need a parent made, 20 leave one empty.
+- **Glue** (asi self-check, 8 new checks: 1124 to 1132), a two-slot fake through `UhGate`, `UhApply`, `UhVerify`
+  and `UhUndo`: the west slot's step (7 values, the east nodes and footprint stand), the east slot's (its subtree and
+  its footprint polygon), the rollback, four refusals by name. Glue mutants built by hand: three mutations in two copies of `native/atlas`, each failed checks written for it. Build D: the polygon filter inverted and the plan's refusal ignored (4 checks, among them the gate's count and the refusals by name). Build E: `UhGate` calling `UhTreePlan` under a mask (4 checks).
+
+### 15.4 Still open (the arm gate keeps `-95` until 1 to 4 are in)
+
+1. **The apply half of the tree step.** Make a missing depth d - 1 parent (and the nodes above it) with EA's node
+   maker on the split path, `0x628B70` [inferred name; its arguments and allocator are not read], and collapse a
+   parent left empty as EA's insert does (the release `0x664CE0`). Then the two refusals `mw-tree-parent-missing` and
+   `mw-tree-parent-emptied` go. Until then most real steps are refused (the random run: 81 go, 81 not). The planned
+   values stay as they are: only the cases the plan refuses today need the calls. A parent left empty may be harmless
+   (EA's walk reads a null child as empty space) [inferred, not relied on].
+2. **Entries above the 256 m level** (`mw-tree-high-entries`): docs/049 §6.1 re-inserts such a footprint with EA's
+   per-object re-make `0x8334A0`. Not built; none is expected on the world lot [inferred, docs/049].
+3. **The script half** (§14.4 item 2, unchanged). New for it: which cells must be empty before a slot's step. The
+   plan refuses a subtree in a cell whose place after the step is not the slot's, and with an offset lattice the
+   last tree cell of the slot holds the last metre of the column before the guard: the cut must empty it.
+4. **The guard** (§14.4 item 3, unchanged).
+5. UH-3's three chunk range nets against the slot's chunk rectangle (§15.2).
+6. Cached search cells: s3 docs/98 §3.2 keys a cell by (ix, iz, depth) with the node's pointer. A slot's step moves
+   subtrees to other indices. UH-1's half-root step does the same to every cell and passes its jobs after EA's pin /
+   unpin flush [inferred: the flush drops them; settle with a route across a slot after its slide].
+7. Not read for the mask (§14.4 item 4, unchanged), `SeamRestore` (item 5), `Session` on a fake world (item 6).
+8. `uh2-fp-shared` refuses a one-way slide for a shared footprint of any slot, not only the sliding one.
+
+### 15.5 Gates of this step
+
+Run at the code head `fd14afd` with `S3M_ROOT` = an s3 checkout at `afda8177`. The game was not started.
+
+| Gate | Result |
+|---|---|
+| native `native/atlas/build.cmd` (/W4 /WX), managed `node tools/build-mod.ts` | built |
+| `tools/selftest/*` (25 with a `run.ts`, and `readable`) | all PASS (25 exit 0); mwmask 80 checks and 78 / 78 mutants; the others as before |
+| `native/atlas/test-*` (8) | PASS (mwmask 80, longroute 121; `S3M_ROOT` set) |
+| asi rebase self-check | PASS 1132 (was 1124), five runs |
+| asi meta scope | PASS, 15 self-checks, 1453 guarded globals (was 1438: three counters in five runs), 0 leaks |
+| asi multi-window | PASS 18 + isolate 24 |
+| `icall-guard-check`, `selfcheck-standdown-check` (11 sites), `swap-target-check` (1043 targets) | PASS |
+| `log-formats diff` against `4d2b4c7` | +2 added (§15.1), 0 removed, 0 changed |
+| queue rules | 2080 scanned, 0 break |
+
+### 15.6 Game jobs
+
+None new can run: no part of the grid can be armed. M1 to M5 of §10 stand on this head, with the lines of §14.6;
+add: no `UH-1 mask` line in M1 and M2. When `-95` goes: a slot's slide on a world with `WorldLotTree=1`, the
+`UH-1 mask:` line per tree with its counts, then a route across the slot (item 6 of §15.4).
