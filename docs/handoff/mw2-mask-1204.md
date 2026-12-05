@@ -976,7 +976,7 @@ docs/049 §3.5 lists the LotManager picks as H1. The two with the most callers t
 | `LotManager.GetFarthestLot(Lot, Sim, bool)` | 22 (abduction, travel, boarding school, police drive-off) | almost always another slot |
 | `LotManager.GetNearestLot(Vector3, List<Lot>, bool)` | 12 | when the slot has no lot closer in EA space |
 
-`MwLotPicks.cs`: `[MultiWindow] SameSlot=1` (default 0) installs both swaps at script load (`FreezeSwap`, the
+`MwLotPicks.cs`: `[MultiWindow] SameSlot=1` (default 0) installs both swaps at app startup (`FreezeSwap`, the
 ts3fixes mechanism). While `MultiWindowSlots` has no table, fewer than two slots, or no masked slide has moved
 content, each hook calls EA's body unchanged, so a one-window town is unchanged. Otherwise:
 
@@ -991,10 +991,12 @@ content, each hook calls EA's body unchanged, so a one-window town is unchanged.
 - Counted on the world-quit line: `atlas:mw sameslot quit .. lotPicks=N lotPicksNone=M (picks hooks nearest in,
   farthest in)`; `atlas:mw picks hooks ..` at boot names a refused swap.
 
-**Chain with s3.** ts3fixes swaps both methods (`NearestLot.cs` nearestlotlazy, `CandidateLoops.cs` farthestsorted).
-Whichever mod swaps last runs first. With Atlas outside, ts3fixes' bodies answer while no slot has moved. With
-ts3fixes outside and its switch on, its body answers and does not call ours: the slot filter is bypassed. Not
-read in a game yet.
+**Chain with s3.** ts3fixes swaps both methods from its Instantiator constructor (`NearestLot.cs` nearestlotlazy,
+default on, never calls EA's body; `CandidateLoops.cs` farthestsorted, default off). The last swap is the outer body.
+With ts3fixes outside, nearestlotlazy answers and the slot filter is bypassed; so the H1 swaps go in at app startup
+(`World.OnStartupApp`, `MwLotPicks.BootLate`), after every script-load swap. Atlas outside: ts3fixes' bodies answer
+while no slot has moved (they are the hooks' Orig); once one has, the Atlas loop answers (distance first as well).
+A method already compiled at app startup is refused and named on the boot line. Not read in a game yet.
 
 | Check | Result |
 |---|---|

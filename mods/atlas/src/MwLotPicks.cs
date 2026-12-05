@@ -2,7 +2,10 @@
 // GetFarthestLot(Lot, Sim, bool), the bodies every shorter overload calls, take only lots in the reference's slot.
 // Farthest lot has 22 callers (abduction, travel, boarding school, police drive-off) and in a multi-window world picks a
 // lot of another slot almost every time; nearest lot (12 callers) does when its own slot has none closer in EA space.
-// [MultiWindow] SameSlot=1 (default 0) installs both swaps at script load. They pick as EA does, by calling EA's body,
+// [MultiWindow] SameSlot=1 (default 0) installs both swaps at app startup (PagedLots: World.OnStartupApp), after every
+// script-load swap: s3 ts3fixes swaps both methods from its Instantiator constructor (nearestlotlazy, default on, never
+// calls EA's body; farthestsorted), and FreezeSwap's last swap is the outer body. Atlas outer filters in every state and
+// calls ts3fixes' body as its "Orig"; ts3fixes outer would bypass the filter. They pick as EA does, by calling that body,
 // while MultiWindowSlots has no table, fewer than two slots, or no masked slide has moved content (MwSameSlotCore rules),
 // so a one-window town is unchanged. Otherwise the same loop as EA's runs over the lots for which
 // MwSameSlotCore.InSameSlot(reference, lot centre) holds (a lot belongs to the slot of its centre, as the pager says).

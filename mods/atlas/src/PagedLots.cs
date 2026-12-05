@@ -130,7 +130,6 @@ namespace Atlas
             Step("script load", "fardesc", delegate { FarDesc.Boot(); });  // [FarDesc] Enable (FarDesc.cs, docs/045): by-id swaps go in here, before the game compiles the methods
             World.OnStartupAppEventHandler += delegate { AtlasNative.Stage = "startup-app"; };
             World.OnWorldLoadStartedEventHandler += delegate { AtlasNative.Stage = "load-start"; };
-            Step("script load", "mw picks", delegate { MwLotPicks.Boot(); });  // [MultiWindow] SameSlot (MwLotPicks.cs, docs/049 §3.5 H1): swaps before the game compiles the methods
             World.OnStartupAppEventHandler += delegate { Freeze.BootLate(); FarDesc.BootLate(); MwLotPicks.BootLate(); };
             World.OnStartupAppEventHandler += delegate { try { AtlasNative.Pump("startup-app"); } catch (Exception) { } }; // boots waiting for registration (docs/031 §16.2)
             // second start path (docs/052 §4.1): armed from other events than load finished, and by the harness's State read
