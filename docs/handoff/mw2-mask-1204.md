@@ -791,7 +791,7 @@ the job's report (it settles the inferred row of §16.1).
 7. A 512 m slot (2 cells) never triggers the driver: `SlideDriveCore.EdgeOf` caps the trigger at half the window
    less one cell, which is 0 [verified, read]. The cut must give a slot at least 3 cells, or the rule a new case. **Done (§60): the rule has a new case.**
 8. `StripBackground` is still not read for the mask (§14.4 item 4). The script half only keeps the slot's mask
-   armed and its window held while its strip pends.
+   armed and its window held while its strip pends. **Read (§61): sound while every mask change goes through `Rebase.ArmSlot`.**
 9. Items 5 to 9 of §16.5, unchanged.
 
 ### 17.6 Gates of this step
@@ -2096,3 +2096,27 @@ window). This only lets a 512 m slot be driven at all.
 **Checks.** slidedrive self-check PASS (61): the two-cell edge, a boundary check (step at 64 m, none at 65 m, none
 back from 320 m), and the sweep over 512 m and 768 m windows too (cells, inside, toward the centre, no step back).
 Mutants run by hand: without the case, and with a half-cell trigger, both fail. Package builds. Not run in a game.
+
+## 61. The background strip under a slot's mask: read (2026-12-05)
+
+§17.5 item 8. `rebase-strip-bg.inl` read against the mask [verified, read]:
+
+- **Same code as the gate.** The background slices run `R9BuildSome` over `g_r9`, then `R9Finish`, the function the
+  gate's own strip step (`R9Step`) calls. `g_r9` comes from `R9Plan`, which takes the armed rectangle's strip
+  (`MkTab`, `mwm::StripPlan`). `R9Check` (`InLeaving`) and `SeaStep` read the mask when they run, not at the commit.
+- **So the mask must not change while the strip pends.** Native `AtlasRebaseMask` has no guard of its own: slot 0
+  or another slot would be taken at once, and the later slices would check and rebuild the sea for the wrong rectangle.
+- **The script half holds it.** Every mask change goes through `Rebase.ArmSlot` (`MwArmCore.Refusal` with `StripSlot`)
+  or `rebase mask off`; both refuse while `StripSlot` is not 0. `StripSlot` is `sStripSlot` (set right after a slot's
+  native PASS) while `RebaseNative.Window(17)` = `g_sbTileN` (cells not terrain-ready) is above 0. A failed strip leaves
+  its tiles pending, so the mask stays armed in a damaged session (saves are blocked there anyway). World quit clears
+  both sides (`StripBgQuit` sets `g_sbTileN` 0, `ForgetTypes` sets `sStripSlot` 0).
+- **The scratch height records** cover the TD slots of `g_r9`'s cells, so only the slot's own entered cells.
+- **Costs, not errors.** `AtlasRebaseStripWait` holds every P1 page-in, the next slide, the window save and
+  striphash until the strip is built, whichever slot asks. A slot's 2048 m fog tile (`StripFogMark`) can cover other
+  slots' cells, so the crossing gate there waits for the strip too.
+- **Shortcut kept.** No native guard was added. MW-7's cut, the one new caller planned, arms through `ArmSlot`. A
+  caller that bypasses it would need a native refusal that keeps the armed mask, not the usual "refusal leaves
+  nothing armed".
+
+Docs only. Not run in a game: the arm gate still keeps `-95`.
