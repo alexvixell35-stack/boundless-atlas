@@ -347,6 +347,17 @@ static bool SameSlotHeld(float ax, float az, float bx, float bz) {
   }
   return !any;
 }
+// MW-10 ray clip (multiwindow.cpp): the rectangle (x0, z0, x1, z1) of the slot holding (x, z) in a fresh table of two
+// slots or more; false otherwise (stale or small table, a NaN, no slot holds the point). Any thread.
+bool AtlasLrSlotRect(float x, float z, float* out) {
+  if (_isnan(x) || _isnan(z) || GetTickCount() - (DWORD)g_slotsAt > kSlotsFreshMs) return false;
+  bool found = false;
+  AcquireSRWLockShared(&g_slotsLock);
+  for (int i = 0; g_slotsN >= 2 && i < g_slotsN && !found; i++)
+    if (SlotHas(g_slots + 4 * i, x, z)) { memcpy(out, g_slots + 4 * i, sizeof(float) * 4); found = true; }
+  ReleaseSRWLockShared(&g_slotsLock);
+  return found;
+}
 // lock held: true when no start point shares a slot with the goal (no start point: false)
 static bool OtherSlotHeld(const BYTE* sb, const BYTE* se, float gx, float gz) {
   if (!sb || se <= sb) return false;

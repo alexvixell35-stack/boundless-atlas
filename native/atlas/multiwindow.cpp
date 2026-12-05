@@ -5,12 +5,14 @@
 //   Atlas.MultiWindowNative::FreeMB()       -> largest free block of the process's user range in MB
 //   Atlas.MultiWindowNative::CommitMB()     -> private commit of the process in MB, -1 unknown (MW-5: growth since load)
 //   Atlas.MultiWindowNative::Isolate(float x0, float z0, float x1, float z1, int on) -> the camera slot's live rectangle for the
-//     MW-6 hooks; 1 when they are installed. IsoCount(int site) -> what site 0..4 skipped so far; 5 -> installed
+//     MW-6 hooks; 1 when they are installed. IsoCount(int site) -> what site 0..4 skipped so far; 5 -> installed;
+//     7 -> MW-10 segment rays clipped so far; 8 -> the MW-10 ray clip installed
 //   Atlas.MultiWindowNative::SlotsLen(string key) / SlotsChar(int) / SlotsWrite(string key, string text) -> the MW-8 sidecar
 //     <Documents>\Electronic Arts\The Sims 3\ts3native\atlas\<key>.slots.jsonl (never in the .sims3), as freeze.cpp's place file
 // Registered whatever the switches say (Track defaults to 0: the script half then starts nothing). The only file written
 // is the slots sidecar, and only with [MultiWindow] Sidecar=1. The only code patched is MW-6's five hook sites, and only
-// with [MultiWindow] Isolate=1 (through the patch registry, after its self-check and every shape matched).
+// with [MultiWindow] Isolate=1, and MW-10's segment ray entry, only with [MultiWindow] RayClip=1 and SameSlot=1 (each
+// through the patch registry, after its self-check and every shape matched).
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #define PSAPI_VERSION 2   // GetProcessMemoryInfo from kernel32 (K32GetProcessMemoryInfo): no psapi.lib
@@ -432,7 +434,156 @@ static int __cdecl IcMwIsolate(float x0, float z0, float x1, float z1, int on) {
   MwIsoSet(x0, z0, x1, z1, on);
   return 1;
 }
-static int __cdecl IcMwIsoCount(int site) { return site >= 0 && site < 5 ? (int)g_mwIsoCulled[site] : site == 5 ? (g_mwIsoInstalled ? 1 : 0) : -1; }
+// ---- MW-10: segment rays end in the slot of their start (docs/049 §3.4 ray census, G-565) ----
+// PhysicsWorld_RayCastSegment 0x686FD0 (thiscall: from*, to*, type, hit*, flag; ret 0x14; from and to 16-byte aligned) has
+// 28 direct call sites: camera collision and target rays (1000 m), mouse picks, build tools, line of sight, audio, sky.
+// Under a moved mask the slots lie side by side, so a long ray crosses the guard and can hit another slot's terrain or
+// objects. [MultiWindow] RayClip=1 (default 0; needs SameSlot=1, whose table it reads: longroute.cpp AtlasLrSlotRect)
+// hooks the entry: when the fresh slot table holds the start and the end lies past that slot's edge, the end moves
+// along the segment to the edge. A ray inside one slot, or starting in no slot, is unchanged. EA casts along the unit
+// direction and keeps the nearest hit only when it is nearer than the end (hit+0 = its distance over the segment's
+// length, below 1), so a hit inside the slot is the same either way and one past the edge becomes a miss; after a hit
+// the fraction is scaled back to the caller's segment. Line of sight needs more than the clip (a clipped ray finds no
+// blocker and answers "visible"): the script half's MwCanSeeHook answers it.
+static volatile LONG g_mwRayClips;
+static bool g_mwRayInstalled;
+bool AtlasLrSlotRect(float x, float z, float* out);   // longroute.cpp
+void AtlasLrSlotsSet(const float* r, int n);           // longroute.cpp (the self-check's two-slot table)
+
+// the factor in [0, 1] that ends the segment f -> t at the edge of rect r (x0, z0, x1, z1) holding f; 1 = unchanged (an
+// end inside or on the edge, a NaN)
+static float MwRayCut(const float* r, const float* f, const float* t) {
+  float k = 1.0f;
+  const float dx = t[0] - f[0], dz = t[2] - f[2];
+  if (dx > 0 && t[0] > r[2]) { const float c = (r[2] - f[0]) / dx; if (c < k) k = c; }
+  else if (dx < 0 && t[0] < r[0]) { const float c = (r[0] - f[0]) / dx; if (c < k) k = c; }
+  if (dz > 0 && t[2] > r[3]) { const float c = (r[3] - f[2]) / dz; if (c < k) k = c; }
+  else if (dz < 0 && t[2] < r[1]) { const float c = (r[1] - f[2]) / dz; if (c < k) k = c; }
+  return k > 0 ? k : 0;
+}
+
+// EA's entry as a function: the displaced prologue, then its body. Called as fastcall, which is thiscall plus edx (EA
+// does not read edx before it sets it); EA's ret 0x14 pops the five stack arguments.
+typedef bool (__fastcall* MwRayFn)(void* world, void* edx, const float* from, const float* to, int type, float* hit, int flag);
+static __declspec(naked) void MwRayEa() {
+  __asm push ebp
+  __asm mov ebp, esp
+  __asm and esp, 0FFFFFFF0h
+  __asm push 0x00686FD6
+  __asm ret
+}
+static MwRayFn g_mwRayEa = (MwRayFn)(void*)MwRayEa;   // the self-check puts a stand-in here for one test
+static bool __fastcall MwRayHook(void* world, void* edx, const float* from, const float* to, int type, float* hit, int flag) {
+  float r[4];
+  const float k = from && to && AtlasLrSlotRect(from[0], from[2], r) ? MwRayCut(r, from, to) : 1.0f;
+  if (!(k < 1.0f)) return g_mwRayEa(world, edx, from, to, type, hit, flag);
+  __declspec(align(16)) float c[4] = { from[0] + (to[0] - from[0]) * k, from[1] + (to[1] - from[1]) * k, from[2] + (to[2] - from[2]) * k, to[3] };
+  InterlockedIncrement(&g_mwRayClips);
+  const bool h = g_mwRayEa(world, edx, from, c, type, hit, flag);
+  if (h && hit) hit[0] *= k;
+  return h;
+}
+static const MwHook kMwRayHook = { "segment ray entry 0x686FD0", 0x00686FD0, 6, 0xE9, { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 }, (void*)MwRayHook };
+static const MwShape kMwRayShapes[] = {
+  { "segment ray body 0x686FD6", 0x00686FD6, 3, { 0x83, 0xEC, 0x60 } },
+  { "segment ray from and to loads 0x686FE4", 0x00686FE4, 8, { 0x8B, 0x4D, 0x08, 0x0F, 0x28, 0x01, 0x8B, 0x4D } },
+  { "segment ray fraction store 0x6870EC", 0x006870EC, 4, { 0xF3, 0x0F, 0x11, 0x00 } },
+  { "segment ray hit return 0x68711B", 0x0068711B, 8, { 0xB0, 0x01, 0x8B, 0xE5, 0x5D, 0xC2, 0x14, 0x00 } } };
+
+static int g_rayFakeN; static const float* g_rayFakeTo; static int g_rayFakeArgs;
+static bool __fastcall MwRayFake(void* world, void*, const float* from, const float* to, int type, float* hit, int flag) {
+  g_rayFakeN++; g_rayFakeTo = to;
+  g_rayFakeArgs = world == (void*)0x1234 && from && type == 0x10 && flag == 0x77 ? 1 : 0;
+  hit[0] = 0.5f;
+  return true;
+}
+// no game needed: at install before the hook is written, and in rundll32 atlas.asi,AtlasSelfCheckMultiWindow. full: also
+// the hook against a stand-in for EA with a two-slot table (rundll32 only: the table is the live one)
+static bool MwRaySelfCheck(bool full) {
+  int checks = 0, fails = 0;
+#define RAY_CHECK(c, what) do { checks++; if (!(c)) { fails++; MwLog("atlas:mw rayclip self-check FAIL %s", what); } } while (0)
+  const float r[4] = { 100, 200, 300, 400 };
+  const float f[4] = { 200, 5, 300, 0 };
+  float t[4] = { 250, 50, 350, 0 };
+  RAY_CHECK(MwRayCut(r, f, t) == 1.0f, "an end inside the slot is unchanged");
+  t[0] = 300; t[2] = 400;
+  RAY_CHECK(MwRayCut(r, f, t) == 1.0f, "an end on the high edges is unchanged");
+  t[0] = 600; t[2] = 300;
+  RAY_CHECK(MwRayCut(r, f, t) == 0.25f, "past x1: cut at x1");
+  t[0] = 200; t[2] = 100;
+  RAY_CHECK(MwRayCut(r, f, t) == 0.5f, "past z0: cut at z0");
+  t[0] = 0; t[2] = 700;
+  RAY_CHECK(MwRayCut(r, f, t) == 0.25f, "past x0 (0.5) and z1 (0.25): the nearer edge cuts");
+  const float e[4] = { 300, 0, 300, 0 }; t[0] = 400; t[2] = 300;
+  RAY_CHECK(MwRayCut(r, e, t) == 0.0f, "a start on the high edge going out: factor 0 (EA answers its own no-length miss)");
+  const DWORD nanBits = 0x7FC00000; float nan; memcpy(&nan, &nanBits, 4);
+  t[0] = nan; t[2] = 300;
+  RAY_CHECK(MwRayCut(r, f, t) == 1.0f, "a NaN end is unchanged");
+  BYTE buf[16], put[10];
+  memcpy(buf, kMwRayHook.want, kMwRayHook.len);
+  MwHookBytes(&kMwRayHook, buf, put);
+  bool hk = !MwPoke(buf, put, kMwRayHook.len) && buf[0] == 0xE9 && buf[5] == 0x90
+            && (DWORD)(DWORD_PTR)buf + 5 + *(DWORD*)(buf + 1) == (DWORD)(DWORD_PTR)MwRayHook;
+  hk = hk && !MwPoke(buf, kMwRayHook.want, kMwRayHook.len) && !memcmp(buf, kMwRayHook.want, kMwRayHook.len);
+  RAY_CHECK(hk, "hook bytes: a jmp rel32 to the hook, one no-op after, and the roll-back restores EA's bytes");
+  if (full) {
+    const MwRayFn ea0 = g_mwRayEa; const LONG n0 = g_mwRayClips;
+    g_mwRayEa = MwRayFake;
+    const float two[8] = { 0, 0, 512, 512, 768, 0, 1280, 512 };
+    AtlasLrSlotsSet(two, 2);
+    __declspec(align(16)) float a[4] = { 256, 10, 256, 1 }, b[4] = { 1280, 10, 256, 1 };
+    float hit[16] = { 0 };
+    g_rayFakeN = 0;
+    bool h = MwRayHook((void*)0x1234, NULL, a, b, 0x10, hit, 0x77);
+    const float* c = g_rayFakeTo;
+    RAY_CHECK(h && g_rayFakeN == 1 && g_rayFakeArgs == 1 && c != b && ((DWORD_PTR)c & 15) == 0 && c[0] == 512 && c[1] == 10 && c[2] == 256 && c[3] == 1,
+              "a ray leaving its slot: EA gets an aligned copy that ends on the slot's edge, the other arguments as given");
+    RAY_CHECK(hit[0] == 0.125f && g_mwRayClips == n0 + 1, "the hit fraction is scaled back to the caller's segment (0.5 of a quarter), one clip counted");
+    b[0] = 400; g_rayFakeN = 0;
+    h = MwRayHook((void*)0x1234, NULL, a, b, 0x10, hit, 0x77);
+    RAY_CHECK(h && g_rayFakeN == 1 && g_rayFakeTo == b && hit[0] == 0.5f, "a ray inside its slot: EA gets the caller's end and fraction");
+    a[0] = 600; b[0] = 1000; g_rayFakeN = 0;
+    h = MwRayHook((void*)0x1234, NULL, a, b, 0x10, hit, 0x77);
+    RAY_CHECK(h && g_rayFakeTo == b, "a start in no slot (the guard): unchanged");
+    AtlasLrSlotsSet(NULL, 0);
+    a[0] = 256; g_rayFakeN = 0;
+    h = MwRayHook((void*)0x1234, NULL, a, b, 0x10, hit, 0x77);
+    RAY_CHECK(h && g_rayFakeTo == b, "no slot table: unchanged");
+    g_mwRayEa = ea0; g_mwRayClips = n0;
+  }
+#undef RAY_CHECK
+  MwLog("atlas:mw rayclip self-check %s (%d checks, %d failed)", fails ? "FAIL" : "PASS", checks, fails);
+  return fails == 0;
+}
+
+// Patch registry install (atlas.cpp): the one hook after its self-check and every shape matched. false = nothing written.
+static bool MwRayInstall() {
+  wchar_t ini[MAX_PATH]; _snwprintf(ini, MAX_PATH, L"%satlas.ini", g_mwDir); ini[MAX_PATH - 1] = 0;
+  const int on = (int)GetPrivateProfileIntW(L"MultiWindow", L"RayClip", 0, ini), same = (int)GetPrivateProfileIntW(L"MultiWindow", L"SameSlot", 0, ini);
+  if (on != 1) return false;
+  if (same != 1) { MwLog("atlas:mw rayclip SKIP SameSlot=%d: the slot table it reads is only kept with SameSlot=1; no hook written", same); return false; }
+  if (!MwSteam167()) { MwLog("atlas:mw rayclip SKIP not-steam-1.67: no hook written"); return false; }
+  if (!MwRaySelfCheck(false)) { MwLog("atlas:mw rayclip SKIP self-check failed: no hook written"); return false; }
+  bool ok = AtlasReadable(kMwRayHook.addr, kMwRayHook.len) && !memcmp((void*)(DWORD_PTR)kMwRayHook.addr, kMwRayHook.want, kMwRayHook.len);
+  if (!ok) MwLog("atlas:mw rayclip shape-mismatch %s", kMwRayHook.name);
+  for (int i = 0; i < (int)(sizeof kMwRayShapes / sizeof kMwRayShapes[0]); i++)
+    if (!AtlasReadable(kMwRayShapes[i].addr, kMwRayShapes[i].len) || memcmp((void*)(DWORD_PTR)kMwRayShapes[i].addr, kMwRayShapes[i].want, kMwRayShapes[i].len)) { ok = false; MwLog("atlas:mw rayclip shape-mismatch %s", kMwRayShapes[i].name); }
+  if (!ok) { MwLog("atlas:mw rayclip SKIP shape mismatch: no hook written"); return false; }
+  BYTE put[10]; BYTE* at = (BYTE*)(DWORD_PTR)kMwRayHook.addr;
+  MwHookBytes(&kMwRayHook, at, put);
+  const char* why = MwPoke(at, put, kMwRayHook.len);
+  if (why) { MwLog("atlas:mw rayclip FAULT step=install %s: rolling back", why); MwPoke(at, kMwRayHook.want, kMwRayHook.len); return false; }
+  g_mwRayInstalled = true;
+  MwLog("atlas:mw rayclip installed: segment ray entry 0x686FD0, %d shapes; acts while the SameSlot table holds two slots or more",
+        (int)(sizeof kMwRayShapes / sizeof kMwRayShapes[0]));
+  return true;
+}
+
+// 0..4: what MW-6 site skipped so far; 5: MW-6 installed; 7: MW-10 rays clipped so far; 8: MW-10 ray clip installed
+static int __cdecl IcMwIsoCount(int site) {
+  return site >= 0 && site < 5 ? (int)g_mwIsoCulled[site] : site == 5 ? (g_mwIsoInstalled ? 1 : 0)
+       : site == 7 ? (int)g_mwRayClips : site == 8 ? (g_mwRayInstalled ? 1 : 0) : -1;
+}
 
 // ---- MW-8: the slots sidecar file ----
 bool AtlasSidecarDir(wchar_t* out);   // seedsims.cpp: <Documents>\Electronic Arts\The Sims 3\ts3native\atlas\ (trailing \)
@@ -583,7 +734,7 @@ static void MwSelfCheck() {
   MwLog("atlas:mw self-check %s (%d checks, %d failed)", fails ? "FAIL" : "PASS", checks, fails);
 }
 #pragma comment(linker, "/EXPORT:AtlasSelfCheckMultiWindow=_AtlasSelfCheckMultiWindow@16")
-extern "C" void CALLBACK AtlasSelfCheckMultiWindow(HWND, HINSTANCE, LPSTR, int) { MwIsoSelfCheck(); MwSelfCheck(); }
+extern "C" void CALLBACK AtlasSelfCheckMultiWindow(HWND, HINSTANCE, LPSTR, int) { MwIsoSelfCheck(); MwRaySelfCheck(true); MwSelfCheck(); }
 
 // Runs before DllMain; the thread starts after the loader lock is released (as houseboat.cpp). Not a registry boot.
 static struct MwStarter {
@@ -597,7 +748,7 @@ static struct MwStarter {
     // MW-6 changes game code, so it goes through the patch registry; only inside the game exe (rundll32 runs the self-check)
     wchar_t exe[MAX_PATH] = L""; GetModuleFileNameW(NULL, exe, MAX_PATH);
     const wchar_t* base = wcsrchr(exe, L'\\'); base = base ? base + 1 : exe;
-    if (!_wcsicmp(base, L"TS3W.exe")) AtlasPatchRegister("multiwindow-isolate", MwIsoInstall);
+    if (!_wcsicmp(base, L"TS3W.exe")) { AtlasPatchRegister("multiwindow-isolate", MwIsoInstall); AtlasPatchRegister("multiwindow-rayclip", MwRayInstall); }
     HANDLE t = AtlasIcBoot(MwBoot);
     if (t) CloseHandle(t);
   }

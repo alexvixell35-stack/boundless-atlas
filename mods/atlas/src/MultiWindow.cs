@@ -198,8 +198,15 @@ namespace Atlas
                 Say("atlas:mw pager quit loads=" + t.mPage.Loads + " drops=" + t.mPage.Drops + " lots=" + t.mPage.LotsLoaded + " lotsDropped=" + t.mPage.LotsDropped
                     + " worldObjs=" + t.mPage.WorldObjsLoaded + " loaded=" + t.mPage.Loaded.Count + " queue=" + t.mPage.Queue.Count);
             MultiWindowSlots.sTable = null;
+            string rays = "";   // MW-10 native ray clip ([MultiWindow] RayClip=1): rays ended at their slot's edge
+            try
+            {
+                if (AtlasNative.Has(AtlasNative.kMultiWindow))   // never call a missing internal call (icall-guard-check)
+                    rays = MultiWindowNative.IsoCount(8) == 1 ? " rayClips=" + MultiWindowNative.IsoCount(7) : " rayClip=off";
+            }
+            catch (Exception) { }
             if (t.mSameSlot) Say("atlas:mw sameslot quit asked=" + MultiWindowSlots.sAsked + " no=" + MultiWindowSlots.sNo + " slots=" + t.mTableN
-                + " lotPicks=" + MwLotPicks.sPicks + " lotPicksNone=" + MwLotPicks.sNone + " (picks hooks " + MwLotPicks.sState + ")");
+                + " lotPicks=" + MwLotPicks.sPicks + " lotPicksNone=" + MwLotPicks.sNone + rays + " (picks hooks " + MwLotPicks.sState + ")");
             if (t.mIsolate)
             {
                 t.IsolateOff("world quit");

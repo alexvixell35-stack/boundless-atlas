@@ -1550,3 +1550,37 @@ already; the hook adds no new abort.
 Counter: `MwLotPicks.sPicks` per forced false. Boot line: `.., hot spots in, line of sight in`.
 
 build pkg=dc20165b; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
+
+## 43. MW-10 ray clip: a segment ray ends at the edge of its start's slot (2026-12-05)
+
+docs/049 §3.4 ray census (G-565): "one wrapper at the entry of `0x686FD0` that clips the segment (x and z) to the slot
+rectangle holding its start covers all 28 sites; a ray inside one slot is unchanged, so it is exact". §42 did the
+`CanSeeObject` half; this is the wrapper.
+
+**Read** [verified, disassembly of TS3W.exe Steam 1.67]. `PhysicsWorld_RayCastSegment 0x686FD0` is thiscall with five
+stack arguments (from*, to*, type, hit*, flag; `ret 0x14`); `from` and `to` are read with `movaps` (16-byte aligned).
+It casts along the unit direction (`0x681E50`) and writes `hit+0` = the hit's distance over the segment's length. It
+answers a hit only when that is below 1, and writes position (+0x10), normal (+0x20) and ids (+0x30..+0x38). So a
+shorter segment keeps every hit nearer than its end, and the fraction is of the segment it was given. The entry is
+`push ebp; mov ebp, esp; and esp, -16` (6 bytes); edx is set before it is read.
+
+**Hook** (`native/atlas/multiwindow.cpp`, new switch `[MultiWindow] RayClip`, default 0, needs `SameSlot=1`). A
+`jmp` at `0x686FD0` goes to a fastcall C hook (thiscall plus edx); EA's body runs through a stub with the displaced
+prologue. The hook asks `AtlasLrSlotRect` (`longroute.cpp`: the same-slot table the route guard reads, shared lock,
+fresh within 6 s, two slots or more) for the slot holding `from`. If `to` lies past that slot's edge, EA gets an
+aligned copy of the segment cut at the edge (`MwRayCut`), and after a hit the fraction is scaled back by the cut
+factor. A ray inside its slot, starting in no slot (the guard), or with no table goes to EA unchanged. Installed through
+the patch registry after a self-check, a byte check of the entry and four EA shapes the stub relies on, Steam 1.67 only;
+lines `atlas:mw rayclip ...`. Counters: `MultiWindowNative.IsoCount(7)` (rays clipped), `(8)` (installed), shown as
+`rayClips=` on the `atlas:mw sameslot quit` line.
+
+Self-check (`rundll32 atlas.asi,AtlasSelfCheckMultiWindow`): `atlas:mw rayclip self-check PASS (13 checks)`. It covers
+the cut on each edge, the nearer of two edges, an end on the edge, a NaN, and the hook bytes with their roll-back. It
+also runs the hook against a stand-in for EA with a two-slot table: an aligned copy ends on the edge, the other arguments
+pass as given, the fraction is scaled and counted; a ray inside its slot, one starting in the guard, and no table are
+unchanged. Rebase self-check PASS 1173, isolate 24, multiwindow 22.
+
+Not run in a game; no queue sets `RayClip=1` yet. A queue that tests it needs `SameSlot=1`, `RayClip=1` and a moved
+mask, and should read `atlas:mw rayclip installed` and `rayClips=` above 0 after camera moves near a slot's edge.
+
+build pkg=de575fc9; icall-guard, swap-target-check, selfcheck-standdown-check PASS.
