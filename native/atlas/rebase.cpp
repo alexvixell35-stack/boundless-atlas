@@ -4191,6 +4191,7 @@ static void RbScopeKeep(SelfCheckScope& sc) {
   SC_DRIVEN(sc, g_uhFxParts); SC_DRIVEN(sc, g_uhFxRestart); SC_DRIVEN(sc, g_uhFxRibbon); SC_DRIVEN(sc, g_uhFxVe); SC_DRIVEN(sc, g_uhKeys);
   SC_DRIVEN(sc, g_uhLooseFps); SC_DRIVEN(sc, g_uhLotLike); SC_DRIVEN(sc, g_uhPortals); SC_DRIVEN(sc, g_uhPts); SC_DRIVEN(sc, g_uhRefused);
   SC_DRIVEN(sc, g_uhRoutePts); SC_DRIVEN(sc, g_uhRoutes); SC_DRIVEN(sc, g_uhRuns); SC_DRIVEN(sc, g_uhTrees); SC_DRIVEN(sc, g_uhWhy);
+  SC_DRIVEN(sc, g_mwTreeMoved); SC_DRIVEN(sc, g_mwTreeHigh); SC_DRIVEN(sc, g_mwTreeRefused);   // MW-2: the world-lot tree of a slot's slide
   SC_DRIVEN(sc, g_walks); SC_DRIVEN(sc, g_wrIdPlace); SC_DRIVEN(sc, g_wrIdTicks); SC_DRIVEN(sc, g_wrIdWitness); SC_DRIVEN(sc, g_wrRePonds);
   SC_DRIVEN(sc, g_wrReRoads); SC_DRIVEN(sc, g_wrReUndone);
   SC_KEEP(sc, g_vsOn); SC_KEEP(sc, g_vsMaxSlices); SC_KEEP(sc, g_vsPending);

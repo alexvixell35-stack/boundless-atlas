@@ -994,8 +994,9 @@ game run. Same form as §8.7.7: where, layout, method, tag.
   is 2048 m is d = levels - 12; a 2048 m step moves every depth-d subtree by one cell, whatever the margin
   offset of the root origin. The pass rewrites the child slots of the depth d - 1 nodes (create missing
   internal parents with EA's node constructor, the one the split path uses, `0x664CE0` [inferred name]) and the parent link
-  `+0x08` of each moved subtree root; subtrees that leave the window are emptied by the column unload before
-  the slide. Entry masks are relative to their leaf and stay. Before the pass: deferred inserts and removes
+  `+0x08` of each moved subtree root (**only when that root is an internal node**: a leaf keeps its entry list
+  at `+0x08`, docs/049 §6.1, correction of 2026-12-05); subtrees that leave the window are emptied by the column
+  unload before the slide. Entry masks are relative to their leaf and stay. Before the pass: deferred inserts and removes
   flushed (pin and unpin every tree, `0x627100` [verified s3 94]). Cost: at most 8 x 8 cells at depth d,
   microseconds. The world lot's tree covering the whole window is [inferred] (the world lot's footprint
   rectangle `+0x174 / +0x178` was not read); the method holds for any tree size: a tree smaller than 2048 m

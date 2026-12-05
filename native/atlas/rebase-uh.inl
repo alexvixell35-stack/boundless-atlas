@@ -190,9 +190,37 @@ static int UhTreePlan(DWORD t, const Win& win, float c, float dx, float dz, int 
   for (int k = 0; k < 4; k++) if (!UhPush(root + 0xC + 4 * k, ch[k], nw[k], 0)) { g_uhWhy = "uh-memory"; return -1; }
   return 1;
 }
+// MW-2 (docs/049 §6.1; mwm::TreePlan): the world-lot tree of a slot that slides alone. The root, its origin and its
+// side stay, so the other slots' content stands; the slot's subtrees of 256 m move by the step, as planned values like
+// UH-1's: UhApply writes them, the rollback puts them back. This is the plan half: a step that needs a parent node
+// made or leaves one empty, an entry above the 256 m level (mwTreeHighEntries), or a subtree in a cell that crosses the
+// slot's edge or would leave the slot, is refused. EA's node maker and its release are not called.
+static long g_mwTreeMoved, g_mwTreeHigh, g_mwTreeRefused;
+static int UhTreeMask(DWORD t, float c, float dx, float dz) {
+  const float mnx = RF(t + 4), mnz = RF(t + 8), s0 = RF(t + 0x38);
+  mwm::TreeGeo g;
+  if (c != 1.0f || !UhIntegral(mnx) || !UhIntegral(mnz) || !UhIntegral(s0) || !UhIntegral(dx) || !UhIntegral(dz)
+      || !mwm::TreeGeoOf((int)s0, (int)mnx, (int)mnz, g_mk.r, (int)dx, (int)dz, &g)) { g_mwTreeRefused++; g_uhWhy = "mw-tree-shape"; return -1; }
+  const int cap = 2 * (g.in.i1 - g.in.i0) * (g.in.j1 - g.in.j0) + 8;
+  mwm::TreeWrite* w = (mwm::TreeWrite*)malloc((size_t)cap * sizeof(mwm::TreeWrite));
+  if (!w) { g_uhWhy = "uh-memory"; return -1; }
+  int n = 0; mwm::TreeStat s;
+  const int v = mwm::TreePlan([](unsigned a) -> unsigned { return RD(a); }, RD(t + 0x24), g, kUhInnerVt, w, cap, &n, &s);
+  static const char* const kWhy[] = { "", "mw-tree-shape", "mw-tree-high-entries", "mw-tree-edge-occupied", "mw-tree-leaving-occupied", "mw-tree-parent-missing", "mw-tree-parent-emptied", "uh-memory" };
+  Log("UH-1 mask: slot %d, tree 0x%08lX: 256 m cells at depth %d, the slot's x [%d, %d) z [%d, %d), step (%d, %d) cells: subtrees moved %d, values %d; parents to make %d, left empty %d, cells under an entry above that depth %d (mwTreeHighEntries), occupied cells across the slot's edge %d, occupied cells leaving %d%s%s",
+      g_mk.slot, t, g.d, g.in.i0, g.in.i1, g.in.j0, g.in.j1, g.sx, g.sz, s.moved, n, s.make, s.emptied, s.high, s.edge, s.leaving, v ? ": refused, " : "", kWhy[v]);
+  g_mwTreeHigh += s.high;
+  int rc = 0;
+  if (v != mwm::kTreeGo) { g_mwTreeRefused++; g_uhWhy = kWhy[v]; rc = -1; }
+  for (int i = 0; rc >= 0 && i < n; i++) if (!UhPush(w[i].addr, w[i].v0, w[i].v1, 0)) { g_uhWhy = "uh-memory"; rc = -1; }
+  if (rc >= 0) g_mwTreeMoved += s.moved;
+  free(w);
+  return rc;
+}
 static int UhCmp(const void* a, const void* b) { DWORD x = *(const DWORD*)a, y = *(const DWORD*)b; return x < y ? -1 : x > y; }
-// the world-lot footprints: polygons of every level (count 1 only)
-static int UhPolys(DWORD P, const DWORD* trees, int nt, float dx, float dz, int oneWay) {
+// the world-lot footprints: polygons of every level (count 1 only). slot (MW-2): the armed slot's window when one slot
+// slides alone: a level whose bounds have their centre outside it is another slot's and stands; NULL = every one
+static int UhPolys(DWORD P, const DWORD* trees, int nt, float dx, float dz, int oneWay, const Win* slot) {
   DWORD H = RD(P + 0x24); if (!H) return 0;
   DWORD bk = RD(H + 4), nb = RD(H + 8);
   if (!bk || !nb) return 0;
@@ -217,6 +245,7 @@ static int UhPolys(DWORD P, const DWORD* trees, int nt, float dx, float dz, int 
     for (DWORD l = 0; l < lv && rc >= 0; l++) {
       DWORD lc = cache + 0x24 * l;
       if (!*(const BYTE*)(DWORD_PTR)(lc + 0x20)) continue;   // not filled: EA fills it from the moved object
+      if (slot && !In(*slot, (RF(lc + 0x10) + RF(lc + 0x18)) * 0.5f, (RF(lc + 0x14) + RF(lc + 0x1C)) * 0.5f)) continue;
       DWORD pb = RD(lc), pe = RD(lc + 4);
       if (pe < pb || (pe - pb) % 16 || (pe - pb) / 16 > 100000) { g_uhWhy = "uh2-fp-shape"; rc = -1; break; }
       for (DWORD r = pb; r < pe && rc >= 0; r += 16) {
@@ -334,9 +363,10 @@ static int UhGate(DWORD rw, DWORD wm, DWORD R, const Win& win, float dx, float d
         DWORD t = RD(q); if (!t) continue;
         if (RD(t) != g_uhTreeVt || RD(t + 0x20) != P) { g_uhWhy = "uh1-tree-shape"; rc = -1; break; }
         trees[nt++] = t;
-        if (UhTreePlan(t, win, RF(P + 0xB8), dx, dz, nDirs) < 0) rc = -1;
+        // MW-2: with a mask for part of the grid the tree stands and the slot's subtrees move in it (win is the slot's)
+        if ((MkPart() ? UhTreeMask(t, RF(P + 0xB8), dx, dz) : UhTreePlan(t, win, RF(P + 0xB8), dx, dz, nDirs)) < 0) rc = -1;
       }
-      if (rc >= 0) rc = UhPolys(P, trees, nt, dx, dz, oneWay);
+      if (rc >= 0) rc = UhPolys(P, trees, nt, dx, dz, oneWay, MkPart() ? &win : NULL);
       // a portal in the world lot's own rooms: its lot-local slots are world space there (not mapped)
       DWORD rb = RD(e + 0x90), re = RD(e + 0x94);
       if (re >= rb && (re - rb) % 0x44 == 0 && (re - rb) / 0x44 < 4096)
@@ -895,6 +925,8 @@ static void UhCounters(const char* when) {
   if (g_uhFx) Log("UH-6 counters at %s: effects %ld, particles %ld, ribbons %ld, restarted %ld, child sources %ld, rounded %ld, left shifted by a sim-thread rollback %ld", when, g_uhFxVe, g_uhFxParts, g_uhFxRibbon, g_uhFxRestart, g_uhFxChild, g_uhFxInexact, g_uhFxBackSkipped);
   Log("UH counters at %s: runs %ld, refused %ld, trees %ld, footprints %ld, polygon points %ld, lot entries %ld, portals %ld, edge keys %ld, fog records %ld, frame blocks %ld (held %ld, left %ld), changed %ld",
       when, g_uhRuns, g_uhRefused, g_uhTrees, g_uhFps, g_uhPts, g_uhEntries, g_uhPortals, g_uhKeys, g_uhFog, g_uhFdBlocks, g_uhFdHeld, g_uhFdLeft, g_uhChanged);
+  if (g_mwTreeMoved || g_mwTreeRefused || g_mwTreeHigh)   // MW-2: only once a slot's tree step was planned (counted at the gate)
+    Log("UH-1 mask counters at %s: subtrees moved %ld, tree plans refused %ld, mwTreeHighEntries %ld (cells under an entry above the 256 m level)", when, g_mwTreeMoved, g_mwTreeRefused, g_mwTreeHigh);
 }
 
 // ---- EA calls and the sites UH relies on (capstone, Steam 1.67 copy, 2026-11-27): a differing byte turns UH off ----

@@ -124,6 +124,105 @@ inline int WholeVerdict(bool part, const int* tab, int cols, int rows) { return 
 // step of pass T writes it: without it the slot's frame would stand while its items moved.
 inline int PartVerdict(bool part, bool r8) { return part && !r8 ? kNoTerrain : kGo; }
 
+// ---- the world-lot routing tree: one slot's step (docs/049 §6.1; the plan half) ----
+// EA's lot quadtree keeps no coordinate in a node: a cell is its path from the root. The root square starts at the
+// tree's min (mnx, mnz; whole metres) and has a side of s0 = 2^(levels - 1) metres, so the cells of 256 m are the
+// depth d = log2(s0 / 256), n = 2^d a side, and a slot's step of whole cells moves each depth-d subtree of the slot
+// by (sx, sz) cells. in: the tree cells wholly inside the slot; they move. touch: the tree cells that reach into the
+// slot. The two differ where the tree's lattice is offset from the cell grid (min not a multiple of 256): the cells
+// in between cross the slot's edge, hold only guard, and must be empty.
+struct TreeGeo { int d, n, sx, sz; Rect in, touch; };
+inline int FloorDiv(int a, int b) { return a >= 0 ? a / b : -((b - 1 - a) / b); }
+// False: the tree has no level of 256 m cells with a parent above it (s0 is not 256 x 2^d, d >= 1), r is no
+// rectangle of cells counted from 0, or the step is not whole cells.
+inline bool TreeGeoOf(int s0, int mnx, int mnz, const Rect& r, int dx, int dz, TreeGeo* g) {
+  int d = 1; while (d < 20 && (256 << d) < s0) d++;
+  if ((256 << d) != s0 || r.i0 < 0 || r.j0 < 0 || r.i0 >= r.i1 || r.j0 >= r.j1 || dx % 256 || dz % 256) return false;
+  const int n = 1 << d;
+  g->d = d; g->n = n; g->sx = dx / 256; g->sz = dz / 256;
+  // tree cell t covers [min + 256 t, min + 256 (t + 1)); the slot covers [256 i0, 256 i1)
+  const int lo[2] = { 256 * r.i0 - mnx, 256 * r.j0 - mnz }, hi[2] = { 256 * r.i1 - mnx, 256 * r.j1 - mnz }; int v[8];
+  for (int a = 0; a < 2; a++) {
+    v[a] = -FloorDiv(-lo[a], 256); v[2 + a] = FloorDiv(hi[a], 256);       // in: from the ceiling of the low edge to the floor of the high edge
+    v[4 + a] = FloorDiv(lo[a], 256); v[6 + a] = -FloorDiv(-hi[a], 256);   // touch: from the floor to the ceiling
+  }
+  for (int k = 0; k < 8; k++) v[k] = v[k] < 0 ? 0 : v[k] > n ? n : v[k];
+  const Rect in = { v[0], v[1], v[2] < v[0] ? v[0] : v[2], v[3] < v[1] ? v[1] : v[3] }, touch = { v[4], v[5], v[6], v[7] };
+  g->in = in; g->touch = touch;
+  return true;
+}
+// Node layout (docs/022 §8.7.8 item 1; s3 docs/98 §3.1): +4 bits 0-1 the kind (0 leaf, 1 internal). Internal: its
+// parent at +8, its children at +0xC + 4k, child k at cell offset (k & 1, k >> 1); 0 is empty space. Leaf: its entry
+// list starts at +8, so a leaf has no parent link. rd(addr): one 32-bit read. vt: the vtable an internal node
+// carries (0: not tested).
+enum { kTreeGo = 0, kTreeShape, kTreeHigh, kTreeEdge, kTreeLeaving, kTreeMake, kTreeEmptied, kTreeFull };
+struct TreeWrite { unsigned addr, v0, v1; };   // one planned value: as it is, and after the step
+struct TreeStat { int moved, high, edge, leaving, make, emptied; };
+inline int TreeSlot(int ti, int tj, int bit) { return (((tj >> bit) & 1) << 1) | ((ti >> bit) & 1); }
+// The depth d - 1 node above cell (ti, tj). 0 with *st 0: none, the cell lies in empty space. *st 1: the path ends in
+// a leaf above depth d, an entry that covers a whole cell of 512 m or more (the step cannot move part of it). *st 2:
+// a node of another shape.
+template <class Rd> unsigned TreeParent(Rd rd, unsigned root, int d, int ti, int tj, unsigned vt, int* st) {
+  unsigned node = root; *st = 0;
+  for (int bit = d - 1; node; bit--) {
+    const unsigned kind = rd(node + 4) & 3;
+    if (kind != 1 || (vt && rd(node) != vt)) { *st = kind == 0 ? 1 : 2; return 0; }
+    if (bit == 0) return node;
+    node = rd(node + 0xC + 4 * TreeSlot(ti, tj, bit));
+  }
+  return 0;
+}
+// The step's values for one tree: child slots of the depth d - 1 parents, and the parent link of each moved subtree
+// root that is an internal node. kTreeGo: out[0 .. *nOut) is the whole step, to be written all or not at all (every
+// v0 is the value read here). Else the first refusal that applies; s counts each kind:
+//   kTreeHigh     cells of the slot under a leaf above depth d (high)
+//   kTreeEdge     cells across the slot's edge that hold a subtree (edge)
+//   kTreeLeaving  cells that hold a subtree whose place after the step is not the slot's (leaving)
+//   kTreeMake     parents that do not exist and get a subtree: EA's node maker is needed (make)
+//   kTreeEmptied  parents left with four empty children: EA collapses such a node (emptied)
+// Nothing outside `in` is planned, and no subtree of another slot is read as a source.
+template <class Rd> int TreePlan(Rd rd, unsigned root, const TreeGeo& g, unsigned vt, TreeWrite* out, int cap, int* nOut, TreeStat* s) {
+  const TreeStat zero = { 0, 0, 0, 0, 0, 0 }; *s = zero; *nOut = 0;
+  int st = 0, n = 0; bool full = false;
+  auto child = [&](int ti, int tj) -> unsigned { const unsigned p = TreeParent(rd, root, g.d, ti, tj, vt, &st); return p ? rd(p + 0xC + 4 * TreeSlot(ti, tj, 0)) : 0; };
+  auto emit = [&](unsigned addr, unsigned v0, unsigned v1) { if (n >= cap) { full = true; return; } out[n].addr = addr; out[n].v0 = v0; out[n].v1 = v1; n++; };
+  for (int tj = g.touch.j0; tj < g.touch.j1; tj++) for (int ti = g.touch.i0; ti < g.touch.i1; ti++) {
+    const unsigned c = child(ti, tj);
+    if (st == 2) return kTreeShape;
+    if (st == 1) s->high++;
+    else if (!c) continue;
+    else if (!Has(g.in, ti, tj)) s->edge++;
+    else if (!Has(g.in, ti + g.sx, tj + g.sz)) s->leaving++;
+  }
+  if (g.in.i0 < g.in.i1 && g.in.j0 < g.in.j1)
+    for (int pj = g.in.j0 >> 1; pj <= (g.in.j1 - 1) >> 1; pj++) for (int pi = g.in.i0 >> 1; pi <= (g.in.i1 - 1) >> 1; pi++) {
+      const unsigned p = TreeParent(rd, root, g.d, 2 * pi, 2 * pj, vt, &st);
+      if (st) continue;   // under a high leaf: counted above
+      bool changed = false, all0 = true, missing = false;
+      for (int k = 0; k < 4; k++) {
+        const int ti = 2 * pi + (k & 1), tj = 2 * pj + (k >> 1), si = ti - g.sx, sj = tj - g.sz;
+        const unsigned cur = p ? rd(p + 0xC + 4 * k) : 0;
+        unsigned nw = cur;
+        if (Has(g.in, ti, tj)) nw = Has(g.in, si, sj) ? child(si, sj) : 0;
+        if (nw) all0 = false;
+        if (nw == cur) continue;
+        changed = true;
+        if (!p) { missing = true; continue; }
+        emit(p + 0xC + 4 * k, cur, nw);
+        if (!nw) continue;
+        s->moved++;
+        if ((rd(nw + 4) & 3) != 1) continue;   // a leaf: no parent link
+        const unsigned from = TreeParent(rd, root, g.d, si, sj, vt, &st);
+        if (rd(nw + 8) != from) return kTreeShape;
+        if (from != p) emit(nw + 8, from, p);
+      }
+      if (missing) s->make++;
+      else if (changed && all0) s->emptied++;
+    }
+  *nOut = n;
+  return s->high ? kTreeHigh : s->edge ? kTreeEdge : s->leaving ? kTreeLeaving : s->make ? kTreeMake : s->emptied ? kTreeEmptied : full ? kTreeFull : kTreeGo;
+}
+
 // ---- the mask: the rectangle argument of the slide (blocker 2) ----
 // May the slides that follow be limited to slot `slot` with cell rectangle r? tab: the site H table (NULL = none).
 // kPartial is the state of the build, not of the design: the passes that work on whole tables do not take a rectangle

@@ -1,6 +1,6 @@
 // Offline self-check of native/atlas/mwmaskcore.h (docs/049 MW-2, the masked slide's pure core): the sub-grid rotation
 // against a whole-table reference, on the whole table and on a rectangle taken out as a table of its own; the wrapped
-// test; the R-9 strip plan of a rectangle; the per-cell site H table; the arm gate; the slot's window; the slide's two refusals.
+// test; the R-9 strip plan of a rectangle; the per-cell site H table; the arm gate; the slot's window; the slide's two refusals; the world-lot tree step.
 //   native\atlas\test-mwmask\build.cmd          (mutants: node tools/selftest/mwmask/run.ts)
 #include <stdio.h>
 #include <stdlib.h>
@@ -236,6 +236,134 @@ static void SlideTests() {
   Chk(mwm::PartVerdict(false, false) == mwm::kGo && mwm::PartVerdict(false, true) == mwm::kGo, "slide: the whole window slides with or without R-8, as before");
 }
 
+// ---- the world-lot tree step, on a fake tree in real memory (an x86 build: an address is 32 bits) ----
+struct TN { unsigned vt, kind, parent, ch[4]; };   // an internal node as EA lays it out; a leaf keeps its entry list where the parent link is
+static const unsigned kTnVt = 0x00C0FFEE, kTnList = 0xAAAA0001;
+static TN g_tn[2048], g_tnCopy[2048]; static int g_tnN;
+static unsigned TA(const void* p) { return (unsigned)(size_t)p; }
+static TN* TP(unsigned a) { return (TN*)(size_t)a; }
+static unsigned TRd(unsigned a) { return *(const unsigned*)(size_t)a; }
+static TN* TNew(unsigned kind) {   // the other bits of the kind word are set: the plan must mask them
+  TN* x = &g_tn[g_tnN++]; memset(x, 0, sizeof *x); x->vt = kind == 1 ? kTnVt : 0x1EAF; x->kind = kind | 0x4100; if (kind != 1) x->parent = kTnList; return x;
+}
+static int TK(int ti, int tj, int bit) { return (((tj >> bit) & 1) << 1) | ((ti >> bit) & 1); }
+// puts x at depth-d cell (ti, tj) and makes the internal nodes above it
+static void TPut(TN* root, int d, int ti, int tj, TN* x) {
+  TN* p = root;
+  for (int bit = d - 1; bit > 0; bit--) {
+    const int k = TK(ti, tj, bit);
+    if (!p->ch[k]) { TN* q = TNew(1); q->parent = TA(p); p->ch[k] = TA(q); }
+    p = TP(p->ch[k]);
+  }
+  p->ch[TK(ti, tj, 0)] = TA(x);
+  if ((x->kind & 3) == 1) x->parent = TA(p);
+}
+// the reference readers, written out again: the node above a depth-d cell, and the cell's subtree
+static TN* TAbove(TN* root, int d, int ti, int tj) { TN* p = root; for (int bit = d - 1; p && bit > 0; bit--) p = (p->kind & 3) == 1 ? TP(p->ch[TK(ti, tj, bit)]) : NULL; return p; }
+static unsigned TAt(TN* root, int d, int ti, int tj) { const TN* p = TAbove(root, d, ti, tj); return p && (p->kind & 3) == 1 ? p->ch[TK(ti, tj, 0)] : 0; }
+static void TMap(TN* root, const mwm::TreeGeo& g, unsigned* m) { for (int tj = 0; tj < g.n; tj++) for (int ti = 0; ti < g.n; ti++) m[tj * g.n + ti] = TAt(root, g.d, ti, tj); }
+// all values are compared before one is written, as UhApply does
+static bool TWrite(const mwm::TreeWrite* w, int n, bool back) {
+  for (int i = 0; i < n; i++) if (TRd(w[i].addr) != (back ? w[i].v1 : w[i].v0)) return false;
+  for (int i = 0; i < n; i++) *(unsigned*)(size_t)w[i].addr = back ? w[i].v0 : w[i].v1;
+  return true;
+}
+// After a step: each cell of `in` holds what stood (sx, sz) cells before it inside `in`, or nothing; every other cell
+// is as before; an internal subtree root points at the node above it; no leaf's list was written.
+static bool TMoved(TN* root, const mwm::TreeGeo& g, const unsigned* before) {
+  bool ok = true;
+  for (int tj = 0; tj < g.n; tj++) for (int ti = 0; ti < g.n; ti++) {
+    const unsigned now = TAt(root, g.d, ti, tj); unsigned want = before[tj * g.n + ti];
+    if (mwm::Has(g.in, ti, tj)) want = mwm::Has(g.in, ti - g.sx, tj - g.sz) ? before[(tj - g.sz) * g.n + ti - g.sx] : 0;
+    ok &= now == want;
+    if (now) ok &= (TP(now)->kind & 3) == 1 ? TP(now)->parent == TA(TAbove(root, g.d, ti, tj)) : TP(now)->parent == kTnList;
+  }
+  return ok;
+}
+// 8 x 8 cells of 256 m, two slots of 4 x 8. West: leaf K (0, 0), internal B (1, 0) with a leaf of its own, leaf L
+// (1, 1), leaf M (2, 1). East: internal E (4, 0), leaf F (6, 7).
+static TN* TScene(TN** K, TN** B, TN** L, TN** M, TN** E, TN** F) {
+  g_tnN = 0; TN* root = TNew(1);
+  *K = TNew(0); *B = TNew(1); *L = TNew(0); *M = TNew(0); *E = TNew(1); *F = TNew(0);
+  TPut(root, 3, 0, 0, *K); TPut(root, 3, 1, 0, *B); TPut(root, 3, 1, 1, *L); TPut(root, 3, 2, 1, *M); TPut(root, 3, 4, 0, *E); TPut(root, 3, 6, 7, *F);
+  (*B)->ch[2] = TA(TNew(0)); (*E)->ch[1] = TA(TNew(0));
+  return root;
+}
+static void TreeTests() {
+  const mwm::Rect west = { 0, 0, 4, 8 }, east = { 4, 0, 8, 8 }, none = { 4, 0, 4, 8 }, neg = { -1, 0, 4, 8 };
+  mwm::TreeGeo g, g2; static mwm::TreeWrite w[1200]; mwm::TreeStat s; int n = 0; static unsigned before[256];
+  TN *K, *B, *L, *M, *E, *F, *root;
+  auto plan = [&](TN* r, const mwm::TreeGeo& geo, unsigned vt, int cap) { return mwm::TreePlan(TRd, TA(r), geo, vt, w, cap, &n, &s); };
+  // geometry
+  Chk(mwm::TreeGeoOf(2048, 0, 0, west, 256, 0, &g) && g.d == 3 && g.n == 8 && g.sx == 1 && g.sz == 0 && g.in.i0 == 0 && g.in.j0 == 0 && g.in.i1 == 4 && g.in.j1 == 8
+      && g.touch.i0 == 0 && g.touch.j0 == 0 && g.touch.i1 == 4 && g.touch.j1 == 8, "tree geo: a tree on the cell grid: the slot's cells are the tree's, none crosses the edge");
+  Chk(mwm::TreeGeoOf(2048, -128, 64, east, 0, -512, &g2) && g2.sx == 0 && g2.sz == -2 && g2.in.i0 == 5 && g2.in.i1 == 8 && g2.in.j0 == 0 && g2.in.j1 == 7
+      && g2.touch.i0 == 4 && g2.touch.i1 == 8 && g2.touch.j0 == 0 && g2.touch.j1 == 8, "tree geo: an offset lattice: whole cells inside, the crossing cells around them, clipped to the root");
+  Chk(mwm::TreeGeoOf(4096, 0, 0, west, 0, 0, &g2) && g2.d == 4 && g2.n == 16 && mwm::TreeGeoOf(512, 0, 0, west, 0, 0, &g2) && g2.d == 1 && g2.in.i1 == 2 && g2.in.j1 == 2, "tree geo: the depth of the 256 m cells follows the root's side");
+  Chk(mwm::TreeGeoOf(2048, 4096, 0, west, 256, 0, &g2) && g2.in.i0 == g2.in.i1 && g2.touch.i0 == g2.touch.i1, "tree geo: a slot beside the tree has no cell in it");
+  Chk(!mwm::TreeGeoOf(256, 0, 0, west, 256, 0, &g2) && !mwm::TreeGeoOf(3000, 0, 0, west, 256, 0, &g2) && !mwm::TreeGeoOf(0, 0, 0, west, 256, 0, &g2), "tree geo: no level of 256 m cells with a parent above it");
+  Chk(!mwm::TreeGeoOf(2048, 0, 0, west, 100, 0, &g2) && !mwm::TreeGeoOf(2048, 0, 0, west, 0, 384, &g2) && !mwm::TreeGeoOf(2048, 0, 0, none, 256, 0, &g2) && !mwm::TreeGeoOf(2048, 0, 0, neg, 256, 0, &g2),
+      "tree geo: a step of part of a cell, an empty or negative rectangle");
+  // the west slot one cell east: across two parents, the east slot untouched, and back
+  root = TScene(&K, &B, &L, &M, &E, &F); TMap(root, g, before); memcpy(g_tnCopy, g_tn, sizeof g_tn);
+  const TN* p00 = TAbove(root, 3, 0, 0); const TN* p10 = TAbove(root, 3, 2, 0);
+  Chk(plan(root, g, kTnVt, 1200) == mwm::kTreeGo && n == 7 && s.moved == 4 && !s.high && !s.edge && !s.leaving && !s.make && !s.emptied, "tree plan: four subtrees move, six child slots and one parent link");
+  Chk(!memcmp(g_tnCopy, g_tn, sizeof g_tn), "tree plan: planning writes nothing");
+  Chk(TWrite(w, n, false) && TMoved(root, g, before) && TAt(root, 3, 2, 0) == TA(B) && B->parent == TA(p10) && p10 != p00 && TAt(root, 3, 4, 0) == TA(E) && TAt(root, 3, 6, 7) == TA(F) && TAt(root, 3, 0, 0) == 0,
+      "tree step: each subtree of the slot stands one cell east, the internal one under its new parent; the other slot's subtrees stand");
+  Chk(K->parent == kTnList && L->parent == kTnList && M->parent == kTnList && TP(B->ch[2])->parent == kTnList, "tree step: a leaf has no parent link: its entry list is not written");
+  Chk(TWrite(w, n, true) && !memcmp(g_tnCopy, g_tn, sizeof g_tn), "tree step: the planned values written back restore every node");
+  Chk(plan(root, g, kTnVt, 3) == mwm::kTreeFull && plan(root, g, 0, 1200) == mwm::kTreeGo && n == 7, "tree plan: a list too short is told; without a vtable to test the plan is the same");
+  // the east slot alone
+  Chk(mwm::TreeGeoOf(2048, 0, 0, east, 256, 0, &g2) && plan(root, g2, kTnVt, 1200) == mwm::kTreeGo && n == 4 && s.moved == 2 && TWrite(w, n, false) && TMoved(root, g2, before) && TAt(root, 3, 1, 0) == TA(B),
+      "tree step: the east slot alone: its two subtrees move inside their parents, the west slot stands");
+  // z, and a step of no cell
+  root = TScene(&K, &B, &L, &M, &E, &F); TP(TA(TAbove(root, 3, 0, 0)))->ch[3] = 0;   // without L
+  Chk(mwm::TreeGeoOf(2048, 0, 0, west, 0, 256, &g2) && plan(root, g2, kTnVt, 1200) == mwm::kTreeMake && s.make == 1, "tree plan: a step south puts M under a parent that does not exist");
+  TP(TA(TAbove(root, 3, 2, 0)))->ch[2] = 0; TMap(root, g2, before);   // without M: K and B stay under their parent
+  Chk(plan(root, g2, kTnVt, 1200) == mwm::kTreeGo && n == 4 && TWrite(w, n, false) && TMoved(root, g2, before) && TAt(root, 3, 1, 1) == TA(B), "tree step: one cell south inside one parent");
+  root = TScene(&K, &B, &L, &M, &E, &F);
+  Chk(mwm::TreeGeoOf(2048, 0, 0, west, 0, 0, &g2) && plan(root, g2, kTnVt, 1200) == mwm::kTreeGo && n == 0 && s.moved == 0, "tree plan: a step of no cell plans nothing");
+  // refusals
+  Chk(mwm::TreeGeoOf(2048, 0, 0, west, 512, 0, &g2) && plan(root, g2, kTnVt, 1200) == mwm::kTreeLeaving && s.leaving == 1, "tree plan: a subtree that would leave the slot is refused (M, two cells east)");
+  Chk(mwm::TreeGeoOf(2048, 0, 0, west, -256, 0, &g2) && plan(root, g2, kTnVt, 1200) == mwm::kTreeLeaving && s.leaving == 1, "tree plan: the same to the west (K)");
+  Chk(mwm::TreeGeoOf(2048, -128, 0, west, 256, 0, &g2) && plan(root, g2, kTnVt, 1200) == mwm::kTreeEdge && s.edge == 2, "tree plan: an offset lattice: subtrees in the cells across the slot's edges are refused (K west, E east)");
+  TP(TA(TAbove(root, 3, 0, 0)))->ch[0] = 0;   // without K
+  Chk(plan(root, g, kTnVt, 1200) == mwm::kTreeEmptied && s.emptied == 1 && !s.make, "tree plan: a parent left with four empty children is refused");
+  root = TScene(&K, &B, &L, &M, &E, &F); TAbove(root, 2, 1, 0)->ch[1] = 0;   // the parent of cells 2..3 x 0..1 is gone (with M)
+  Chk(plan(root, g, kTnVt, 1200) == mwm::kTreeMake && s.make == 1 && !s.emptied, "tree plan: a subtree under a parent that does not exist is refused");
+  root = TScene(&K, &B, &L, &M, &E, &F); root->ch[0] = TA(TNew(0));
+  Chk(plan(root, g, kTnVt, 1200) == mwm::kTreeHigh && s.high == 16 && plan(root, g2, kTnVt, 1200) == mwm::kTreeHigh, "tree plan: a leaf above the 256 m level (16 cells of the slot under it) is refused, before an occupied edge");
+  root = TScene(&K, &B, &L, &M, &E, &F); B->parent = TA(root);
+  Chk(plan(root, g, kTnVt, 1200) == mwm::kTreeShape, "tree plan: a subtree root whose parent link is not the node above it: another layout, refused");
+  root = TScene(&K, &B, &L, &M, &E, &F); TAbove(root, 3, 2, 0)->kind = 2;
+  const int kind2 = plan(root, g, kTnVt, 1200);
+  root = TScene(&K, &B, &L, &M, &E, &F); TAbove(root, 3, 2, 0)->vt = 0x1234;
+  Chk(kind2 == mwm::kTreeShape && plan(root, g, kTnVt, 1200) == mwm::kTreeShape && plan(root, g, 0, 1200) == mwm::kTreeGo, "tree plan: a node of an unknown kind, an internal node of another vtable");
+  // random trees: every plan that goes moves exactly the slot's subtrees and comes back
+  int go = 0, bad = 0, refused[8] = { 0 };   // go: plans that go and move something
+  for (int run = 0; run < 400; run++) {
+    const int d = 2 + Rnd(3), nn = 1 << d; mwm::Rect r; r.i0 = Rnd(nn - 1); r.i1 = r.i0 + 1 + Rnd(nn - r.i0); r.j0 = Rnd(nn - 1); r.j1 = r.j0 + 1 + Rnd(nn - r.j0);
+    const int mnx = 32 * (Rnd(17) - 8) * (Rnd(3) != 0), mnz = 32 * (Rnd(17) - 8) * (Rnd(3) != 0);
+    if (!mwm::TreeGeoOf(256 << d, mnx, mnz, r, 256 * (Rnd(3) - 1), 256 * (Rnd(3) - 1), &g2)) { bad++; continue; }
+    g_tnN = 0; root = TNew(1);
+    for (int tj = 0; tj < nn; tj++) for (int ti = 0; ti < nn; ti++) {
+      const bool in = mwm::Has(g2.in, ti, tj);
+      if ((mwm::Has(g2.touch, ti, tj) && !in) || (in && !mwm::Has(g2.in, ti + g2.sx, tj + g2.sz)) || Rnd(8) == 0) continue;
+      TN* x = TNew((unsigned)Rnd(2)); if ((x->kind & 3) == 1) x->ch[Rnd(4)] = TA(TNew(0));
+      TPut(root, d, ti, tj, x);
+    }
+    TMap(root, g2, before); memcpy(g_tnCopy, g_tn, sizeof g_tn);
+    const int v = plan(root, g2, kTnVt, 1200); refused[v]++;
+    if (v != mwm::kTreeGo) continue;
+    go += s.moved > 0;
+    if (!TWrite(w, n, false) || !TMoved(root, g2, before) || !TWrite(w, n, true) || memcmp(g_tnCopy, g_tn, sizeof g_tn)) bad++;
+  }
+  Chk(!bad && go >= 60 && refused[mwm::kTreeMake] + refused[mwm::kTreeEmptied] >= 20 && !refused[mwm::kTreeShape] && !refused[mwm::kTreeHigh] && !refused[mwm::kTreeEdge] && !refused[mwm::kTreeLeaving] && !refused[mwm::kTreeFull],
+      "tree step: 400 random trees and slots: every plan that goes moves the slot's subtrees only and comes back; the others need a parent made or leave one empty");
+  if (bad || go < 60 || getenv("MWMASK_VERBOSE")) printf("  tree random: go %d, bad %d, make %d, emptied %d\n", go, bad, refused[mwm::kTreeMake], refused[mwm::kTreeEmptied]);
+}
+
 int main() {
   RotTests();
   StripTests();
@@ -243,6 +371,7 @@ int main() {
   ArmTests();
   WinTests();
   SlideTests();
+  TreeTests();
   printf("mwmask self-check: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
   return g_fails ? 1 : 0;
 }

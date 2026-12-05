@@ -610,9 +610,12 @@ Site H is wired: centre - terrain shift - the cell's extra, the extra being 0 un
 second step of that day (handoff §13) the table passes read the rectangle: pass Rt (chunk table, column clear, seam,
 G keys), R-8's tables and G grids, the R-9 gate and strip, the re-entry of held roads and ponds, the sea step; each
 proved equal to the whole-window pass on the whole grid (the self-check run again with the rectangle path forced)
-and run for one slot of a two-slot fake with the other slot untouched. Not yet: `Session`'s window and shift commit
-and the world-lot tree step below, so the gate still arms the whole grid only, which is the single window's slide
-[verified, self-check].
+and run for one slot of a two-slot fake with the other slot untouched. Since the third step (handoff §14) `Session`'s
+window and its shift commit follow the armed rectangle. Since the fourth (handoff §15) the world-lot tree step below
+is planned for a slot (`mwm::TreePlan`, `UhTreeMask`): the child slots and parent links as planned values that the
+existing UH writer applies and rolls back, and only the slot's footprint polygons move. It is the plan half: a step
+that needs a parent node made or leaves one empty is refused, EA's node maker and release are not called yet. So the
+gate still arms the whole grid only, which is the single window's slide [verified, self-check].
 
 **World-lot routing trees at 256 m (G-563, closed statically, MW-0).** Read: insert `0x6653A0` (recursive, three
 callers `0x66563E`, `0x66570A`, `0x665E72`), the bounds setter `0x6646F0` and the walk cursor `0x66A040` [verified].
@@ -638,6 +641,11 @@ callers `0x66563E`, `0x66570A`, `0x665E72`), the bounds setter `0x6646F0` and th
   and street objects, all far below 512 m) [inferred]; the step counts entries above depth d once per slot
   (`mwTreeHighEntries`) and, if any, re-inserts that footprint with EA's per-object re-make `0x8334A0` (the docs/022
   fallback) instead of moving it.
+- **Correction (MW-2, 2026-12-05): a leaf has no parent link.** A leaf keeps its entry list at `+0x08` (s3 docs/98
+  §3.1: a heap array when bit 0 is set, else one inline entry), where an internal node keeps its parent. The step
+  writes `+0x08` only for a subtree root that is an internal node; written to a leaf it would destroy the entry
+  list. The same sentence stood in docs/022 §8.7.8 item 1 (method P) [the leaf layout is verified in s3 docs/98, not
+  read again in the binary here; the plan refuses an internal subtree root whose `+0x08` is not the node above it].
 - **Correction to docs/022 §8.7.8 item 1:** `0x664CE0` is a reference release (clear the pointer, drop the refcount
   byte `+0x07`, delete at zero), not the node constructor [verified body]. The node maker on the split path is the
   call before it, `0x628B70` [inferred from the split sequence].

@@ -267,6 +267,66 @@ static void SelfCheckUh() {
     RD(UA(portal) + 0x4C) = 0xABC4000u | 1;   // chunk x 1: x - 2 falls off the grid
     Chk(UhGate(UA(rw), UA(wm), UA(R), wl2, -64, -32, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "uh3-portal-dropped"), "UH-3: portal off the grid refuses");
     UhFree(); RD(UA(portal) + 0x4C) = 0xABC4000u | (DWORD)c0;
+    // 10) MW-2: one slot slides alone (docs/049 §6.1). The tree stands; the slot's 256 m subtrees move inside it; only
+    // the slot's footprint polygons move. 8 x 8 cells, two slots of 4 x 8; the fake of test-mwmask's TreeTests.
+    { const MkState m0 = g_mk; const int f0m = g_mkForce; const long mv0 = g_mwTreeMoved, rf0 = g_mwTreeRefused, hi0 = g_mwTreeHigh;
+      BYTE* nd = UhZ(16 * 0x20); BYTE* snap = UhZ(16 * 0x20);
+      if (nd && snap) {
+        auto N = [&](int i) { return UA(nd) + 0x20 * (DWORD)i; };
+        auto inner = [&](int i, int parent) { RD(N(i)) = kUhInnerVt; RD(N(i) + 4) = 0x4101; RD(N(i) + 8) = parent < 0 ? 0 : N(parent); };
+        auto leaf = [&](int i) { RD(N(i) + 4) = 0x4100; RD(N(i) + 8) = 0xAAAA0001; };
+        // 0 root; 1 Q0 (cells 0..3 x 0..3), 2 Q1 (4..7 x 0..3); 3 P00 (0..1 x 0..1), 4 P10 (2..3 x 0..1), 5 PE (4..5 x 0..1);
+        // 6 K leaf (0, 0), 7 B internal (1, 0), 8 L leaf (1, 1), 9 M leaf (2, 1), 10 E leaf (4, 0), 11 a leaf under B
+        inner(0, -1); inner(1, 0); inner(2, 0); inner(3, 1); inner(4, 1); inner(5, 2); leaf(6); inner(7, 3); leaf(8); leaf(9); leaf(10); leaf(11);
+        RD(N(0) + 0xC) = N(1); RD(N(0) + 0xC + 4) = N(2); RD(N(1) + 0xC) = N(3); RD(N(1) + 0xC + 4) = N(4); RD(N(2) + 0xC) = N(5);
+        RD(N(3) + 0xC) = N(6); RD(N(3) + 0xC + 4) = N(7); RD(N(3) + 0xC + 12) = N(8); RD(N(4) + 0xC + 8) = N(9); RD(N(5) + 0xC) = N(10); RD(N(7) + 0xC + 8) = N(11);
+        memcpy(snap, nd, 16 * 0x20);
+        const DWORD root0 = RD(UA(tree) + 0x24);
+        RD(UA(tree) + 0x24) = N(0); RF(UA(tree) + 4) = 0; RF(UA(tree) + 8) = 0; RF(UA(tree) + 0xC) = 2048; RF(UA(tree) + 0x10) = 2048; RF(UA(tree) + 0x38) = 2048;
+        // the footprint stands at (3000, 100): outside this world of 2048 m, so it is put into the east slot at (1500, 100)
+        RF(UA(pts)) = 1500; RF(UA(pts) + 8) = 1510; RF(UA(cache) + 0x10) = 1500; RF(UA(cache) + 0x18) = 1510;
+        const Win ww = { 0, 1024, 0, 2048 }, we = { 1024, 2048, 0, 2048 };
+        const mwm::Rect west = { 0, 0, 4, 8 }, east = { 4, 0, 8, 8 };
+        g_mkForce = 0; g_mk.slot = 3; g_mk.r = west; g_mk.cols = 8; g_mk.rows = 8; g_uhTree = 1; g_uhLot = 0;
+        gr = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1);
+        Chk(gr == 1 && g_uh.n == 7 && g_mwTreeMoved == mv0 + 4 && RF(UA(tree) + 4) == 0, "UH-1 mask gate: the west slot one cell east: 7 tree values, the origin stands, the east slot's footprint is not planned");
+        Chk(UhApply(0) == 0 && RD(N(3) + 0xC) == 0 && RD(N(3) + 0xC + 4) == N(6) && RD(N(3) + 0xC + 12) == 0 && RD(N(4) + 0xC) == N(7) && RD(N(4) + 0xC + 8) == N(8) && RD(N(4) + 0xC + 12) == N(9) && RD(N(7) + 8) == N(4),
+            "UH-1 mask forward: K, B, L, M stand one cell east; B's parent link is its new parent");
+        slots = 0;
+        Chk(RD(N(6) + 8) == 0xAAAA0001 && RD(N(8) + 8) == 0xAAAA0001 && !memcmp(nd + 5 * 0x20, snap + 5 * 0x20, 0x20) && !memcmp(nd + 2 * 0x20, snap + 2 * 0x20, 0x20) && RF(UA(pts)) == 1500 && UhVerify(1, 1, &slots) == 0,
+            "UH-1 mask forward: no leaf's entry list is written; the east slot's nodes and footprint stand; verify passes");
+        Chk(UhUndo() && !memcmp(nd, snap, 16 * 0x20), "UH-1 mask rollback: every node back");
+        UhFree();
+        // the east slot one cell east: E moves inside its parent, and the footprint of that slot moves
+        g_mk.r = east;
+        gr = UhGate(UA(rw), UA(wm), UA(R), we, 256, 0, 1, 1, &li, 1);
+        Chk(gr == 1 && g_uh.n == 2 + 8 && UhApply(0) == 0 && RD(N(5) + 0xC + 4) == N(10) && RD(N(5) + 0xC) == 0 && RF(UA(pts)) == 1756 && RF(UA(cache) + 0x18) == 1766 && !memcmp(nd + 3 * 0x20, snap + 3 * 0x20, 2 * 0x20),
+            "UH-1 mask: the east slot alone: its subtree and its footprint polygon move, the west slot's nodes stand");
+        Chk(UhUndo() && !memcmp(nd, snap, 16 * 0x20) && RF(UA(pts)) == 1500, "UH-1 mask rollback: nodes and polygon back");
+        UhFree();
+        // the plan half's refusals reach the gate's result by name
+        g_mk.r = west; RD(N(3) + 0xC) = 0;   // without K: B and L leave their parent empty
+        const long r1 = g_mwTreeRefused;
+        const bool emptied = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "mw-tree-parent-emptied") && g_mwTreeRefused == r1 + 1; UhFree();
+        RD(N(3) + 0xC) = N(6); RD(N(1) + 0xC + 4) = 0;   // without the parent of cells 2..3 x 0..1
+        const bool missing = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "mw-tree-parent-missing"); UhFree();
+        RD(N(1) + 0xC + 4) = N(4); RD(N(1) + 4) = 0x4100;   // a leaf above the 256 m level
+        const long h1 = g_mwTreeHigh;
+        const bool high = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "mw-tree-high-entries") && g_mwTreeHigh == h1 + 16; UhFree();
+        RD(N(1) + 4) = 0x4101; RF(UA(tree) + 0x38) = 3000;
+        const bool shape = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "mw-tree-shape"); UhFree();
+        RF(UA(tree) + 0x38) = 2048;
+        Chk(emptied && missing && high && shape && !memcmp(nd, snap, 16 * 0x20), "UH-1 mask gate: a parent left empty, a parent to make, an entry above the 256 m level and a tree of another shape refuse by name; nothing written");
+        // nothing armed: the same gate call is UH-1's origin step again
+        g_mk.slot = 0; RF(UA(tree) + 4) = -1; RF(UA(tree) + 8) = -1; RF(UA(tree) + 0xC) = 2049; RF(UA(tree) + 0x10) = 2049; RF(UA(tree) + 0x38) = 4096;
+        gr = UhGate(UA(rw), UA(wm), UA(R), win, -256, 0, 1, 1, &li, 1);
+        Chk(gr == 1 && g_uh.n == 2 + 8 && UhApply(0) == 0 && RF(UA(tree) + 4) == -257 && !memcmp(nd, snap, 16 * 0x20) && RF(UA(pts)) == 1244, "UH-1 without a mask, the same nodes: the origin moves, no node is written, every footprint moves (the single window's step)");
+        UhUndo(); UhFree();
+        RD(UA(tree) + 0x24) = root0;
+        RF(UA(pts)) = 3000; RF(UA(pts) + 8) = 3010; RF(UA(cache) + 0x10) = 3000; RF(UA(cache) + 0x18) = 3010;
+      }
+      _aligned_free(nd); _aligned_free(snap);
+      g_mk = m0; g_mkForce = f0m; g_mwTreeMoved = mv0; g_mwTreeRefused = rf0; g_mwTreeHigh = hi0; g_uhTree = 1; g_uhLot = 1; }
     // 7) switches off: the gate touches nothing
     g_uhTree = g_uhLot = 0; f0 = g_uhFakeFlushes;
     Chk(UhGate(UA(rw), UA(wm), UA(R), win, -2048, 0, 1, 1, &li, 1) == 0 && !g_uh.on && g_uhFakeFlushes == f0, "UH off: nothing planned, no EA call");
