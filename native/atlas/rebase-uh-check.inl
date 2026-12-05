@@ -283,6 +283,16 @@ static void SelfCheckUh() {
     RF(eL + 0xA0 + 52) = 9;
     Chk(UhGate(UA(rw), UA(wm), UA(R), wl2, -64, -32, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "uh3-matrix-stale"), "UH-3: stale matrices refuse");
     UhFree(); RF(eL + 0xA0 + 52) = 0.5f;
+    // 6b) one float ulp off the builders is the same matrix (atlas-g695-1205c: stored 0, built 1.1920929e-07); a value the
+    // shift leaves alone keeps its stored bits. 1e-4 off a unit-scale value is still stale.
+    RF(eL + 0xA0 + 4) = 1.1920929e-07f;   // w2l [1]: the builders give 0
+    gr = UhGate(UA(rw), UA(wm), UA(R), wl2, -64, -32, 1, 1, &li, 1);
+    Chk(gr == 1 && g_uh.entries == 1 && g_uh.nearOnly == 1, "UH-3: a one-ulp difference is the same matrix (counted)");
+    Chk(UhApply(0) == 0 && RD(eL + 0xA0 + 4) == Bits(1.1920929e-07f) && RF(eL + 0xA0 + 48) == -2936, "UH-3 forward: a value the shift leaves alone keeps its stored bits");
+    UhUndo(); UhFree();
+    RF(eL + 0xA0 + 4) = 1e-4f;
+    Chk(UhGate(UA(rw), UA(wm), UA(R), wl2, -64, -32, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "uh3-matrix-stale"), "UH-3: 1e-4 off a unit-scale value is stale");
+    UhFree(); RF(eL + 0xA0 + 4) = 0;
     RD(UA(portal) + 0x4C) = 0xABC4000u | 1;   // chunk x 1: x - 2 falls off the grid
     Chk(UhGate(UA(rw), UA(wm), UA(R), wl2, -64, -32, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "uh3-portal-dropped"), "UH-3: portal off the grid refuses");
     UhFree(); RD(UA(portal) + 0x4C) = 0xABC4000u | (DWORD)c0; RF(UA(pu) + 0x54) = 7;   // ref 0 with a point: in no game

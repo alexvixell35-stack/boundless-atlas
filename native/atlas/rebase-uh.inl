@@ -85,6 +85,7 @@ static struct UhRun {
   UhMap* m; int nm, capm;
   int on, dirDone[2], mapDone[2], fogDone[2];
   int trees, fps, shared, entries, portals, keys, wlPortals, routes, loose;
+  int nearOnly;  // UH-3 entries whose stored matrices equal the builders' within UhNear's tolerance, not bit for bit
   DWORD fd, fdOld; int fdSet;
   // MW-2: nodes a slot's tree step made or takes out (UhTreeMask); at1: the step's values stand; lock: the routing lock
   mwm::TreeLink *made, *dead; int nMade, nDead, at1; DWORD lock;
@@ -356,14 +357,27 @@ static int UhPolys(DWORD P, const DWORD* trees, int nt, float dx, float dz, int 
 
 static __declspec(align(16)) BYTE g_uhLotLike[0x1C0];
 static int g_uhStaleLines;  // UH-3 stale-matrix diagnostic lines this session (cap 4)
+// atlas-g695-1205c (2026-12-05): a stored w2l value was 0 where EA's builder gives 1.1920929e-07 (one float ulp of 1.0), so
+// the bit compare refused every entry. Equal here = within 16 ulps of the larger of 1 and the two values (translations of
+// a few thousand metres: a few mm); a lot that moved or turned differs by far more. NaN is never equal.
+static bool UhNear(const float* m, DWORD at) {
+  for (int i = 0; i < 16; i++) {
+    float s = RF(at + 4 * i), d = m[i] - s, k = 1.0f;
+    if (d < 0) d = -d;
+    if (fabsf(m[i]) > k) k = fabsf(m[i]);
+    if (fabsf(s) > k) k = fabsf(s);
+    if (!(d <= 16.0f * 1.1920929e-7f * k)) return false;
+  }
+  return true;
+}
 static int UhLotEntry(DWORD e, DWORD lot, float dx, float dz, int w, int h, int oneWay) {
   // the stored matrices must be EA's builders of the lot as it is (sim thread, as EA's lot add)
   __declspec(align(16)) float a[16], b[16];
   memset(g_uhLotLike, 0, sizeof g_uhLotLike);
   memcpy(g_uhLotLike + 0x190, (const void*)(DWORD_PTR)(lot + 0x190), 16); memcpy(g_uhLotLike + 0x1A0, (const void*)(DWORD_PTR)(lot + 0x1A0), 4);
   g_lotW2L((DWORD)(DWORD_PTR)g_uhLotLike, a); g_lotL2W((DWORD)(DWORD_PTR)g_uhLotLike, b);
-  if (memcmp(a, (const void*)(DWORD_PTR)(e + 0xA0), 64) || memcmp(b, (const void*)(DWORD_PTR)(e + 0xE0), 64)) {
-    // first live run (2026-12-05): every entry refused here; name the first differing value of each matrix
+  if (!UhNear(a, e + 0xA0) || !UhNear(b, e + 0xE0)) {
+    // name the first differing value of each matrix
     if (g_uhStaleLines++ < 4) {
       int i = 0, j = 0;
       while (i < 16 && Bits(a[i]) == RD(e + 0xA0 + 4 * i)) i++;
@@ -375,10 +389,15 @@ static int UhLotEntry(DWORD e, DWORD lot, float dx, float dz, int w, int h, int 
     g_uhWhy = "uh3-matrix-stale"; return -1;
   }
   float ox = RF(lot + 0x190), oz = RF(lot + 0x198);
+  if (memcmp(a, (const void*)(DWORD_PTR)(e + 0xA0), 64) || memcmp(b, (const void*)(DWORD_PTR)(e + 0xE0), 64)) g_uh.nearOnly++;
   if (!UhShiftOk(ox, dx) || !UhShiftOk(oz, dz)) return -1;
   RF((DWORD)(DWORD_PTR)g_uhLotLike + 0x190) = Sh(ox, dx); RF((DWORD)(DWORD_PTR)g_uhLotLike + 0x198) = Sh(oz, dz);
-  g_lotW2L((DWORD)(DWORD_PTR)g_uhLotLike, a); g_lotL2W((DWORD)(DWORD_PTR)g_uhLotLike, b);
-  for (int i = 0; i < 16; i++) if (!UhPush(e + 0xA0 + 4 * i, RD(e + 0xA0 + 4 * i), Bits(a[i]), 2) || !UhPush(e + 0xE0 + 4 * i, RD(e + 0xE0 + 4 * i), Bits(b[i]), 2)) { g_uhWhy = "uh-memory"; return -1; }
+  __declspec(align(16)) float a1[16], b1[16];
+  g_lotW2L((DWORD)(DWORD_PTR)g_uhLotLike, a1); g_lotL2W((DWORD)(DWORD_PTR)g_uhLotLike, b1);
+  // a value the shift leaves alone in the builders' output (the rotation part) keeps EA's stored bits; the rest is rebuilt
+  for (int i = 0; i < 16; i++)
+    if ((Bits(a1[i]) != Bits(a[i]) && !UhPush(e + 0xA0 + 4 * i, RD(e + 0xA0 + 4 * i), Bits(a1[i]), 2))
+        || (Bits(b1[i]) != Bits(b[i]) && !UhPush(e + 0xE0 + 4 * i, RD(e + 0xE0 + 4 * i), Bits(b1[i]), 2))) { g_uhWhy = "uh-memory"; return -1; }
   const int dcx = (int)(dx / 32.0f), dcz = (int)(dz / 32.0f), delta = dcz * w + dcx;
   // anchor: u16 waypoint +0x08, u16 chunk +0x0A (0xFFFF: none [inferred])
   DWORD an = RD(e + 8); int ac = (int)(an >> 16);
@@ -496,7 +515,8 @@ static int UhGate(DWORD rw, DWORD wm, DWORD R, const Win& win, float dx, float d
       if (!e || !UhEntryIsOf(e, it.id)) { skipped++; continue; }    // no routing entry (not registered)
       if (UhLotEntry(e, it.p, dx, dz, w, h, oneWay) < 0) rc = -1;
     }
-    Log("UH-3 gate: lot entries %d (no entry %d), portals %d, edge keys %d in %d hashes, values %d", g_uh.entries, skipped, g_uh.portals, g_uh.keys, g_uh.nm, g_uh.n - n0);
+    Log("UH-3 gate: lot entries %d (no entry %d, matrices equal within the tolerance only %d), portals %d, edge keys %d in %d hashes, values %d",
+        g_uh.entries, skipped, g_uh.nearOnly, g_uh.portals, g_uh.keys, g_uh.nm, g_uh.n - n0);
   }
   if (rc < 0) { UhTreeEnd(); g_uhRefused++; Log("RESULT REFUSED %s; nothing written", g_uhWhy ? g_uhWhy : "uh"); return -1; }   // MW-2: nodes made for a tree before the refusal go back
   g_uhFps += g_uh.fps; g_uhEntries += g_uh.entries; g_uhPortals += g_uh.portals; g_uhKeys += g_uh.keys;
