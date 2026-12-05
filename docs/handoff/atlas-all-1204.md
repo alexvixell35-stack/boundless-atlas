@@ -200,3 +200,66 @@ callers do. Test only. Not run under ASan: `native/atlas-oop` and its tests, `na
   (`rebase-split.inl`); both call it, neither patches it.
 - Save handler order, ini keys, gap ids, docs/index.md lines: nothing used twice by two lanes (the `fd` and `seed`
   gates share order 40 on main already).
+
+## 6. Found in the first game run of job B (2026-12-05, s3 queue `atlas-all-1204-local-b`, build `6fccc32`)
+
+Sunset Valley, a new game from the world file, the first household played, 14 min. The street census fix held
+(`atlas:tile street objects=1571 tiles=9`). Two findings, both fixed in code here; neither fix has run in a game.
+
+### 6.1 Re-cloud: no lot went out (`out=0 refused=17 scans=17`)
+
+Every refusal was P1's and each is right [verified in `PagedLots.cs`; no rule was changed]:
+
+| Refusal in atlas.log | Rule | Verdict |
+|---|---|---|
+| `a Sim is routing within 250 m` (the lot `recloud auto` picked) | `Refusal`, `RouteAware` off: any routing Sim, NPCs too, inside `FarM` of the lot | right. It changes by the minute and the command asked one lot once |
+| `Sim reference: queued interaction` (one lot, each time) | `SimRefers`: a Sim of any scope at any distance has an interaction queued on the lot or an object on it | right. No distance term on purpose: `drop` destroys the target. Which Sim: not in the log [inferred: an NPC on its way there] |
+| `the household refers to an object on the lot` (two lots) | `BuildScope`: an object on the lot is within 6 references of the household, its Sims or their descriptions | right. Which reference: not in the log [inferred: a job or school location] |
+| `object 320800F6009241A0: no script proxy (unknown scope)` (one lot, minutes apart) | `ObjectsRefusal`: an id in the native lot vector has no script object | right as built: `drop` destroys through the script object, so this one would stay in the vector and `drop` would FAIL. What the object is: unknown, see the open item |
+
+The bug was the pick, not a refusal [verified in the log and `Recloud.cs`]: a scan asked P1 for one lot (`order[0]`),
+a refusal set the next scan 30 s later and backed the lot off for 60 s. So the two best lots that P1 always refuses
+came free again in turn and took every scan: 17 scans asked 5 lots of 92, the last 12 scans the same two. The test
+command had the same shape: `recloud auto` asked one lot and ended.
+- Fix (`RecloudCore.Pick`, `Session`; rule version 2): one scan asks P1's own `Refusal` for the best 16 lots (64 for
+  the test command) with one walk of the household's references, and the first lot P1 allows goes out through the
+  same `out` and `drop`, which ask P1 again. A refused lot waits 1, 2, 4 .. 32 min, from 1 min again once it went out.
+- Self-check: `tools/selftest/recloud` 103 checks, 62 mutants. One check is the run's case: 92 lots, P1 refuses the 91
+  best for ever, and the one it allows goes out inside 7 minutes; with the old flat wait that check fails.
+- Log: `atlas:recloud refused lot=.. why=..: <reason>` now comes from the pick, at most twice per lot and session, and
+  no longer carries `p1: RESULT REFUSED lot ..` inside. `atlas:recloud script on version 2`.
+- The same fault elsewhere [verified by reading the back-off users in `mods/atlas/src`: `Born.cs`,
+  `SlideDriveCore.cs`]: none of this shape. Born's back-off already doubles (5 s to 5 min) and its loops skip a
+  backed-off lot and go on. One place waits behind a backed-off lot: the planner's head lot in `Born.Tick`
+  (`Predict.Next`), a speculative page-in only; not followed further.
+- s3 repro `atlas-all-stream-sv` asks `recloud auto` again after each minute of play.
+- Open, for the owner: (a) the object without a script proxy pins the largest far lot of Sunset Valley for the whole
+  session. To say whether it is scenery the refusal line needs the object's native class, which needs a new internal
+  call; not built. (b) With `RouteAware=0` any routing Sim inside 250 m blocks a lot, which in a town of this size is
+  most lots at most times [inferred from one run]; the route-aware arm (`RouteAware=1`, needs `[Rings] CrossGate=1`)
+  was not part of this job.
+
+### 6.2 Born skipped nothing: the world file is not a file package (born 5)
+
+`atlas:born load-summary lots 92, skipped 0 ..; not skipped: source not a DBPF file 29 (a source package had vtable
+0x00FFD790, not 0xFB2600)`.
+- The class at `0xFFD790` is EA's read-only stream package, "ResourceSystem/DatabasePackedStream" (docs/036 V-036-13
+  has the addresses) [verified, capstone on the installed 1.67 image, link stamp `0x52DEC247`]. The world load
+  (`0xC63500`, "World/WorldDB") makes this class in both of its branches, so born 1 to 4 never skipped a lot of a world
+  file on any PC [inferred: only this PC has run it]. The world cache settings are not the cause: the site that reads
+  `IgnoreWorldCache` (`0x6CC570`) opens another package, for the CAS compositor cache [verified].
+- Born needs only the path from the source package: the list is keyed by the world file, and the page-in opens that
+  file itself through P1's file package (`born.inl`, `OpenPackage`) [verified in code]. The stream package keeps its
+  path at `+0x1C` / `+0x20`, where the file package has `+0x24` / `+0x28` [verified: its slots `+0x28` and `+0x2C`].
+- Fix: `BornSource` reads the path of either class and refuses any other; `kBornVersion` 5; the born self-check has 3
+  more checks (each class with its path at the other's offsets refuses). Behind the same switch, `[PagedLots]
+  BornPaged=1`, default 0.
+- Not verified, no game run: that the stored path is the `.world` file's; that `born mark` now writes a list; that a
+  skipped lot pages in. With no list for the world the next run should show `not listed` where it showed `source not
+  a DBPF file`, and an `atlas:born list world=..` line with the path.
+- EA 1.69: `0xFFD790` has no row in docs/034 and `sites-ea169.h` (the file package's row is "inferred, nearest").
+
+### 6.3 Pins after this
+
+Start line: `born=5`, the commit of this head. `atlas:born start version 5`, `atlas:recloud script on version 2`,
+born self-check 38 checks. The s3 queues `atlas-all-1204*` are repinned with the build they are staged with.
