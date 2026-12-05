@@ -30,6 +30,7 @@
 // H3: footpath and sidewalk road-search points (World.FindPlaceOnRoadOffScreen) keep to the search centre's slot (MwRoadHook).
 // H2: a spawn with no lot (Service.GetPositionInRandomLot(null)) draws its lot from the active home's slot (MwRandomLotHook).
 // H2: a service job prefers pool Sims whose virtual home is in the job lot's slot (MwServiceSimHook).
+// G-578 Q6: the teen hangout is drawn in the active home's slot (MwHangoutHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -102,7 +103,9 @@ namespace Atlas
                                         typeof(MwRoadHook), "RoadHook", "RoadOrig"))
                 + ", null-lot spawn " + In(FreezeSwap.Patch(typeof(Service), "GetPositionInRandomLot", new Type[] { typeof(Lot) },
                                                             typeof(MwRandomLotHook), "PosHook", "PosOrig"))
-                + ", service virtual home " + In(ServiceSim());
+                + ", service virtual home " + In(ServiceSim())
+                + ", teen hangout " + In(FreezeSwap.Patch(typeof(LotManager), "ChooseNewTeenHangout", Type.EmptyTypes,
+                                                          typeof(MwHangoutHook), "HangHook", "HangOrig"));
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -474,6 +477,40 @@ namespace Atlas
 
         public SimDescription NewHook(Lot lot) { return sT != null ? null : NewOrig(lot); }
         public SimDescription NewOrig(Lot lot) { return null; }  // stub: receives EA's body
+    }
+
+    // G-578 Q6 (docs/049 §3.5, one per world): LotManager.ChooseNewTeenHangout (at load when none is stored, then every
+    // kNumDaysToChangeTeenHangout days by alarm) draws the teen hangout from every commercial lot of the world. The
+    // high-school TNS names it to the household's teens; ScoreTeenHangoutForLot / ForRabbitHole draw teens' autonomy to
+    // it. The draw keeps to the active household home's slot: while EA's pick is out of the slot, EA's body draws again
+    // (each call leaves out the last pick, as it leaves out the old hangout), up to kHangTries. No commercial lot in the
+    // slot (EA's filter, LotType.Commercial): EA's pick stays (lotPicksNone). No active home, or one window: EA's body.
+    public static class MwHangoutHook
+    {
+        const int kHangTries = 64;
+        public static void HangHook()
+        {
+            HangOrig();
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            Household h = t != null ? Household.ActiveHousehold : null;
+            Lot home = h != null ? h.LotHome : null;
+            Lot pick = home != null ? LotManager.TeenHangout : null;
+            if (pick == null) return;
+            MwLotPicks.sPicks++;
+            Vector3 c = home.GetCenterPosition();
+            if (MwLotPicks.Same(t, c.x, c.z, pick)) return;
+            bool any = false;
+            foreach (Lot l in LotManager.AllLots)
+                if (l != null && l.LotType == LotType.Commercial && MwLotPicks.Same(t, c.x, c.z, l)) { any = true; break; }
+            for (int i = 0; any && i < kHangTries; i++)
+            {
+                HangOrig();
+                pick = LotManager.TeenHangout;
+                if (pick == null || MwLotPicks.Same(t, c.x, c.z, pick)) return;
+            }
+            MwLotPicks.sNone++;
+        }
+        public static void HangOrig() { }  // stub: receives EA's body
     }
 
     // H3 (docs/049 §3.5, V-049-10): World.FindPlaceOnRoadOffScreen, the script wrapper of the native road search, returns the

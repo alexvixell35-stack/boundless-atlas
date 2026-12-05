@@ -1360,3 +1360,30 @@ swap holds.
 H2 is now complete. Boot line: `.., null-lot spawn in, service virtual home in`.
 
 build pkg=0b95810a; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
+
+## 35. G-578 Q6: the teen hangout is drawn in the active home's slot; the left-sites of H6 (2026-12-05)
+
+docs/049 §3.5, quota group Q6 ("one per world"). `LotManager.ChooseNewTeenHangout` draws the teen hangout uniformly
+from every commercial lot of the world, leaving out the old one. It runs at load when none is stored
+(`InitTeenHangout`), then by a repeating alarm every `kNumDaysToChangeTeenHangout` days. Readers [verified: IL scan]:
+the high-school event `EventLearnAboutTeenHangout` and `ShowTeenHangoutTNS` (a message to the household's teens), and
+`ScoreTeenHangoutForLot` / `ScoreTeenHangoutForRabbitHole` (teen autonomy toward the lot). One hangout for all slots
+is most often in another slot.
+
+**Hook.** `MwHangoutHook` swaps the static body; it does not yield. With a live table and an active household home,
+EA's pick stays when its centre is in the home's slot. Otherwise EA's body draws again while the pick is out of the
+slot, up to 64 times. Each call leaves out the last pick, as EA leaves out the old hangout, so the old hangout comes
+back only when it is the slot's one commercial lot. No commercial lot in the slot (EA's filter, `LotType.Commercial`):
+EA's pick stays (`lotPicksNone`). No active home, or one window: EA's body. ts3fixes does not swap it.
+
+Not taken from Q6: the base camp (travel worlds) and the city hall picks (not read yet). The other quota groups (Q1
+to Q5) need the per-slot tables of G-578.
+
+**Also left (H6):** `KillSim.KillSimExecute` and `KillRoommate.KillSimExecute` (story-progression deaths). Their
+mausoleum draw is inline over `Queries.GetObjects<IMausoleum>()`, and the body calls `Simulator.Sleep(0)` before
+`TryToAdd`. A swap of the body or its one-argument wrapper would hold a hook frame across that yield (FreezeSwap's
+limit), and the generic finder and `RandomUtil` draw cannot be swapped. Left as §30 says.
+
+Boot line: `.., service virtual home in, teen hangout in`.
+
+build pkg=7dedd824; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
