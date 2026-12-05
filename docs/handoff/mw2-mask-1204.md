@@ -1584,3 +1584,30 @@ Not run in a game; no queue sets `RayClip=1` yet. A queue that tests it needs `S
 mask, and should read `atlas:mw rayclip installed` and `rayClips=` above 0 after camera moves near a slot's edge.
 
 build pkg=de575fc9; icall-guard, swap-target-check, selfcheck-standdown-check PASS.
+
+## 44. MW-10 world-lot review: no new hook (2026-12-05)
+
+docs/049 §3.5, the "World lot" row (`GetWorldLot()` and "same lot" tests: one world lot spans every slot, so a lot
+filter does not separate slots; marked inferred) and the MW-10 plan item "world-lot review".
+
+**Census** [verified, IL scan of Sims3GameplaySystems and Sims3GameplayObjects]: 32 methods call
+`LotManager.GetWorldLot`. Decompiled where the class was not plain from the name:
+
+| Kind | Callers | Slot effect |
+|---|---|---|
+| a "not the world lot" guard | `SpawnJob.Definition.Test`, `Burglar.BurglarSpawnHelper.SpawnBurglar` (the household's own lot), `FieldTripSituation` constructor, `FieldTripSituation.RabbitHoleFieldTrip.Definition.Test`, `Phone.RandomInvitationCall.GetQueryResponse` and `OnAnswered` (the caller's home) | none |
+| "no lot: the world lot" fallback | `GameObject.Dispose`, `GameObject.InternalOnSetLotCurrent`, `ReactionBroadcaster.Init` (the pulse is radius-limited; its sight test is §42), `DrillHole.EscapeFromDrillHole.Run` (after `GetFarthestLot`, hooked in §21), `Teleporter.TeleportInteractionBase.GetTargetLot` (§37), `InteriorDesigner.WatchRenovation.GetTargetLot` | covered or none |
+| local by radius | `BusyCrowd.Create` (150 m around one fixed point); local autonomy on the world lot (`Autonomy.ScoreInteractionsForLocalAutonomy` takes `FindClosestLotForLocalAutonomy`: the nearest known lot under `kDistanceThresholdForClosestLot`, value not read) | none while that threshold stays under the 256 m guard [inferred] |
+| travel, debug, UI | `TravelUtil` and `MovingWorldUtil` triggers (4), `Sim.DEBUG_GoTo*World` (2), the three map tags' `IsSimInContainer`, `Camera.GetClosestVisibleLot`, `Commands.OnLogObjectsOnLot`, `Bin.PlaceHousehold`, `TestSituation` | none |
+| world-wide by design | `PondManager.OnPondStateChanged` (season pond state); `Autonomy.ScoreInteractionsForMetaAutonomy` | H4 (joint with s3) |
+| not read | `MailCarrierSituation.RunFromDog.Run` (the decompiler failed), `SimRoutingComponent.CheckAndUpdateForHouseboats`, `FieldTripSituation.BringAdultToSchool` and `OnAdultArrived` | school and boat routes from the Sim's own place [inferred] |
+
+The field trip's rabbit hole is set outside the school's alarm path (`School.BeginFieldTrip` only reads
+`sFieldTripRabbitHole`); the rabbit-hole interaction that sets it is player-picked, not a random draw.
+
+**Result.** No `GetWorldLot` caller draws from the world lot's objects across slots; the world-lot draws found in this
+pass are hooked already (§21, §37) or radius-limited. "Same lot" tests between two world-lot objects stay unhooked:
+both ends are on the world lot only when both stand outside every lot, and the reach checks that follow use EA
+distances. The docs/049 row moves from inferred to read, with H4 and the not-read rows left.
+
+Doc only; no build.
