@@ -1480,3 +1480,24 @@ One window or no kept lot: EA's cap. Not counted in `lotPicks`. Q5 is complete.
 Boot line: `.., ghost cap in, marine cap in`.
 
 build pkg=bf2c3dbe; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
+
+## 40. G-578 Q2: the service pool cap needs no hook; Q6's city hall (2026-12-05)
+
+docs/049 §3.5, group Q2 ("other slots use up the pool; the household lot is served first but can wait"; handling (a)
+a per-slot pool, or the cap times the requesting slots). Read [verified, decompiled; callers by IL scan]:
+
+| Use of the cap | What it bounds | Slot effect |
+|---|---|---|
+| `Service.CheckIfSimShouldBeAddedToPool` (`mPool.Count < GetMaxNumNPCsInPool()`, then `CreateNewNPCForPool(null)`) | the pool's pre-fill | none on service: see the next row |
+| `Service.FindSimForAssignment` | not bounded by the cap: when no pool Sim is free, it makes a new pool NPC (`CreateNewNPCForPool(lot)`, `AddSimToPool`) with no cap test | busy Sims in other slots never block a job |
+| `Firefighter.NeedsAssignment` (`assigned <= GetMaxNumNPCsInPool()`) | the firefighters sent to one lot | per lot, not per world |
+
+So no job waits on the cap, and Q2 needs no hook. The one cross-slot effect left is the pick itself, which §34 keeps to
+the job lot's slot. §34's first call refuses a new pool NPC only so that an out-of-slot pick cannot hide one EA would
+not make; EA's second call makes one whenever EA would.
+
+Q6's city hall (docs/049 lists "city hall picks"): the `ICityHall` uses are the graduation and career events
+(`School+GraduateInCityHall`, occupation rewards, celebrations). §25 (the career place nearest the home) and §30
+(graduation is a household message) cover them. No other city hall pick was found by name.
+
+Doc only; no build change.
