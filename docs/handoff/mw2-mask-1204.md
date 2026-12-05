@@ -1413,3 +1413,25 @@ like the subway's). Each needs its menu read.
 Boot line: `.., teen hangout in, subway menus in`.
 
 build pkg=0b838919; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
+
+## 37. G-578 Q4': a teleport gone wrong lands in the actor's slot; the hover train (2026-12-05)
+
+**Teleporter** [verified, decompiled]. `Teleporter.TeleportToRandomLot(Sim)` (private) draws a lot uniformly over
+`LotManager.AllLots` (not a tutorial lot, not the Sim's home) and returns a random outside point of it, made good with
+`FindGoodLocation`. It is the "gone wrong" teleport: with slots, a jump into another slot. It does not yield, and has
+no effect but its draw and a location query.
+
+**Hook.** `MwTeleportHook` swaps it. With a live table, EA's body draws again while its point is not in the actor's
+slot (`InSameSlot` at the actor's position), up to 64 times. None: EA's first point (`lotPicksNone`). One window or an
+invalid first point: EA's body. ts3fixes swaps `Teleporter+TeleportToCommunityLot+Definition::Test`, not this method.
+The player's own teleport target (`TeleportInteractionBase.GetTargetLot`, a lot the player picks) is left as it is.
+
+**Hover train** (EP11). `HoverTrainStation+TravelTo+Definition` and `+TravelToWith+Definition` have the subway's
+shape (§36): one item per station, the field `mDestination`, the nearest station as the target. EA lists them only in
+the future world (`GameUtils.IsFutureWorld()`, a travel world), so they are not hooked.
+
+Left of Q4': the routine machine and the tablet (their menus not read).
+
+Boot line: `.., subway menus in, teleport mishap in`.
+
+build pkg=120aa8e9; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.

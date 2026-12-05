@@ -32,6 +32,7 @@
 // H2: a service job prefers pool Sims whose virtual home is in the job lot's slot (MwServiceSimHook).
 // G-578 Q6: the teen hangout is drawn in the active home's slot (MwHangoutHook).
 // G-578 Q4': the subway's travel menus list the stations of the actor's slot (MwSubwayHook).
+// G-578 Q4': a teleport gone wrong lands in the actor's slot (MwTeleportHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -107,7 +108,9 @@ namespace Atlas
                 + ", service virtual home " + In(ServiceSim())
                 + ", teen hangout " + In(FreezeSwap.Patch(typeof(LotManager), "ChooseNewTeenHangout", Type.EmptyTypes,
                                                           typeof(MwHangoutHook), "HangHook", "HangOrig"))
-                + ", subway menus " + In(SubwayMenus());
+                + ", subway menus " + In(SubwayMenus())
+                + ", teleport mishap " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Rewards.Teleporter), "TeleportToRandomLot",
+                                                             new Type[] { typeof(Sim) }, typeof(MwTeleportHook), "RandHook", "RandOrig"));
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -575,6 +578,32 @@ namespace Atlas
         }
         public void AddOrigB(Sims3.Gameplay.Autonomy.InteractionObjectPair iop, Sim actor, Sims3.Gameplay.Objects.RabbitHoles.Subway target,
                              List<Sims3.Gameplay.Autonomy.InteractionObjectPair> results) { }  // stub: receives EA's body
+    }
+
+    // G-578 Q4' (teleporter): a teleport gone wrong (Teleporter.TeleportToRandomLot) sets the Sim down at a random point
+    // of any lot of the world (not a tutorial lot, not the Sim's home): with slots, a jump into another slot. EA's body
+    // has no effect but its draw and a location query, so it draws again while its point is out of the actor's slot, up
+    // to kTeleTries. None in the slot: EA's first point (lotPicksNone). One window: EA's body.
+    public class MwTeleportHook
+    {
+        const int kTeleTries = 64;
+        public Vector3 RandHook(Sim actor)
+        {
+            Vector3 first = RandOrig(actor);
+            MwSameSlotCore.Table t = actor != null && first != Vector3.Invalid ? MwLotPicks.Live() : null;
+            if (t == null) return first;
+            MwLotPicks.sPicks++;
+            Vector3 a = actor.Position, p = first;
+            for (int i = 0; ; i++)
+            {
+                if (p != Vector3.Invalid && MwSameSlotCore.InSameSlot(t, a.x, a.z, p.x, p.z)) return p;
+                if (i >= kTeleTries) break;
+                p = RandOrig(actor);
+            }
+            MwLotPicks.sNone++;
+            return first;
+        }
+        public Vector3 RandOrig(Sim actor) { return Vector3.Invalid; }  // stub: receives EA's body
     }
 
     // H3 (docs/049 §3.5, V-049-10): World.FindPlaceOnRoadOffScreen, the script wrapper of the native road search, returns the
