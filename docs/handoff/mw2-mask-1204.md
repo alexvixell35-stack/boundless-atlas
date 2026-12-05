@@ -1802,3 +1802,25 @@ list.
 Boot line: `.., spell summons in, dragon ghost cap in, ghost cap in, ..`.
 
 build pkg=fa60b8a9; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
+
+## 51. G-578 Q1: the desired-Sims ratio stays EA's; no Atlas swap sits in ts3fixes' autonomy worker list (2026-12-05)
+
+§41 left the ratio half of Q1 [verified, decompiled]. `Autonomy.GetDesiredNumSimsForMetaObject(venue, tuning, hours24,
+..)` returns the venue's desired Sims times `min(1, LotManager.Actors.Count / MetaAutonomyManager.GetTotalSimsRequired(
+hours24))`. The denominator is `sTotalSimsRequired`, a 24-point `DesireCurve` that `CalculateTotalDesiredNumSims`
+builds each hour from every public venue. With slots, both counts span all slots, so each venue gets the share
+averaged over the slots. A per-slot share differs from it only when the slots differ in actors per desired Sim.
+
+**Not built.** One curve cannot hold a share per slot, so the seam is `GetDesiredNumSimsForMetaObject` itself. Its
+callers are the venue scores (`Lot`, `RabbitHole`, `GardeningMetaObject`, `WorldPondHelper` `HowMuchItWantsSimToCome`,
+`GoHome` and `GoToVirtualHomeMeta` scores, the rabbit hole's followers), so it runs on every meta-autonomy search. Both
+overloads are on the allow-list of s3 ts3fixes' autonomy worker (`AutShadowLists.cs`). A FreezeSwap there either
+trips AutShadow's L3 sweep (`MonoMethod+0x08`: AutShadow off for the load) or runs the hook on the worker thread,
+where reading Sim positions is not safe and Atlas has no proven test for the thread (ts3fixes asks its native
+`IsWorker`). The gain (unequal slots only) does not pay for that.
+
+**Sweep.** No Atlas swap target is on that allow-list: the 41 method names that `FreezeSwap.Patch` names in
+`mods/atlas/src` against the 511 names in `AutShadowLists.cs`, 0 shared. `Autonomy.Update` (Freeze) is not on it
+either; FreezeSwap's header already notes that AutShadow needs it before it ships on.
+
+Left of Q1: this ratio. Nothing built; no boot line change.
