@@ -2136,3 +2136,24 @@ rectangle both go through `TestShrink`, so they agree. Accepted values: 0 (off) 
 Nothing else reads it; the pager and the slot table keep the tier's rectangle.
 
 build pkg=b9e055cb; icall-guard PASS. Not run in a game: the rerun is queued (1205s).
+
+## 63. PickProbe in the game: the picks hooks keep to the half (2026-12-05)
+
+`atlas-mw2-1205q` PASS, 8.9 min (Atlas 2bdd8bb, pkg 0a8b4bfa; Sunset Valley, a new game; Track=1 SameSlot=1 RayClip=1,
+Isolate and CameraClamp off) [verified, its atlas.log]. The first game run in which the MW-10 picks hooks picked.
+
+| Probe (twice: after load, after a minute of play) | Hooked pick in the half | EA's body in the half |
+|---|---|---|
+| `GetFarthestLot`: in the half, and the half's farthest | 16 / 16, 16 / 16 | 6 / 16 |
+| `GetNearestLot` | 16 / 16 | 16 / 16 |
+| `FindLotForServiceNPCToDisappearInto` | 16 / 16 | 7 / 16, then 8 / 16 |
+
+Split at x = 1048 over the 92 lots, 16 lots asked per probe; picks +48 and none +0 each time. The boot line lists
+`opportunity targets in` (§57). With the real table (one slot, nothing moved) no hook picked outside the probes:
+the sameslot quit line says `lotPicks=96 lotPicksNone=0` = two probes of 48. The identity rebase after them passed
+with every hook in: `RESULT PASS identity step (0, 0) slots 147884`, verify mismatches 0, physics drops 0. Tracker
+quit: updates 65, faults 0.
+
+Not shown: a pick under a live table (a masked slide that moved content, the arm gate's `-95`), the opportunity
+targets hook (no opportunity step ran), and the nearest pick differing from EA's (the nearest lot is in the half
+anyway).
