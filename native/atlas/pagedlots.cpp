@@ -201,6 +201,10 @@ extern "C" void CALLBACK AtlasSelfCheck(HWND, HINSTANCE, LPSTR, int) { SelfCheck
 static const DWORD kHostStamp = 0x52DEC247, kHostSize = 0x00E5A000;
 static const DWORD kWorldMgrPP = 0x011ECBC4, kObjSvcPP = 0x011DC350, kScriptHostPP = 0x011EE514, kLastIdP = 0x011D8900;
 static const DWORD kLotVtable = 0x01065268, kScriptCtxVtable = 0x01043F8C, kPkgVtable = 0x00FB2600;
+// EA's read-only package over a stream ("ResourceSystem/DatabasePackedStream", 0xB0 bytes, constructor 0x72CC60): the class
+// a world file is opened as (0xC63500, "World/WorldDB"). Same interface as kPkgVtable for slots 0..21; its path string is
+// at +0x1C (begin) / +0x20 (end), as its slot +0x28 0x72C920 returns it (docs/036 V-036-13).
+static const DWORD kPkgStreamVtable = 0x00FFD790;
 static const DWORD aNewTagged = 0x004E41F0, aNew = 0x004E4170, aPkgCtor = 0x004A8F70;
 static const DWORD aCtxCtor = 0x007D76F0, aCtxDtor = 0x007D7760, aSetInit = 0x00936EB0, aSetFill = 0x009375A0, aSetMode = 0x00936DB0, aSetDtor = 0x00936CE0;
 static const DWORD aWriterCtor = 0x007D3F70, aWriterInit = 0x007D4420, aWriterDtor = 0x007D3EC0, aReaderCtor = 0x007D3C30, aReaderDtor = 0x007D3C60;

@@ -43,7 +43,7 @@ run in a game.
    NPC residents and real estate never see an empty home.
 5. **Open, for the queue to answer:** P1's page-in has never run in a game (docs/020); a deferred per-lot load
    without the world-start events equals EA's load (I-036-2, checked by the census and lot worth of `born in all` against the off arm, T9); the world
-   file's package vtable is `0xFB2600` (logged at runtime); how many lots survive the pins (T8; a 2048 m region
+   file's package vtable (answered 2026-12-05: `0xFFD790`, V-036-13); how many lots survive the pins (T8; a 2048 m region
    with default rings has few D0 lots anyway).
 
 ## 1. Where EA's load can skip a lot (Steam 1.67)
@@ -272,8 +272,8 @@ review fixes of §8.1 (commit ids in the report; the pre-rebase history is on `b
 - P1's page-in (`In()`) has never run in a game; the queue is its first run through the born path.
 - A deferred per-lot load misses world-load events (`OnStartup`, world-start walks of §7); the pins and T9 cover the
   known ones, not unknown ones.
-- The world file's package vtable is assumed to be the DBPF file package `0xFB2600`; another value refuses the skip
-  (reason 5, logged with the vtable).
+- The world file's package is EA's stream package `0xFFD790` (V-036-13; versions 1 to 4 assumed the file package
+  `0xFB2600` and skipped nothing). Any other class refuses the skip (reason 5, logged with the vtable).
 - Opening the world file read-only while EA holds it: share mode not checked; a failure refuses the page-in, the lot
   stays empty and is logged.
 - Manifest matching by clock ticks (I-036-7) is inferred.
@@ -330,9 +330,10 @@ first: whether the post-load of any record depends on its position in the stream
 | I-036-2 | A deferred per-lot load without the world-load events gives the same objects and state as at world load, for lots without the §7 pins | [inferred]; census, worth and T9 in the queue |
 | I-036-3 | A 2048 m class region has 0-10% D0 lots under default rings | [inferred] from the docs/019 ring table |
 | I-036-5 | Story progression and real estate act only on residential lots and purchasable venue types, so a skipped lot is never treated as vacant | [inferred] |
-| I-036-6 | The world package's vtable is `0xFB2600` | [inferred]; logged at runtime (reason 5). **Not so in the first game run** (2026-12-04, a new game of Sunset Valley from the menu, s3 queue `atlas-all-1204-local`): reason 5 on 29 of 29 community lots, skipped 0 [verified in atlas.log]. That build logged no value; the summary line now names the vtable. Until it is read, no lot is born-skipped and `born mark` refuses [inferred from the same check] |
+| I-036-6 | The world package's vtable is `0xFB2600` | **wrong, replaced by V-036-13** (2026-12-05). [inferred] until the first game runs (2026-12-04 and 12-05, a new game of Sunset Valley from the menu, s3 queues `atlas-all-1204-local`, `-local-b`): reason 5 on 29 of 29 community lots, skipped 0, `a source package had vtable 0x00FFD790` [verified in atlas.log]. Born versions 1 to 4 skipped no lot of a world file and `born mark` refused, on every PC [inferred from V-036-13; only this PC has run it] |
 | V-036-11 | Native lot type at `lot+0x408` (`World_GetLotType` `0x787FF0`, `World_SetLotType` `0x78DF80`) | [verified] |
 | V-036-12 | `0x4DB4C0` maps (access, disposition, share, flags) to `CreateFileW`: access bit 1 GENERIC_READ, share bit 1 FILE_SHARE_READ, flags bit 2 FILE_FLAG_RANDOM_ACCESS; the package open passes (1, 3, 1, 2) for a read-only open | [verified] mapping; the virtual stream call reaching it [inferred] |
+| V-036-13 | A world file is opened as EA's stream package, not the file package: vtable `0xFFD790`, 0xB0 bytes, constructor `0x72CC60`, allocation names "ResourceSystem/DatabasePackedStream" (`0x72D7ED`, in its open slot `+0x18` `0x72D790`), "ResourceSystem/PackedStream/Path" (the path string's allocator, `this+0x28`) and "ResourceLoad/PackedStream/RecordRead". Read-only: open refuses access bit 2. Same base constructor vtables as the file package (`0xFB21F8` / `0xFB21D8`), 22 slots against 41, slots 1, 4, 8 and 19 are the same functions. Path: slot `+0x2C` `0x72CD50` assigns a wide string at `this+0x1C`, slot `+0x28` `0x72C920` returns `[this+0x1C]`; begin `+0x1C`, end `+0x20`. Made by: `0xC63500` ("World/WorldDB", both branches: the world load), `0xC6CC40` ("World/WorldDB" after a world save), `0xC66EC0` ("World/ObjectMgrDB"), `0xAAB820` / `0xAAD5B0` / `0xAAF2E0` (save metadata), `0x734B50` (a resource system mount), `0x7342F0` (not read) and `0x6CC570` (the CAS compositor cache, the site that asks `IgnoreWorldCache`): the world cache settings make another package object, not the lot source. The file package's constructor `0x4A8F70` has 65 callers; those read in the world code write or copy (layer files `0xAA9BD0` / `0xACC130`, save packages, "World/WorldFile" and "World/GlobalLayerFile" for a world save); `0xC6F430` ("Objects/LoadObjMgrDB") was not followed. Born 5 reads the path of either class; the page-in opens the same file through P1's own file package, as before | [verified] capstone on the installed 1.67 image (link stamp `0x52DEC247`); that the path is the `.world` file's and that a skipped lot pages in: [inferred], no game run yet |
 | I-036-7 | `SimClock.CurrentTicks` read right after a load equals the value read in the save gate of the save it came from | [inferred] |
 
 I-036-4 of the first pass (net gain about zero per round trip) is void under the relaxed rule.

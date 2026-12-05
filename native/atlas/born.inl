@@ -12,8 +12,10 @@
 //   - plain lot vtable, not the active lot (lot+0xC1);
 //   - per-lot script state (script context of the set: +0x42 = 0, nothing begun): a load from a .world file. A save
 //     load (+0x42 = 1, one world-level stream) is never skipped (docs/036 §2);
-//   - the source package in lot+0x3A8 is an EA DBPF file package (vtable 0xFB2600), its path read from the string
-//     at +0x24 (begin) / +0x28 (end), as its slot +0x28 0x6E8400 returns it;
+//   - the source package in lot+0x3A8 is one of EA's two DBPF package classes, its path read from the class's own
+//     string, as the class's slot +0x28 returns it: the stream package a world file is opened as (vtable 0xFFD790,
+//     +0x1C begin / +0x20 end, slot 0x72C920; version 5, every lot of the first game runs had this class and
+//     versions 1 to 4 refused it) or the file package (vtable 0xFB2600, +0x24 / +0x28, slot 0x6E8400);
 //   - the lot is on the skip list of that world file, ts3native\lw\born-skip\<world file key>.txt, written by the
 //     script half's "born mark" with P1's rules (community lot, no household, not a purchasable venue type, no
 //     rabbit hole, urnstone or houseboat, only EA gameplay classes) and the docs/038 pins (classes with a world-start fixup, apartment shells). Lines
@@ -45,7 +47,7 @@
 static const DWORD kBornSlot = 0x0106528C, kBornTransformFix = 0x00AB5130;
 // born version 4: version 3 (0-lot manifests, fallback rule, dirty byte put back, page-in vs rebase; review 2026-11-27)
 // plus the docs/050 predictor hooks ([Stream] Predict, group 12), merged in atlas-main18
-static const int kBornVersion = 4, kBornMax = 512, kBornKeep = 5;
+static const int kBornVersion = 5, kBornMax = 512, kBornKeep = 5;   // 5: a world file's stream package is a source
 extern const int g_verBorn = kBornVersion;  // atlas.cpp start line
 static int g_born, g_bornVerbose;
 static bool g_bornLive;                        // the slot holds BornThunk
@@ -117,12 +119,14 @@ static const char* BornSwap(DWORD at, DWORD want, DWORD put) {
 
 // ---- the skip decision ----
 
-// path of the DBPF file package a lot was loaded from (lot+0x3A8 stream context, +0 package)
+// path of the DBPF package a lot was loaded from (lot+0x3A8 stream context, +0 package): the path string of the
+// package's own class, any other class refuses
 static bool BornSource(DWORD lot, wchar_t* out) {
   DWORD pkg = RD(lot + 0x3A8);
   if (!pkg || !Readable(pkg, 0x30)) return false;
-  if (RD(pkg) != kPkgVtable) { bc.srcVt = RD(pkg); return false; }
-  DWORD b = RD(pkg + 0x24), e = RD(pkg + 0x28), n = (e - b) / 2;
+  const DWORD at = RD(pkg) == kPkgStreamVtable ? 0x1C : RD(pkg) == kPkgVtable ? 0x24 : 0;
+  if (!at) { bc.srcVt = RD(pkg); return false; }
+  DWORD b = RD(pkg + at), e = RD(pkg + at + 4), n = (e - b) / 2;
   if (!b || e <= b || n >= MAX_PATH || !Readable(b, n * 2)) return false;
   memcpy(out, (const void*)(DWORD_PTR)b, n * 2); out[n] = 0;
   return true;
@@ -214,7 +218,7 @@ static void BornSummary() {
   for (int i = 1; i < 10; i++) if (bc.why[i]) k += _snprintf(w + k, sizeof w - k, "%s%s %ld", k ? ", " : "", kBornWhy[i], bc.why[i]);
   w[k > 0 ? k : 0] = 0;
   // the value names the class to read next (game run 2026-12-04: 29 of 29 community lots of Sunset Valley, value not logged)
-  char v[80] = ""; if (bc.why[5] && bc.srcVt) _snprintf(v, sizeof v - 1, " (a source package had vtable 0x%08lX, not 0xFB2600)", bc.srcVt);
+  char v[80] = ""; if (bc.why[5] && bc.srcVt) _snprintf(v, sizeof v - 1, " (a source package had vtable 0x%08lX, not 0xFFD790 or 0xFB2600)", bc.srcVt);
   Log("atlas:born load-summary lots %ld, skipped %ld, EA's load %.1f ms for the rest; not skipped: %s%s", bc.calls - bc.why[1], bc.skipped, bc.eaMs, k ? w : "none", v);
 }
 static int BornCountImpl() { if (!g_bornLive) return -1; BornSummary(); return g_setN; }
@@ -605,7 +609,15 @@ static int BornSelfCheck() {
   lot[0xC1] = 1; Chk(BornWhy(W, L, S, &id, s2) == 3, "born: active lot never skipped"); lot[0xC1] = 0;
   ctx[0x42] = 1; Chk(BornWhy(W, L, S, &id, s2) == 4, "born: save load (world-level script state) never skipped"); ctx[0x42] = 0;
   *(DWORD*)ctx = 0; Chk(BornWhy(W, L, S, &id, s2) == 4, "born: no script context, not skipped"); *(DWORD*)ctx = kScriptCtxVtable;
-  *(DWORD*)pkg = 0x1234; Chk(BornWhy(W, L, S, &id, s2) == 5, "born: source not a DBPF file package, not skipped"); *(DWORD*)pkg = kPkgVtable;
+  *(DWORD*)pkg = 0x1234; Chk(BornWhy(W, L, S, &id, s2) == 5, "born: source not a DBPF package, not skipped");
+  // the stream package of a world file: the path is at +0x1C / +0x20, and the file package's offsets are not read for it
+  *(DWORD*)pkg = kPkgStreamVtable; s2[0] = 0;
+  Chk(BornWhy(W, L, S, &id, s2) == 5, "born: stream package with its path only at the file package's offsets, not skipped");
+  *(DWORD*)(pkg + 0x1C) = *(DWORD*)(pkg + 0x24); *(DWORD*)(pkg + 0x20) = *(DWORD*)(pkg + 0x28); *(DWORD*)(pkg + 0x24) = 0; *(DWORD*)(pkg + 0x28) = 0;
+  Chk(BornWhy(W, L, S, &id, s2) == 0 && !wcscmp(s2, path), "born: listed lot of a world file opened as a stream package is skipped, path read at +0x1C");
+  *(DWORD*)pkg = kPkgVtable;
+  Chk(BornWhy(W, L, S, &id, s2) == 5, "born: file package with its path only at the stream package's offsets, not skipped");
+  *(DWORD*)(pkg + 0x24) = *(DWORD*)(pkg + 0x1C); *(DWORD*)(pkg + 0x28) = *(DWORD*)(pkg + 0x20); *(DWORD*)(pkg + 0x1C) = 0; *(DWORD*)(pkg + 0x20) = 0;
   *(DWORD*)(lot + 0x48) = 8; Chk(BornWhy(W, L, S, &id, s2) == 6, "born: unlisted lot not skipped"); *(DWORD*)(lot + 0x48) = 0x4F3A21;
   *(DWORD*)lot = 0x1065269; Chk(BornWhy(W, L, S, &id, s2) == 2, "born: other lot class not skipped"); *(DWORD*)lot = kLotVtable;
   *(DWORD*)(lot + 0x408) = 0; Chk(BornWhy(W, L, S, &id, s2) == 10, "born: residential lot type never skipped (native lot+0x408)"); *(DWORD*)(lot + 0x408) = 1;
