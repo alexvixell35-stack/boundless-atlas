@@ -1740,10 +1740,42 @@ entries are other methods).
 
 **Limit of the sweep.** The scan lists direct calls only, and it misses generic instantiations:
 `RoutineMachine.TeleportToShop`'s `Queries.GetObjects<ShoppingRabbitHole>()` did not show in the `GetObjects` list.
-World-wide object queries by type in the Store DLL are therefore not swept. Seen while reading:
+World-wide object queries by type in the Store DLL were swept in §49 instead. Seen while reading:
 `RoutineMachine.TeleportToShop` (a player picker over every store, left).
 
 Boot line: `.., teleport mishap in, routine machine in, wormhole in, hot spring exit in, dragon summons in, balloon
 flight in, ghost cap in, ..`.
 
 build pkg=1ef1366e; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
+
+## 49. G-578 Q4' Store sweep, generic queries: the Spell Book's summons draw over the caster's slot (2026-12-05)
+
+§48's limit closed: gscan's default mode lists the generic `Queries` finders with their type argument (`any` lists
+only non-generic calls). The Store DLL has 23 such sites [verified, IL scan]; the ones with one argument (a lot) or two
+(a point and a radius) are local. The six with none query the whole town:
+
+| Site | Use | Handling |
+|---|---|---|
+| `SpellBook.CastSpell.SpellSummon` `GetObjects<Urnstone>()` | with the occult chance: a random urn whose ghost already exists; `GhostSpawn` puts that ghost at the caster | left: the urn list is inline; see below |
+| `BabyDragon.Haunting.FindUrnstone` `GetObjects<Urnstone>()` | a random urn with no ghost out | no caller found (direct calls and `ldftn`) |
+| `CrystalBall.GiveFreeStuff` `GetObjects<Urnstone>()` | ids of dead Sims for a mailbox gift | no position |
+| `IndustrialOven.HireNewChef` `GetObjects<IndustrialOven>()` | the chefs other ovens already have, excluded from the hire | no position |
+| `RoutineMachine.TeleportToShop` `GetObjects<ShoppingRabbitHole>()` | the player's store picker | player pick (§46) |
+| `Tablet.ShopForBooksOnTablet` `GetObjects<Bookstore>()` | a bookstore's stock for the tablet's shop dialog | no travel |
+
+**Spell Book summons** [verified, decompiled]. `CastSpell.SpellSummon` (without the occult branch) draws a random Sim
+from `Household.AllSimsLivingInWorld()`, and `SpellSummonRelation` a random relative; each pushes `SpellTeleport` on
+the drawn Sim, which puts it at the caster's jig: a jump from another slot. Both build their lists through the static
+predicate `CastSpell.CanSummonSim(caster, candidate)`, its only two callers.
+
+**Hook.** `MwSpellSummonHook` swaps `CanSummonSim`: EA's answer, and with a live table the candidate's Sim must also be
+in the caster's slot (both have a `CreatedSim`; otherwise EA's answer). Each spell then draws over the slot. Unlike the
+lot picks there is no fallback to EA's draw: a slot with no candidate fails the spell, as a town with none does (the
+predicate cannot see the whole list). Each candidate refused for its slot counts in `lotPicks`.
+
+**Left.** The occult branch of `SpellSummon` (a random existing ghost moved to the caster): its urn list is an inline
+generic query in a body with side effects (`GhostSpawn`, `AddNext`), so neither a list seam nor a redraw composes.
+
+Boot line: `.., balloon flight in, spell summons in, ghost cap in, ..`.
+
+build pkg=af90cffe; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.

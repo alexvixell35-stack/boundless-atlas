@@ -35,7 +35,7 @@
 // G-578 Q4': a teleport gone wrong lands in the actor's slot (MwTeleportHook).
 // G-578 Q4': the Routine Machine's random community lot keeps to the actor's slot (MwRoutineHook).
 // G-578 Q4' (Store): the random wormhole, the hot-spring exit, the dragon's summons and the autonomous balloon flight
-// keep to the slot (MwWormholeHook, MwHotSpringHook, MwDragonPickHook, MwBalloonHook).
+// keep to the slot (MwWormholeHook, MwHotSpringHook, MwDragonPickHook, MwBalloonHook); the spell summons draw over it (MwSpellSummonHook).
 // G-578 Q5: the ghost cap counts the ghosts of the urn's slot (MwGhostCapHook).
 // G-578 Q5: the marine life cap counts the marine life of the spawner's slot (MwMarineCapHook).
 // G-578 Q1: each slot draws the day's hot spots and dead zones as a vanilla town would (MwHotSpotHook).
@@ -123,6 +123,7 @@ namespace Atlas
                 + ", hot spring exit " + In(HotSprings())
                 + ", dragon summons " + In(Dragon())
                 + ", balloon flight " + In(Balloon())
+                + ", spell summons " + In(SpellSummons())
                 + ", ghost cap " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Urnstone), "GhostsInWorld", new Type[] { typeof(bool) },
                                                        typeof(MwGhostCapHook), "CountHook", "CountOrig"))
                 + ", marine cap " + In(MarineCap())
@@ -167,6 +168,13 @@ namespace Atlas
                 || !MwDragonPickHook.sTarget.DeclaringType.IsAssignableFrom(n)) return "no dragon summons";
             return FreezeSwap.Patch(f, "InitialSetup", Type.EmptyTypes, typeof(MwDragonPickHook), "FriendHook", "FriendOrig")
                 ?? FreezeSwap.Patch(n, "InitialSetup", Type.EmptyTypes, typeof(MwDragonPickHook), "NewHook", "NewOrig");
+        }
+        static string SpellSummons()
+        {
+            Type c = Nested(typeof(Sims3.Store.Objects.SpellBook), "CastSpell");
+            return c == null ? "no SpellBook.CastSpell"
+                : FreezeSwap.Patch(c, "CanSummonSim", new Type[] { typeof(SimDescription), typeof(Sims3.UI.CAS.IMiniSimDescription) },
+                                   typeof(MwSpellSummonHook), "CanHook", "CanOrig");
         }
         static string Balloon()
         {
@@ -835,6 +843,29 @@ namespace Atlas
             return t == null ? all : MwLotPicks.InSlot(t, actor.Position, all);
         }
         public static List<Lot> LotsOrig(Sim actor) { return null; }  // stub: receives EA's body
+    }
+
+    // G-578 Q4' (Store objects): the Spell Book's summon spells (CastSpell.SpellSummon: a random living Sim of the town;
+    // SpellSummonRelation: a random relative) teleport the drawn Sim to the caster. Both build their candidate list with
+    // the predicate CastSpell.CanSummonSim(caster, candidate), its only callers. With a live table the predicate also
+    // needs the candidate's Sim in the caster's slot, so each spell draws over the slot. Unlike the lot picks there is no
+    // fallback to EA's draw: a slot with no candidate fails the spell as a town with none does. Each candidate refused
+    // for its slot counts in lotPicks. A candidate with no Sim, or a caster with none: EA's answer. One window: EA's.
+    public static class MwSpellSummonHook
+    {
+        public static bool CanHook(SimDescription actor, Sims3.UI.CAS.IMiniSimDescription teleported)
+        {
+            if (!CanOrig(actor, teleported)) return false;
+            SimDescription d = teleported as SimDescription;
+            Sim a = actor != null ? actor.CreatedSim : null, s = d != null ? d.CreatedSim : null;
+            MwSameSlotCore.Table t = a != null && s != null ? MwLotPicks.Live() : null;
+            if (t == null) return true;
+            Vector3 p = a.Position, q = s.Position;
+            if (MwSameSlotCore.InSameSlot(t, p.x, p.z, q.x, q.z)) return true;
+            MwLotPicks.sPicks++;
+            return false;
+        }
+        public static bool CanOrig(SimDescription actor, Sims3.UI.CAS.IMiniSimDescription teleported) { return false; }  // stub: receives EA's body
     }
 
     // G-578 Q5 (docs/049 §3.5, object caps): Urnstone.GhostsInWorld counts the ghosts among every instantiated Sim, and its
