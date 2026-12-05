@@ -31,6 +31,7 @@
 // H2: a spawn with no lot (Service.GetPositionInRandomLot(null)) draws its lot from the active home's slot (MwRandomLotHook).
 // H2: a service job prefers pool Sims whose virtual home is in the job lot's slot (MwServiceSimHook).
 // G-578 Q6: the teen hangout is drawn in the active home's slot (MwHangoutHook).
+// G-578 Q4': the subway's travel menus list the stations of the actor's slot (MwSubwayHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -105,7 +106,8 @@ namespace Atlas
                                                             typeof(MwRandomLotHook), "PosHook", "PosOrig"))
                 + ", service virtual home " + In(ServiceSim())
                 + ", teen hangout " + In(FreezeSwap.Patch(typeof(LotManager), "ChooseNewTeenHangout", Type.EmptyTypes,
-                                                          typeof(MwHangoutHook), "HangHook", "HangOrig"));
+                                                          typeof(MwHangoutHook), "HangHook", "HangOrig"))
+                + ", subway menus " + In(SubwayMenus());
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -124,6 +126,22 @@ namespace Atlas
             string c = FreezeSwap.Patch(typeof(LotManager), "GetAllCommunityLots", Type.EmptyTypes, typeof(MwScavengerHook), "CommunityHook", "CommunityOrig");
             return c ?? FreezeSwap.Patch(typeof(Sims3.Gameplay.Opportunities.ScavengerOpportunity), "OnAdded", Type.EmptyTypes,
                                          typeof(MwScavengerHook), "AddedHook", "AddedOrig");
+        }
+
+        static string SubwayMenus()
+        {
+            Type s = typeof(Sims3.Gameplay.Objects.RabbitHoles.Subway);
+            Type a = Def(s, "TravelTo"), b = Def(s, "TravelToWith");
+            if (a == null || b == null) return "no TravelTo / TravelToWith definition";
+            Type[] args = { typeof(Sims3.Gameplay.Autonomy.InteractionObjectPair), typeof(Sim), s,
+                            typeof(List<Sims3.Gameplay.Autonomy.InteractionObjectPair>) };
+            return FreezeSwap.Patch(a, "AddInteractions", args, typeof(MwSubwayHook), "AddHookA", "AddOrigA")
+                ?? FreezeSwap.Patch(b, "AddInteractions", args, typeof(MwSubwayHook), "AddHookB", "AddOrigB");
+        }
+        static Type Def(Type owner, string name)
+        {
+            Type i = owner.GetNestedType(name, BindingFlags.NonPublic);
+            return i != null ? i.GetNestedType("Definition", BindingFlags.NonPublic) : null;
         }
 
         // the two seams first: without the FindSimForAssignment flag they are inert
@@ -511,6 +529,52 @@ namespace Atlas
             MwLotPicks.sNone++;
         }
         public static void HangOrig() { }  // stub: receives EA's body
+    }
+
+    // G-578 Q4' (docs/049 §3.5, travel destinations): the subway's "Travel To" and "Travel To With" menus list every
+    // subway of the world (Queries.GetObjects<Subway>), and the ride sets the Sim down at the chosen station's exit: with
+    // slots, a jump into another slot. The menus keep the stations in the actor's slot: a post-filter of the items EA's
+    // call added (the results list is shared with the object's other interactions); "travel here" is the actor's nearest
+    // station, so it stays. One window: EA's menu.
+    public class MwSubwayHook
+    {
+        static System.Reflection.FieldInfo sDest;   // ItemDefinition.mDestination of the type last read
+        static void Keep(Sim actor, List<Sims3.Gameplay.Autonomy.InteractionObjectPair> results, int from)
+        {
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            if (t == null || actor == null || results == null) return;
+            Vector3 a = actor.Position;
+            for (int i = results.Count - 1; i >= from; i--)
+            {
+                object d = results[i] != null ? results[i].InteractionDefinition : null;
+                if (d == null) continue;
+                System.Reflection.FieldInfo f = sDest;
+                if (f == null || f.DeclaringType != d.GetType()) sDest = f = d.GetType().GetField("mDestination");
+                Sims3.Gameplay.Abstracts.GameObject s = f != null ? f.GetValue(d) as Sims3.Gameplay.Abstracts.GameObject : null;
+                if (s == null) continue;
+                MwLotPicks.sPicks++;
+                Vector3 p = s.Position;
+                if (!MwSameSlotCore.InSameSlot(t, a.x, a.z, p.x, p.z)) results.RemoveAt(i);
+            }
+        }
+        public void AddHookA(Sims3.Gameplay.Autonomy.InteractionObjectPair iop, Sim actor, Sims3.Gameplay.Objects.RabbitHoles.Subway target,
+                             List<Sims3.Gameplay.Autonomy.InteractionObjectPair> results)
+        {
+            int n = results != null ? results.Count : 0;
+            AddOrigA(iop, actor, target, results);
+            Keep(actor, results, n);
+        }
+        public void AddOrigA(Sims3.Gameplay.Autonomy.InteractionObjectPair iop, Sim actor, Sims3.Gameplay.Objects.RabbitHoles.Subway target,
+                             List<Sims3.Gameplay.Autonomy.InteractionObjectPair> results) { }  // stub: receives EA's body
+        public void AddHookB(Sims3.Gameplay.Autonomy.InteractionObjectPair iop, Sim actor, Sims3.Gameplay.Objects.RabbitHoles.Subway target,
+                             List<Sims3.Gameplay.Autonomy.InteractionObjectPair> results)
+        {
+            int n = results != null ? results.Count : 0;
+            AddOrigB(iop, actor, target, results);
+            Keep(actor, results, n);
+        }
+        public void AddOrigB(Sims3.Gameplay.Autonomy.InteractionObjectPair iop, Sim actor, Sims3.Gameplay.Objects.RabbitHoles.Subway target,
+                             List<Sims3.Gameplay.Autonomy.InteractionObjectPair> results) { }  // stub: receives EA's body
     }
 
     // H3 (docs/049 §3.5, V-049-10): World.FindPlaceOnRoadOffScreen, the script wrapper of the native road search, returns the

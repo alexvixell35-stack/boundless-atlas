@@ -1387,3 +1387,29 @@ limit), and the generic finder and `RandomUtil` draw cannot be swapped. Left as 
 Boot line: `.., service virtual home in, teen hangout in`.
 
 build pkg=7dedd824; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
+
+## 36. G-578 Q4': the subway's travel menus list the stations of the actor's slot (2026-12-05)
+
+docs/049 §3.5, group Q4' (travel destinations): "a destination exists, then the Sim moves there; true from another slot
+and a cross-slot jump"; handling (a) same slot only.
+
+**Read** [verified, decompiled `Sims3GameplayObjects.dll`]. `Subway+TravelTo+Definition.AddInteractions` and
+`Subway+TravelToWith+Definition.AddInteractions` add one item per subway of the world (`Queries.GetObjects<Subway>()`),
+each an `ItemDefinition` whose public field `mDestination` is the station. The item's target is the station nearest
+the actor (`GlobalFunctions.GetClosestObject`); "travel here" is that station. `TravelTo.Run` rides from the nearest
+station to `mDestination` and sets the Sim at its exit slot (`SetPosition`): with slots, a jump into another slot.
+`PlayForTips` lists only the nearest station. The route planner's subway portals (`EnableSubwayPlanning`) join a route's
+own start and goal, which the route guard already keeps to one slot (§20).
+
+**Hook.** `MwSubwayHook` swaps both `AddInteractions` overrides (private nested types, found by name). After EA's call
+it drops the items it added (from the list's count before the call; the list is shared with the object's other
+interactions) whose `mDestination` is not in the actor's slot (`InSameSlot` at the two positions). The field is read
+by reflection once per item type (a field read, no `Invoke`). Counted in `lotPicks` per listed station. One window: EA's
+menu. ts3fixes swaps neither.
+
+Left of Q4': the teleporter, the routine machine, the tablet and the hover train (EP11 `HoverTrainStation`, a portal
+like the subway's). Each needs its menu read.
+
+Boot line: `.., teen hangout in, subway menus in`.
+
+build pkg=0b838919; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
