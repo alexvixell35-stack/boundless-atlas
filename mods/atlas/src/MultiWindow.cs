@@ -217,7 +217,8 @@ namespace Atlas
                 {
                     if (AtlasNative.Has(AtlasNative.kMultiWindow))   // never call a missing internal call (icall-guard-check)
                         Say("atlas:mw isolate quit sets=" + t.mIsoSets + " skipped quadtree=" + MultiWindowNative.IsoCount(0) + " linear=" + MultiWindowNative.IsoCount(1)
-                            + " cameraVisible=" + MultiWindowNative.IsoCount(2) + " onScreen=" + MultiWindowNative.IsoCount(3) + " fogMarkers=" + MultiWindowNative.IsoCount(4) + " lotsFar=" + MultiWindowNative.IsoCount(6));
+                            + " cameraVisible=" + MultiWindowNative.IsoCount(2) + " onScreen=" + MultiWindowNative.IsoCount(3) + " fogMarkers=" + MultiWindowNative.IsoCount(4) + " lotsFar=" + MultiWindowNative.IsoCount(6)
+                            + " soundsDropped=" + MultiWindowNative.IsoCount(11) + (t.mClamp ? " cameraCuts=" + t.mCuts : " cameraClamp=off"));
                 }
                 catch (Exception) { }
             }
@@ -409,6 +410,54 @@ namespace Atlas
             Vector3 p = CameraController.GetPosition();
             CameraController.SetPositionAndTarget(s + (p - t), s);
             mCuts++;
+        }
+
+        // TEST ONLY (harness reflect_call, Atlas.MultiWindowTask.IsoProbe): "state" = switches, the last rectangle and the
+        // tallies; "camera out" = the camera moved (target and eye together, EA's setter) 300 m past one edge of the
+        // rectangle, inside the world; "camera check" = where the target is now. Changes the camera only; nothing else.
+        static float sProbeX0, sProbeZ0, sProbeX1, sProbeZ1;
+        public static Dictionary<string, object> IsoProbe(string step)
+        {
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            MultiWindowTask t = sInstance;
+            d["running"] = t != null;
+            if (t == null || !AtlasNative.Has(AtlasNative.kMultiWindow)) return d;   // never call a missing internal call
+            d["isolate"] = t.mIsolate; d["clamp"] = t.mClamp; d["applied"] = t.mIsoApplied; d["sets"] = t.mIsoSets; d["cuts"] = t.mCuts;
+            for (int k = 0; k <= 11; k++) d["n" + k] = MultiWindowNative.IsoCount(k);
+            MwTrackCore.Location cam = null;
+            Sim sel = PlumbBob.SelectedActor;
+            foreach (MwTrackCore.Location l in t.mTrack.Locations) if (sel != null && l.Sims.Contains(sel.ObjectId.Value)) cam = l;
+            if (cam == null) { d["why"] = "no camera location"; return d; }
+            MwPageCore.Rect r = MwPageCore.LiveRect(cam.MinX, cam.MinZ, cam.MaxX, cam.MaxZ, cam.Tier / 2f);
+            d["x0"] = r.X0; d["z0"] = r.Z0; d["x1"] = r.X1; d["z1"] = r.Z1;
+            Vector3 tg = CameraController.GetTarget();
+            d["tx"] = tg.x; d["tz"] = tg.z;
+            d["inside"] = tg.x >= r.X0 && tg.x <= r.X1 && tg.z >= r.Z0 && tg.z <= r.Z1;
+            if (step == "camera out")
+            {
+                Rect e = World.GetTerrainExtents();
+                const float kOut = 300f;
+                float nx = tg.x, nz = tg.z;
+                if (r.X1 + kOut < e.Width) nx = r.X1 + kOut;
+                else if (r.X0 - kOut > 0f) nx = r.X0 - kOut;
+                else if (r.Z1 + kOut < e.Height) nz = r.Z1 + kOut;
+                else if (r.Z0 - kOut > 0f) nz = r.Z0 - kOut;
+                else { d["why"] = "no room: the rectangle covers the world"; return d; }
+                sProbeX0 = r.X0; sProbeZ0 = r.Z0; sProbeX1 = r.X1; sProbeZ1 = r.Z1;
+                Vector3 nt = new Vector3(nx, tg.y, nz);
+                CameraController.SetPositionAndTarget(CameraController.GetPosition() + (nt - tg), nt);
+                d["setX"] = nx; d["setZ"] = nz;
+                Say("atlas:mw isoprobe camera out: target (" + tg.x.ToString("F0") + ", " + tg.z.ToString("F0") + ") set to (" + nx.ToString("F0") + ", " + nz.ToString("F0")
+                    + ") outside rect (" + r.X0.ToString("F0") + ", " + r.Z0.ToString("F0") + ")-(" + r.X1.ToString("F0") + ", " + r.Z1.ToString("F0") + ")");
+            }
+            else if (step == "camera check")
+            {
+                bool inProbe = tg.x >= sProbeX0 && tg.x <= sProbeX1 && tg.z >= sProbeZ0 && tg.z <= sProbeZ1;
+                d["insideProbeRect"] = inProbe;
+                Say("atlas:mw isoprobe camera check: target (" + tg.x.ToString("F0") + ", " + tg.z.ToString("F0") + ") " + (inProbe ? "inside" : "OUTSIDE")
+                    + " the rect of the camera-out step, cuts " + t.mCuts + ", clamp " + (t.mClamp ? "on" : "off"));
+            }
+            return d;
         }
 
         void IsolateOff(string why)

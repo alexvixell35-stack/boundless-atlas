@@ -1970,3 +1970,13 @@ there (clobbered by the call before it, next written after another call); eax is
 **Checks.** The isolate self-check (now 30): the stub body on nine positions (inside, both corners, past each edge,
 NaN in x and in z) and with the rectangle off. A mutant without the high z edge fails it. The rebase self-check 1173,
 icall-guard, swap-target-check and selfcheck-standdown-check PASS; the package builds. Not run in a game.
+
+## 56. The first game run of MW-6: a test entry for the camera clamp (2026-12-05)
+
+MW-6 (seven Isolate sites and the four camera clamp hooks) has never run in a game. `Atlas.MultiWindowTask.IsoProbe`
+(TEST ONLY, harness `reflect_call`): `state` returns the switches, the camera location's rectangle, the target, the
+cut count and `IsoCount(0..11)`; `camera out` moves the camera (target and eye together, EA's setter) 300 m past one
+edge of the rectangle inside the world, or answers `no room`; `camera check` says whether the target is back inside
+the rectangle of the `camera out` step. No cut between the two (the same `cuts`) and inside = EA's clamp held the
+target on our edge; one more cut = the 2 s cut moved it to the selected Sim. Changes the camera only. The isolate quit
+line now also has `soundsDropped=` and `cameraCuts=`.
