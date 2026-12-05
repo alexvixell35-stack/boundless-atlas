@@ -13,7 +13,7 @@ namespace Atlas
     // of these would hold. Unknown counts as household. No world size is used: distances only.
     public static class RecloudCore
     {
-        public const int kVersion = 1;
+        public const int kVersion = 2;   // 2: P1 is asked for several lots per scan, a refused lot waits longer each time
 
         // why a lot is never re-clouded; kMay = it may
         public const int kMay = 0, kUnknown = 1, kNotLoaded = 2, kHouseholdLot = 3, kActiveLot = 4, kHasSims = 5, kNearHousehold = 6,
@@ -70,6 +70,23 @@ namespace Atlas
         {
             double age = Math.Max(0, nowMs - l.LastNearMs) / 60000.0;
             return Math.Max(0f, l.AddrMB) / (1.0 + Math.Max(0f, l.RestoreS)) * (1.0 + age);
+        }
+
+        // P1's own check for one lot: null = it may page out, else the reason it is refused
+        public delegate string Why(Lot l);
+
+        // The lot to page out: P1 is asked for the lots of the order, best first, at most `ask` of them in one scan, and
+        // the first it allows is the pick. A refused lot is counted and backed off like a refused page-out. null = P1
+        // refused every lot asked. (One lot per scan let the best two lots take every scan in turn: Session.)
+        public static Lot Pick(IList<Lot> order, int ask, Why why, Session s, long nowMs)
+        {
+            for (int i = 0; i < order.Count && i < ask; i++)
+            {
+                string r = why(order[i]);
+                if (r == null) return order[i];
+                s.Result(kStepOut, order[i].Id, "REFUSED " + r, nowMs);
+            }
+            return null;
         }
 
         // the lots that may re-cloud now, best first (ties by lot id, so the order is stable)
@@ -137,13 +154,18 @@ namespace Atlas
         // Session latch (docs/071: off until the round trip passes; a fault turns the feature off for the session).
         // A refused page-out or drop leaves the lot untouched and only backs that lot off. A failed step, or a round
         // trip whose census differs, stops every later re-cloud; a clouded lot still pages in.
+        // The back-off doubles with each refusal of the same lot in a row (BackOffMs, at most << kBackOffMaxShift) and
+        // starts again once the lot went out. With a flat back-off of two scan periods the two best lots were asked in
+        // turn for a whole session and no other lot was ever asked (Sunset Valley, 2026-12-05: 17 scans, 5 lots).
         public const int kStepOut = 0, kStepDrop = 1, kStepIn = 2, kStepVerify = 3;
         public sealed class Session
         {
             public bool Off; public string OffWhy;
             public int Outs, Ins, RoundTrips, Refused, Failed, InRetries;
             readonly Dictionary<ulong, long> mBackOff = new Dictionary<ulong, long>();
+            readonly Dictionary<ulong, int> mRefusals = new Dictionary<ulong, int>();   // refusals in a row, per lot
             public int BackOffMs = 60000;
+            public const int kBackOffMaxShift = 5;   // 60 s, 2, 4, 8, 16, then 32 min
 
             // true = go on to the next step
             public bool Result(int step, ulong lot, string result, long nowMs)
@@ -151,13 +173,17 @@ namespace Atlas
                 int c = Classify(result);
                 if (c == kPass)
                 {
-                    if (step == kStepDrop) Outs++; else if (step == kStepIn) Ins++; else if (step == kStepVerify) RoundTrips++;
+                    if (step == kStepDrop) { Outs++; mRefusals.Remove(lot); } else if (step == kStepIn) Ins++; else if (step == kStepVerify) RoundTrips++;
                     return true;
                 }
                 if (c == kRefused && step != kStepVerify)
                 {
                     if (step == kStepIn) InRetries++;                       // the lot stays dropped: tried again next tick
-                    else { Refused++; mBackOff[lot] = nowMs + BackOffMs; }  // lot untouched
+                    else                                                    // lot untouched
+                    {
+                        int k; mRefusals.TryGetValue(lot, out k); mRefusals[lot] = k + 1;
+                        Refused++; mBackOff[lot] = nowMs + ((long)BackOffMs << Math.Min(k, kBackOffMaxShift));
+                    }
                     return false;
                 }
                 Failed++;
@@ -175,7 +201,7 @@ namespace Atlas
             }
 
             public int BackOffCount { get { return mBackOff.Count; } }
-            public void WorldQuit() { mBackOff.Clear(); }   // lot ids of the world that closed; the latch stays for the process
+            public void WorldQuit() { mBackOff.Clear(); mRefusals.Clear(); }   // lot ids of the world that closed; the latch stays for the process
         }
     }
 }

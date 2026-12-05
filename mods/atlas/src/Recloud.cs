@@ -4,7 +4,9 @@
 // Once a second, from the P1 poll task: a trigger (the probe command "recloud <lot|auto>", memory under [Stream]
 // TriggerMB with Retain=1, or RecloudFarM) picks one loaded lot the never-list allows and pages it out with P1's own
 // "out" and "drop" (no second copy of the page-out: every P1 refusal applies, and P1 is the authority for objects in
-// use and open interactions). For every lot that is out, the page-in rule is asked every second: a household, selected
+// use and open interactions). The pick: P1's own refusal (PagedLots.Refusal, one walk of the household's references
+// per scan) is asked for the best kAsk lots (kAskTest for a test), and the first lot it allows goes out; "out" and
+// "drop" then ask P1 again. A refused lot waits longer after each refusal (RecloudCore.Session). For every lot that is out, the page-in rule is asked every second: a household, selected
 // or unknown-scope Sim or the camera inside FarM, a Sim on the lot, the lot becoming active or a household lot, any
 // unread fact, or a refused save brings it back through P1's "loadA" (EA's path "in" when loader A refuses), then
 // "verify" compares the census. A failed step or a census difference damages the P1 session (saves are refused by the
@@ -20,7 +22,8 @@
 // every lot in after the refusal, then holds re-cloud for a minute; nothing goes into the .sims3.
 // shortcut: lot size is its object count (no page bytes measured yet) and every lot starts with idle time 0.
 //
-// Leaks: the last-near map, the out list and the back-off map are dropped at world quit (WorldQuit, from Born.WorldQuit).
+// Leaks: the last-near map, the out list, the back-off maps and the line limiter (a key per refused lot) are dropped at
+// world quit (WorldQuit, from Born.WorldQuit).
 using System;
 using System.Collections.Generic;
 using Sims3.Gameplay.Actors;
@@ -33,6 +36,7 @@ namespace Atlas
     public static class Recloud
     {
         const int kLines = 5, kScanMs = 5000, kRefusedScanMs = 30000, kSaveHoldMs = 60000;
+        const int kAsk = 16, kAskTest = 64, kLinesPerLot = 2;   // lots P1 is asked for in one scan; refused lines per lot and session
         const float kOutFactor = 1.5f;   // page-out distance = FarM x this; page-in distance = FarM (RecloudCore.Hysteresis)
         static readonly RecloudCore.Session sSession = new RecloudCore.Session();
         static readonly PredictCore.Retention sRetain = new PredictCore.Retention();
@@ -204,8 +208,28 @@ namespace Atlas
                 if (test) Say("atlas:recloud test-refused " + (lots.Count == 1 ? "lot=0x" + lots[0].Id.ToString("X16") + " never=" + RecloudCore.kNever[RecloudCore.Never(lots[0], outM)] : "no lot may re-cloud (" + lots.Count + " seen)"));
                 return;
             }
+            // P1's refusal for the best lots. A walk that throws refuses the scan (unknown scope).
+            string trig = RecloudCore.kTriggers[RecloudCore.Trigger(order[0], test, memory, farOut)];   // one trigger per scan
+            RecloudCore.Lot pick = null;
+            try
+            {
+                PagedLots.Scope scope = PagedLots.BuildScope();
+                pick = RecloudCore.Pick(order, test ? kAskTest : kAsk, delegate(RecloudCore.Lot c)
+                {
+                    string why = PagedLots.Refusal(PagedLots.FindLot(c.Id), scope);
+                    if (why != null && sLim.Take("refused:" + c.Id, kLinesPerLot)) Say("atlas:recloud refused lot=0x" + c.Id.ToString("X16") + " why=" + trig + ": " + why);
+                    return why;
+                }, sSession, nowMs);
+            }
+            catch (MissingMethodException) { throw; }
+            catch (Exception) { pick = null; }
+            if (pick == null)
+            {
+                sScanUs = nowUs + (ulong)kRefusedScanMs * 1000;   // P1's refusal walks the household's references: not every scan
+                if (test) Say("atlas:recloud test-refused P1 refused the best " + Math.Min(order.Count, kAskTest) + " of " + order.Count + " lots that may re-cloud");
+                return;
+            }
             if (cur != 0 && !PagedLots.Park()) return;   // our dropped cycle makes room for the next page-out
-            RecloudCore.Lot pick = order[0];
             sTrigger = RecloudCore.Trigger(pick, test, memory, farOut);
             string r = PagedLots.Run(PagedLots.kCmdOut, pick.Id);
             if (sSession.Result(RecloudCore.kStepOut, pick.Id, r, nowMs))
@@ -220,7 +244,7 @@ namespace Atlas
                 }
                 PagedLots.AbandonWritten();   // the drop was refused: the lot is untouched, the written page is not needed
             }
-            sScanUs = nowUs + (ulong)kRefusedScanMs * 1000;   // P1's refusal walks the household's references: not every scan
+            sScanUs = nowUs + (ulong)kRefusedScanMs * 1000;
             if (sSession.Off) Say("atlas:recloud off for the session: " + sSession.OffWhy + " (" + r + ")");
             else if (sLim.Take("refused", kLines)) Say("atlas:recloud refused lot=0x" + pick.Id.ToString("X16") + " why=" + RecloudCore.kTriggers[sTrigger] + ": " + r);
         }

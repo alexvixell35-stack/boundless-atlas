@@ -74,7 +74,10 @@ Handoff with the open list and the game jobs: `docs/handoff/stream-next-1204.md`
 - **Re-cloud on demand (order 2):** rules in `RecloudCore.cs` (never-list, triggers, order, page-in rule, session
   latch), hook `Recloud.cs` over P1's own out / drop / loadA / verify, `[Stream] Recloud=0`, `RecloudFarM=0`,
   `RecloudMax=1` (lots out at once, see "Several lots out"). The page is not yet save data: a refused save pages the
-  lots in, the next save passes.
+  lots in, the next save passes. The pick (rule version 2, 2026-12-05): a scan asks P1's own refusal for the best 16
+  lots (64 for the `recloud` test command) with one walk of the household's references, the first lot P1 allows goes
+  out, and a refused lot waits 1, 2, 4 .. 32 min. Version 1 asked one lot per scan with a flat 60 s wait and a scan
+  every 30 s, so the two best lots took every scan (Sunset Valley: 17 scans, 5 lots asked, no lot out).
 - **Far-Sim (order 3):** not built here. `TilePageCore.Active` takes it as a flag; the game half passes false, which
   is the interim rule.
 - **Tile (order 4):** rules in `TilePageCore.cs`, census hook `TilePage.cs`, `[Stream] TilePageOut=0`, `TileM=512`;

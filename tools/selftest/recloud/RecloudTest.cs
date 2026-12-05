@@ -134,6 +134,50 @@ static class RecloudTest
         s = new RecloudCore.Session();
         Chk(!s.Result(RecloudCore.kStepVerify, 1, "p1: RESULT FAIL verify census differs", 0) && s.Off && s.RoundTrips == 0, "census differs: latch, no round trip");
 
+        // the back-off grows with each refusal of the same lot in a row, to a cap, and starts again after a page-out
+        s = new RecloudCore.Session();
+        const string no = "p1: RESULT REFUSED lot 0x7: a Sim is routing within 250 m";
+        s.Result(RecloudCore.kStepOut, 7, no, 0);
+        Chk(s.BackedOff(7, 59999) && !s.BackedOff(7, 60000), "first refusal: BackOffMs");
+        s.Result(RecloudCore.kStepOut, 7, no, 60000);
+        Chk(s.BackedOff(7, 179999) && !s.BackedOff(7, 180000), "second refusal in a row: twice as long");
+        s.Result(RecloudCore.kStepOut, 8, no, 60000);
+        Chk(!s.BackedOff(8, 120000), "another lot starts at BackOffMs");
+        long at = 180000;
+        for (int i = 2; i < 12; i++) { s.Result(RecloudCore.kStepDrop, 7, no, at); at += (long)s.BackOffMs << Math.Min(i, RecloudCore.Session.kBackOffMaxShift); Chk(s.BackedOff(7, at - 1) && !s.BackedOff(7, at), "refusal " + (i + 1) + " in a row: doubled up to the cap"); }
+        Chk(((long)s.BackOffMs << RecloudCore.Session.kBackOffMaxShift) == 1920000, "the longest back-off is 32 min");
+        s.Result(RecloudCore.kStepOut, 7, "p1: RESULT PASS out", at); s.Result(RecloudCore.kStepDrop, 7, "p1: RESULT PASS drop 3", at);
+        s.Result(RecloudCore.kStepOut, 7, no, at);
+        Chk(s.BackedOff(7, at + 59999) && !s.BackedOff(7, at + 60000), "after the lot went out its back-off starts again");
+        s.Result(RecloudCore.kStepOut, 7, no, at + 60000); s.WorldQuit(); s.Result(RecloudCore.kStepOut, 7, no, 0);
+        Chk(!s.BackedOff(7, 60000), "world quit drops the refusal counts");
+
+        // the pick: P1 is asked for the best lots in order, at most `ask`; refused lots are counted and backed off
+        s = new RecloudCore.Session();
+        List<RecloudCore.Lot> three = new List<RecloudCore.Lot>(); three.Add(Far(1)); three.Add(Far(2)); three.Add(Far(3));
+        List<ulong> asked = new List<ulong>();
+        RecloudCore.Lot got = RecloudCore.Pick(three, 8, delegate(RecloudCore.Lot x) { asked.Add(x.Id); return x.Id == 3 ? null : "a Sim is routing within 250 m"; }, s, 1000);
+        Chk(got == three[2] && asked.Count == 3 && asked[0] == 1 && asked[1] == 2, "pick: the first lot P1 allows, asked best first");
+        Chk(s.Refused == 2 && s.BackedOff(1, 1001) && s.BackedOff(2, 1001) && !s.BackedOff(3, 1001) && !s.Off, "pick: each refused lot is counted and backed off, the pick is not");
+        asked.Clear();
+        Chk(RecloudCore.Pick(three, 2, delegate(RecloudCore.Lot x) { asked.Add(x.Id); return x.Id == 3 ? null : "no"; }, s, 1000) == null && asked.Count == 2, "pick: at most `ask` lots in one scan");
+        asked.Clear();
+        Chk(RecloudCore.Pick(three, 8, delegate(RecloudCore.Lot x) { asked.Add(x.Id); return null; }, s, 1000) == three[0] && asked.Count == 1, "pick: nothing asked after the first allowed lot");
+        Chk(RecloudCore.Pick(new List<RecloudCore.Lot>(), 8, delegate(RecloudCore.Lot x) { return null; }, s, 0) == null && RecloudCore.Pick(three, 0, delegate(RecloudCore.Lot x) { return null; }, s, 0) == null, "pick: no lot, or none asked: none");
+
+        // no starvation (Sunset Valley 2026-12-05): 91 lots P1 always refuses rank above the one it allows. A scan every
+        // 30 s asks 16 lots that are not backed off, as Recloud.Tick does; the allowed lot goes out inside 7 minutes.
+        s = new RecloudCore.Session();
+        List<RecloudCore.Lot> town = new List<RecloudCore.Lot>();
+        for (ulong i = 1; i <= 92; i++) { RecloudCore.Lot t = Far(i); t.AddrMB = 200f - i; town.Add(t); }
+        long outAt = -1; int scans = 0;
+        for (long now = 0; now <= 420000 && outAt < 0; now += 30000, scans++)
+        {
+            List<RecloudCore.Lot> free = town.FindAll(delegate(RecloudCore.Lot x) { return !s.BackedOff(x.Id, now); });
+            if (RecloudCore.Pick(RecloudCore.Order(free, outM, now), 16, delegate(RecloudCore.Lot x) { return x.Id == 92 ? null : "the household refers to an object on the lot"; }, s, now) != null) outAt = now;
+        }
+        Chk(outAt >= 0, "92 lots, 91 always refused: the allowed lot is reached inside 7 minutes (" + scans + " scans, " + s.Refused + " refusals)");
+
         Console.WriteLine("recloud selftest: " + (fail == 0 ? "PASS" : "FAIL") + " (" + n + " checks, " + fail + " failed)");
         return fail == 0 ? 0 : 1;
     }
