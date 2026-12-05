@@ -1980,3 +1980,44 @@ edge of the rectangle inside the world, or answers `no room`; `camera check` say
 the rectangle of the `camera out` step. No cut between the two (the same `cuts`) and inside = EA's clamp held the
 target on our edge; one more cut = the 2 s cut moved it to the selected Sim. Changes the camera only. The isolate quit
 line now also has `soundsDropped=` and `cameraCuts=`.
+
+## 57. MW-10: an interaction step's drawn targets keep to the actor's home slot (2026-12-05)
+
+[verified, decompiled] `OpportunityManager.FindValidTargets` (private static, one caller in the step set-up for
+`kInteractionSuccess`) fills a step's targets: "repair N objects", the Investigator's snoop and others. Without
+`mAnyTargetValid` it searches in this order:
+
+1. The opportunity's own target.
+2. The objects on its lot, when the target is a lot.
+3. The target Sim's household home and `LotHome`.
+4. A rabbit hole's lot.
+5. While still short, lots drawn uniformly over `LotManager.AllLots`, or objects on them. The draw skips tutorial lots,
+   both homes, and residential lots for the snoop.
+
+In the same call EA adds a map tag for each lot and an effect for each object. A filter after the call comes too late.
+
+**Built** (`MwOppTargetsHook`, `[MultiWindow] SameSlot=1`). Only inside that call,
+`InteractionCompleteEventInfo.IsObjectOfTypeForInteraction(Type, GameObject)` answers false for:
+- a lot whose centre is outside the actor's home slot;
+- an object whose position is outside that slot.
+
+The actor's position stands in for the home when the actor is homeless. Exempt: the target itself, and anything on the
+target's lots of steps 1-4, except the world lot. An out-of-slot lot is drawn, yields nothing and leaves EA's list. So
+each lot of the slot keeps EA's chance, and every EA filter runs unchanged.
+
+Rejected seam: swapping `get_AllLots` during the call is shorter, but it is on ts3fixes' AutShadow allow-list (§51).
+It would turn the worker off for every load with SameSlot on.
+
+Neither swapped method is on that list. ts3fixes `comboopp` swaps `FindValidTargets` too (`ComboOppHook`, from its
+Instantiator). Atlas swaps at startup, after it, so Atlas is the outer body and runs ts3fixes' hook inside the flag.
+That hook tests only the target's building and its pieces, which stand on the target's lot (exempt).
+
+`lotPicks` counts each call with a live table. `lotPicksNone` counts a call where the filter refused one or more
+targets and the step stayed short (a slot with too few targets; EA would fill it from another slot). The boot line
+adds `opportunity targets in`.
+
+- shortcut: a short step is left short. If a run shows `lotPicksNone`, fall back to EA's draw.
+- The household: an active Sim's opportunity is the point of the change. The step's targets move into the Sim's town;
+  nothing else of the opportunity changes. With one window the table is not live, and EA runs as before.
+
+**Checks.** The package builds (pkg `bac1abea`). Not run in a game; no test entry yet.

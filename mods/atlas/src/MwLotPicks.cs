@@ -41,6 +41,7 @@
 // G-578 Q5: the marine life cap counts the marine life of the spawner's slot (MwMarineCapHook).
 // G-578 Q1: each slot draws the day's hot spots and dead zones as a vanilla town would (MwHotSpotHook).
 // MW-10 line of sight: no object is seen from another slot (MwCanSeeHook).
+// MW-10: an interaction step's drawn targets (OpportunityManager.FindValidTargets) keep to the actor's home slot (MwOppTargetsHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -104,6 +105,7 @@ namespace Atlas
                 + ", location opportunity " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Opportunities.OpportunityManager), "GetLotTarget",
                                                    new Type[] { typeof(Sims3.Gameplay.Opportunities.Opportunity), typeof(List<Lot>) },
                                                    typeof(MwLotPicksHook), "OppLotHook", "OppLotOrig"))
+                + ", opportunity targets " + In(OppTargets())
                 + ", job house lots " + In(FreezeSwap.Patch(typeof(Occupation), "TryGetCandidateResidentialLots",
                                                    new Type[] { typeof(JobId), typeof(List<Lot>).MakeByRefType() }, typeof(MwJobLotsHook), "LotsHook", "LotsOrig"))
                 + ", scavenger lots " + In(Scavenger())
@@ -147,6 +149,16 @@ namespace Atlas
                 ?? FreezeSwap.Patch(p, "PreTeleport", a, typeof(MwRoutineHook), "PointHook", "PointOrig");
         }
         static Type Nested(Type outer, string name) { return outer.GetNestedType(name, BindingFlags.Public | BindingFlags.NonPublic); }
+        // the type test first: without the FindValidTargets flag it is inert
+        static string OppTargets()
+        {
+            Type i = typeof(Sims3.Gameplay.Opportunities.Opportunity.OpportunitySharedData.InteractionCompleteEventInfo);
+            return FreezeSwap.Patch(i, "IsObjectOfTypeForInteraction", new Type[] { typeof(Type), typeof(Sims3.Gameplay.Abstracts.GameObject) },
+                                    typeof(MwOppTargetsHook), "TypeHook", "TypeOrig")
+                ?? FreezeSwap.Patch(typeof(Sims3.Gameplay.Opportunities.OpportunityManager), "FindValidTargets",
+                                    new Type[] { typeof(Sim), typeof(Sims3.Gameplay.Opportunities.Opportunity), i, typeof(int), typeof(List<IGameObject>), typeof(bool) },
+                                    typeof(MwOppTargetsHook), "FindHook", "FindOrig");
+        }
         // the list hook first: without the exit hook's flag it is inert, a flag without the list hook does nothing
         static string Wormhole()
         {
@@ -478,6 +490,64 @@ namespace Atlas
             return first;
         }
         public static Lot OppLotOrig(Sims3.Gameplay.Opportunities.Opportunity op, List<Lot> alreadyChosenLots) { return null; }  // stub: receives EA's body
+    }
+
+    // MW-10 (opportunity targets): OpportunityManager.FindValidTargets fills an interaction step's targets (repair N objects,
+    // the Investigator's snoop) from the opportunity's own target first (its lot, the target Sim's homes, a rabbit hole's
+    // lot), then with lots drawn uniformly over LotManager.AllLots or objects on them. EA tags and lights each target in the
+    // same call, so a filter afterwards comes too late. Inside that call only,
+    // InteractionCompleteEventInfo.IsObjectOfTypeForInteraction answers false for a lot (by its centre) or an object (by
+    // its position) outside the slot of the actor's home (the actor's position when homeless), unless it is the target or
+    // stands on one of the target's lots above (the world lot excepted). An out-of-slot lot is drawn, yields nothing and
+    // leaves EA's list, so each lot of the slot keeps EA's chance. ts3fixes' comboopp FindHook runs inside the call and
+    // tests only the target's building and its pieces (exempt). get_AllLots, the seam without exemptions, is on ts3fixes'
+    // autonomy worker list (handoff §51): not swapped; IsObjectOfTypeForInteraction is not on it.
+    // shortcut: a slot with too few targets leaves the step short where EA would fill it from another slot (as a small
+    // town); such calls count as lotPicksNone, fall back to EA's draw if a run shows them.
+    public static class MwOppTargetsHook
+    {
+        static bool sOn;
+        static MwSameSlotCore.Table sT;
+        static float sX, sZ;
+        static Sims3.Gameplay.Abstracts.GameObject sTarget;
+        static Lot sL1, sL2, sL3, sL4;   // the target's lots EA searches before its draw
+        static int sRefused;
+
+        public static void FindHook(Sim actor, Sims3.Gameplay.Opportunities.Opportunity toAdd,
+                                    Sims3.Gameplay.Opportunities.Opportunity.OpportunitySharedData.InteractionCompleteEventInfo intei,
+                                    int numTimesRequired, List<IGameObject> targets, bool lotsOnly)
+        {
+            MwSameSlotCore.Table t = sOn || actor == null || toAdd == null ? null : MwLotPicks.Live();
+            if (t == null) { FindOrig(actor, toAdd, intei, numTimesRequired, targets, lotsOnly); return; }
+            Lot home = actor.LotHome;
+            Vector3 at = home != null ? home.GetCenterPosition() : actor.Position;
+            Sims3.Gameplay.Abstracts.GameObject g = toAdd.TargetObject;
+            Sim sim = g as Sim;
+            sT = t; sX = at.x; sZ = at.z; sTarget = g; sRefused = 0;
+            sL1 = g as Lot; sL2 = g != null ? g.LotCurrent : null;
+            sL3 = sim != null ? sim.LotHome : null; sL4 = sim != null && sim.Household != null ? sim.Household.LotHome : null;
+            MwLotPicks.sPicks++;
+            sOn = true;
+            try { FindOrig(actor, toAdd, intei, numTimesRequired, targets, lotsOnly); }
+            finally { sOn = false; sT = null; sTarget = null; sL1 = sL2 = sL3 = sL4 = null; }
+            if (sRefused > 0 && targets != null && targets.Count < numTimesRequired) MwLotPicks.sNone++;
+        }
+        public static void FindOrig(Sim actor, Sims3.Gameplay.Opportunities.Opportunity toAdd,
+                                    Sims3.Gameplay.Opportunities.Opportunity.OpportunitySharedData.InteractionCompleteEventInfo intei,
+                                    int numTimesRequired, List<IGameObject> targets, bool lotsOnly) { }  // stub: receives the body below Atlas
+
+        public static bool TypeHook(Type interactionDefinitionType, Sims3.Gameplay.Abstracts.GameObject obj)
+        {
+            bool ok = TypeOrig(interactionDefinitionType, obj);
+            if (!ok || !sOn || obj == null || obj == sTarget) return ok;
+            Lot l = obj as Lot, on = l ?? obj.LotCurrent;
+            if (on != null && !on.IsWorldLot && (on == sL1 || on == sL2 || on == sL3 || on == sL4)) return true;
+            Vector3 p = l != null ? l.GetCenterPosition() : obj.Position;
+            if (MwSameSlotCore.InSameSlot(sT, sX, sZ, p.x, p.z)) return true;
+            sRefused++;
+            return false;
+        }
+        public static bool TypeOrig(Type interactionDefinitionType, Sims3.Gameplay.Abstracts.GameObject obj) { return false; }  // stub: receives EA's body
     }
 
     // H5 (job house lots): Occupation.TryGetCandidateResidentialLots lists the home lot of every other household in the world
