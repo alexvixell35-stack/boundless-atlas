@@ -9,6 +9,8 @@
 //   Held: the slot a running command or a strip still being built holds (MwBudgetCore.Inputs.BusySlot).
 //   Why: the names of the native slide's refusals for a slot.
 //   Place: a slot's sidecar entry once content is moved: its cells in metres and its offset in cells.
+//   Frame, SetWindow, LiveBox, Shown: a place's own frame for the readers that took the window's (LongRoute, LivePoint,
+//     the parked objects of a save).
 // Household rule: nothing here moves or waits for a Sim; a refusal leaves the mask and the window as they were.
 using System;
 using System.Collections.Generic;
@@ -50,12 +52,43 @@ namespace Atlas
         // the slot whose cells hold (x, z), window metres; 0 = none (the guard, or outside every slot)
         public static int Find(Table t, float x, float z)
         {
+            foreach (KeyValuePair<int, Cells> o in t.All) if (In(o.Value, x, z)) return o.Key;
+            return 0;
+        }
+        public static bool In(Cells q, float x, float z) { return x >= 256f * q.I0 && x < 256f * q.I1 && z >= 256f * q.J0 && z < 256f * q.J1; }
+
+        // A frame (window = set + frame): the window shift plus a slot's extra. An extra that is not one slot's
+        // (kNoExtra) leaves the window's frame.
+        public static int Frame(int shift, int extraM) { return extraM == kNoExtra ? shift : shift + extraM; }
+
+        // What a slot shows, in set coordinates (LongRoute's window): its cells less its frame, and their size
+        public static void SetWindow(Cells c, int frameX, int frameZ, out float ox, out float oz, out float w, out float h)
+        {
+            ox = 256f * c.I0 - frameX; oz = 256f * c.J0 - frameZ; w = 256f * (c.I1 - c.I0); h = 256f * (c.J1 - c.J0);
+        }
+
+        // Rebase.LivePoint with a slot armed: a point is live anywhere in the whole window (another slot, the rest of
+        // the world), not in the armed slot's box alone. whole: RebaseNative.Window(33..36); an atlas.asi without it
+        // answers an empty box, and the armed box is all there is to ask.
+        public static float[] LiveBox(float[] box, float[] whole) { return whole != null && whole[1] > whole[0] && whole[3] > whole[2] ? whole : box; }
+
+        // Where a saved place stands at a load (Rebase.LoadParkedObjects). (setX, setZ): the place in set coordinates
+        // (a tile-local record: tile * 2048 + local). The slot whose own frame puts the place inside that slot's cells
+        // shows it: its id, with its frame. 0: no slot does, the window's frame. -1: the window's frame puts it inside a
+        // slot that stands at another frame, so nothing shows the place now and the record stays parked.
+        public delegate bool Extra(Cells c, out int exM, out int ezM);   // false: the cells are not one slot's
+        public static int Shown(Table t, double setX, double setZ, int shiftX, int shiftZ, Extra extra, out int frameX, out int frameZ)
+        {
+            frameX = shiftX; frameZ = shiftZ;
+            int hidden = 0;
             foreach (KeyValuePair<int, Cells> o in t.All)
             {
-                Cells q = o.Value;
-                if (x >= 256f * q.I0 && x < 256f * q.I1 && z >= 256f * q.J0 && z < 256f * q.J1) return o.Key;
+                int ex, ez;
+                if (!extra(o.Value, out ex, out ez)) continue;
+                if (In(o.Value, (float)(setX + shiftX + ex), (float)(setZ + shiftZ + ez))) { frameX = shiftX + ex; frameZ = shiftZ + ez; return o.Key; }
+                if (In(o.Value, (float)(setX + shiftX), (float)(setZ + shiftZ))) hidden = -1;   // its cells show another place there
             }
-            return 0;
+            return hidden;
         }
 
         // slideSlot: the slot the running command's slide is limited to (0: the whole window, every slot waits through

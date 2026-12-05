@@ -105,6 +105,19 @@ const mutants: [string, string, string, string][] = [
   ['MwArmCore.cs', 'if (exM % 256 != 0 || ezM % 256 != 0) return false;', 'if (exM % 256 != 0) return false;', 'MW-2 place: a z extra that is not one slot\'s is written'],
   ['MwArmCore.cs', 's.Ax = exM / 256; s.Az = ezM / 256;', 's.Ax = ezM / 256; s.Az = exM / 256;', 'MW-2 place: the offset\'s axes swapped'],
   ['MwArmCore.cs', 's.X0 = 256f * c.I0; s.Z0 = 256f * c.J0;', 's.X0 = 256f * c.J0; s.Z0 = 256f * c.I0;', 'MW-2 place: the rectangle\'s axes swapped'],
+  ['MwArmCore.cs', 'return extraM == kNoExtra ? shift : shift + extraM; }', 'return shift + extraM; }', 'MW-2 frame: cells of no one slot add their refusal to the shift'],
+  ['MwArmCore.cs', 'return extraM == kNoExtra ? shift : shift + extraM; }', 'return extraM == kNoExtra ? shift : shift; }', 'MW-2 frame: a slot\'s place read in the window\'s frame (LongRoute)'],
+  ['MwArmCore.cs', 'ox = 256f * c.I0 - frameX; oz = 256f * c.J0 - frameZ;', 'ox = 256f * c.I0 + frameX; oz = 256f * c.J0 - frameZ;', 'MW-2 set window: the frame added, not taken off'],
+  ['MwArmCore.cs', 'ox = 256f * c.I0 - frameX; oz = 256f * c.J0 - frameZ;', 'ox = 256f * c.I0 - frameX; oz = 256f * c.J0 - frameX;', 'MW-2 set window: z in x\'s frame'],
+  ['MwArmCore.cs', 'w = 256f * (c.I1 - c.I0); h = 256f * (c.J1 - c.J0);', 'w = 256f * (c.J1 - c.J0); h = 256f * (c.J1 - c.J0);', 'MW-2 set window: the width is the height'],
+  ['MwArmCore.cs', 'return whole != null && whole[1] > whole[0] && whole[3] > whole[2] ? whole : box; }', 'return whole != null && whole[1] > whole[0] && whole[3] > whole[2] ? box : box; }', 'MW-2 live box: only the armed slot is live (LivePoint)'],
+  ['MwArmCore.cs', 'return whole != null && whole[1] > whole[0] && whole[3] > whole[2] ? whole : box; }', 'return whole != null && whole[3] > whole[2] ? whole : box; }', 'MW-2 live box: a box empty on x taken for the whole window'],
+  ['MwArmCore.cs', 'return whole != null && whole[1] > whole[0] && whole[3] > whole[2] ? whole : box; }', 'return whole != null && whole[1] > whole[0] ? whole : box; }', 'MW-2 live box: a box empty on z taken for the whole window'],
+  ['MwArmCore.cs', 'if (In(o.Value, (float)(setX + shiftX + ex), (float)(setZ + shiftZ + ez))) { frameX = shiftX + ex; frameZ = shiftZ + ez; return o.Key; }', 'if (In(o.Value, (float)(setX + shiftX), (float)(setZ + shiftZ + ez))) { frameX = shiftX + ex; frameZ = shiftZ + ez; return o.Key; }', 'MW-2 shown: the slot\'s frame not tried on x (the parked objects of a save)'],
+  ['MwArmCore.cs', 'if (In(o.Value, (float)(setX + shiftX + ex), (float)(setZ + shiftZ + ez))) { frameX = shiftX + ex; frameZ = shiftZ + ez; return o.Key; }', 'if (In(o.Value, (float)(setX + shiftX + ex), (float)(setZ + shiftZ))) { frameX = shiftX + ex; frameZ = shiftZ + ez; return o.Key; }', 'MW-2 shown: the slot\'s frame not tried on z'],
+  ['MwArmCore.cs', 'if (In(o.Value, (float)(setX + shiftX + ex), (float)(setZ + shiftZ + ez))) { frameX = shiftX + ex; frameZ = shiftZ + ez; return o.Key; }', 'if (In(o.Value, (float)(setX + shiftX + ex), (float)(setZ + shiftZ + ez))) { return o.Key; }', 'MW-2 shown: the slot\'s record placed in the window\'s frame'],
+  ['MwArmCore.cs', 'hidden = -1;', 'hidden = 0;', 'MW-2 shown: a record restored into cells that show another place'],
+  ['MwArmCore.cs', 'if (!extra(o.Value, out ex, out ez)) continue;', 'extra(o.Value, out ex, out ez);', 'MW-2 shown: cells that are not one slot\'s take a record'],
 ];
 let caught = 0;
 for (const [i, [core, from, to, what]] of mutants.entries()) {

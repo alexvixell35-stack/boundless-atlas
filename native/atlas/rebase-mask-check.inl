@@ -351,6 +351,9 @@ static void SelfCheckMask() {
       Chk(same, "mask window: nothing armed, or the whole grid: the routing window bit for bit as before, whatever the graph's origin and shape");
       const mwm::Rect east = { 2, 0, 4, 4 }; g_mk.slot = 2; g_mk.r = east;
       Chk(MkWin(0.0f, 0.0f, 32, 32, &v) && v.x0 == 512.0f && v.x1 == 1024.0f && v.z0 == 0.0f && v.z1 == 1024.0f, "mask window: a slot armed: its cells in metres");
+      { const Win al = MkAll(0.0f, 0.0f, 32, 32), ao = MkAll(-64.0f, 32.0f, 8, 4);
+        Chk(al.x0 == 0.0f && al.x1 == 1024.0f && al.z0 == 0.0f && al.z1 == 1024.0f && ao.x0 == -64.0f && ao.x1 == 192.0f && ao.z0 == 32.0f && ao.z1 == 160.0f,
+            "mask window: the whole window stays the whole routing window with a slot armed (what is live round the slot)"); }
       g_r.win[0] = v; mwm::Rect e4;
       Chk(MkTab(256, 256, &e4) && e4.i0 == 128 && MkPtIn(e4, 600.0f, 100.0f, 0.0f, 0.0f) && !MkPtIn(e4, 100.0f, 100.0f, 0.0f, 0.0f) && !MkPtIn(e4, 1100.0f, 100.0f, 0.0f, 0.0f),
           "mask window: with the slot's own window as the run's, a G polygon point is the slot's by its place in the grid");
@@ -395,6 +398,14 @@ static void SelfCheckMask() {
       Chk(MkShiftStep(4, 4, west, -256, 512) == 1 && AtlasRebaseMask(-4, 0, 0, 2, 4) == -256 && AtlasRebaseMask(-5, 0, 0, 2, 4) == 512 && AtlasRebaseMask(-4, 2, 0, 4, 4) == 0 && AtlasRebaseMask(-5, 2, 0, 4, 4) == 0,
           "mask extra: the slot that slid alone has its step on x and on z, the other slot none");
       Chk(AtlasRebaseMask(-4, 1, 0, 3, 4) == mwm::kNoExtra && AtlasRebaseMask(-5, 0, 0, 4, 4) == mwm::kNoExtra && AtlasRebaseMask(-4, 0, 0, 0, 0) == 0, "mask extra: cells of two slots have no one extra; nothing armed still answers 0");
+      { void AtlasRebaseShiftAt(float x, float z, int out[2]);   // rebase-pageshift.inl: the frame a lot's page is written in
+        const int gs0 = g_shift[0], gs1 = g_shift[1]; int fa[2], fb[2], fc[2], fd[2]; g_shift[0] = 1024; g_shift[1] = -64;
+        AtlasRebaseShiftAt(100.5f, 900.0f, fa); AtlasRebaseShiftAt(600.0f, 100.0f, fb); AtlasRebaseShiftAt(5000.0f, 100.0f, fc); AtlasRebaseShiftAt(-3.0f, 100.0f, fd);
+        Chk(fa[0] == 768 && fa[1] == 448 && fb[0] == 1024 && fb[1] == -64 && fc[0] == 1024 && fc[1] == -64 && fd[0] == 1024 && fd[1] == -64,
+            "mask frame: a place in the slot that slid alone stands at the window shift plus that slot's extra; any other place at the window shift");
+        int* const h1 = g_mkH; g_mkH = NULL; AtlasRebaseShiftAt(100.5f, 900.0f, fa); g_mkH = h1;
+        Chk(fa[0] == 1024 && fa[1] == -64, "mask frame: no slot has slid alone: every place stands at the window shift (the lot pager's frame of before)");
+        g_shift[0] = gs0; g_shift[1] = gs1; }
       g_mk.slot = 6; g_mk.r = west; g_mk.cols = 4; g_mk.rows = 4;
       const int ax = AtlasRebaseMask(-4, 0, 0, 0, 0), az = AtlasRebaseMask(-5, 3, 3, 3, 3);
       g_mk.r.i0 = 2; g_mk.r.i1 = 4;

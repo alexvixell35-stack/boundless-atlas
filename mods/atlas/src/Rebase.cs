@@ -62,7 +62,7 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int Run(int dx, int dz);
         // one-way slide; check 1 = dry run (lists and precheck only, nothing written): -11 when it would run
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int Slide(int dx, int dz, int check);
-        // the window box in metres: 0 x0, 1 x1, 2 z0, 3 z1
+        // the window box in metres: 0 x0, 1 x1, 2 z0, 3 z1 (MW-2: the armed slot's; 33..36 the whole window's whatever is armed)
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern float Window(int i);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int Damaged();
         // P3: the window shift beside the save (sidecar <key>.rebase.jsonl, key ParkCore.PlaceKey); op 0 pending line at
@@ -723,13 +723,38 @@ namespace Atlas
 
         static float[] Box() { float[] b = new float[4]; for (int i = 0; i < 4; i++) b[i] = RebaseNative.Window(i); return b; }
         static bool InBox(float[] b, float x, float z) { return x >= b[0] && x < b[1] && z >= b[2] && z < b[3]; }
+        static float[] WholeBox() { float[] b = new float[4]; for (int i = 0; i < 4; i++) b[i] = RebaseNative.Window(33 + i); return b; }
+        // MW-2: what the slot that holds (x, z) shows, in set coordinates (window = set + frame): its cells and its own
+        // frame. False: no slot stands in cells of its own there: the whole window and the window shift, as before.
+        internal static bool SlotWindow(float x, float z, out float ox, out float oz, out float w, out float h)
+        {
+            ox = oz = w = h = 0f;
+            MwArmCore.Cells c; int ex, ez;
+            if (sSlots.Count == 0 || !AtlasNative.Has(AtlasNative.kRebase) || !sSlots.Get(MwArmCore.Find(sSlots, x, z), out c) || !SlotExtraOf(c, out ex, out ez)) return false;
+            MwArmCore.SetWindow(c, MwArmCore.Frame((int)RebaseNative.Window(4), ex), MwArmCore.Frame((int)RebaseNative.Window(5), ez), out ox, out oz, out w, out h);
+            return true;
+        }
+        static bool SlotExtraOf(MwArmCore.Cells c, out int ex, out int ez)
+        {
+            ex = ez = 0;
+            if (!AtlasNative.Has(AtlasNative.kMultiWindow)) return false;   // never call a missing internal call (icall-guard-check)
+            ex = MultiWindowNative.Mask(-4, c.I0, c.J0, c.I1, c.J1); ez = MultiWindowNative.Mask(-5, c.I0, c.J0, c.I1, c.J1);
+            return ex != MwArmCore.kNoExtra && ez != MwArmCore.kNoExtra;
+        }
         // the dropped column: in the window now, out of it after the slide
         static bool Dropped(float[] b, Vector3 p, int dx, int dz) { return InBox(b, p.x, p.z) && !InBox(b, p.x + dx, p.z + dz); }
         // HB-4 (docs/057): a point is live when no rebase window is set or it lies in the window; unreadable = not live
         internal static bool LivePoint(float x, float z)
         {
             if (!AtlasNative.Has(AtlasNative.kRebase)) return true;   // no rebase: no window, every point live
-            try { float[] b = Box(); if (!(b[1] > b[0]) || !(b[3] > b[2])) return true; return InBox(b, x, z); } catch (Exception) { return false; }
+            try
+            {
+                float[] b = Box();
+                if (PartSlot != 0) b = MwArmCore.LiveBox(b, WholeBox());   // MW-2: the other slots and the rest of the window are live too
+                if (!(b[1] > b[0]) || !(b[3] > b[2])) return true;
+                return InBox(b, x, z);
+            }
+            catch (Exception) { return false; }
         }
 
         // household, selected and unknown-scope Sims count as household (sims3-modernization PlayerSims.cs rule, no lift)
@@ -946,14 +971,20 @@ namespace Atlas
                     if (o == null || o.HasBeenDestroyed || o.InWorld) { gone++; continue; }
                     Vector3 p = o.Position;
                     SlideParkCore.Parked rec = new SlideParkCore.Parked(id, p.x, p.y, p.z, o);
+                    int shown = 0;
                     if (tl && RebaseNative.Parked(4, (ulong)i) == 1)
                     {
-                        SlideParkCore.FromTile(rec, (int)RebaseNative.Parked(5, (ulong)i), (int)RebaseNative.Parked(6, (ulong)i),
-                            BitConverter.Int64BitsToDouble(RebaseNative.Parked(7, (ulong)i)), BitConverter.Int64BitsToDouble(RebaseNative.Parked(8, (ulong)i)), sx, sz);
+                        int tx = (int)RebaseNative.Parked(5, (ulong)i), tz = (int)RebaseNative.Parked(6, (ulong)i), fx = sx, fz = sz;
+                        double lx = BitConverter.Int64BitsToDouble(RebaseNative.Parked(7, (ulong)i)), lz = BitConverter.Int64BitsToDouble(RebaseNative.Parked(8, (ulong)i));
+                        // MW-2: the record is a set position; the slot that shows it places it in its own frame (nothing is
+                        // armed at a load, so (sx, sz) is the window shift). No slot stands apart: the window's frame, as before
+                        if (sSlots.Count > 0) shown = MwArmCore.Shown(sSlots, (double)tx * SlideParkCore.kTileM + lx, (double)tz * SlideParkCore.kTileM + lz, sx, sz, SlotExtraOf, out fx, out fz);
+                        SlideParkCore.FromTile(rec, tx, tz, lx, lz, fx, fz);
+                        if (shown > 0) rec.Slot = shown;
                         recs++;
                     }
                     else if (tl) SlideParkCore.ToTile(rec, sx, sz);   // an older sidecar (ids only): its position at load, tile-local from here
-                    if (SlideParkCore.InBox(b, rec.X, rec.Z))
+                    if (shown >= 0 && SlideParkCore.InBox(b, rec.X, rec.Z))
                     {
                         int m = rec.Tl ? MoveToRecord(o, rec) : 0;   // the record, not where the save put it (slides since its parking)
                         if (m >= 0) { o.AddToWorld(); back++; moved += m; continue; }

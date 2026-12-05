@@ -3886,12 +3886,13 @@ static float __cdecl IcWindow(int i) {
   if (i == 17) return (float)g_sbTileN;      // strip cells not terrain-ready right now (0 = none)
   if (i == 18) return (float)g_stripPre;     // [Rebase] StripPrebuild read-back
   if (i == 19) return (float)g_spN;          // strips built ahead and held now
-  if (!wm || !rw || i < 0 || i > 3) return 0.0f;
+  const bool whole = i >= 33 && i <= 36;   // MW-2: 33..36 the whole window's box whatever is armed (LivePoint)
+  if (!wm || !rw || (!whole && (i < 0 || i > 3))) return 0.0f;
   int w = (int)RD(rw + 0x54), h = (int)RD(rw + 0x58);
   float ox = RF(wm + 0xB4), oz = RF(wm + 0xB8);
-  Win s; MkWin(ox, oz, w, h, &s);   // MW-2: with a mask for part of the grid the armed slot's cells, as Session's window
+  Win s = MkAll(ox, oz, w, h); if (!whole) MkWin(ox, oz, w, h, &s);   // MW-2: with a mask for part of the grid the armed slot's cells, as Session's window
   float v[4] = { s.x0, s.x1, s.z0, s.z1 };
-  return v[i];
+  return v[whole ? i - 33 : i];
 }
 static int __cdecl IcDamaged() { return (int)g_damaged; }
 // MW-2 TEST ONLY (rebase-mask.inl op -6, [MultiWindow] MaskProbe): the probe of EA's node maker and release on the live world

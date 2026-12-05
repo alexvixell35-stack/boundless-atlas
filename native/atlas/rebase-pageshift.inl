@@ -47,10 +47,13 @@ static int PageShiftEnd(DWORD svc, DWORD bit, int* inexact) {
 }
 // pagedlots.cpp entry points (live addresses)
 void AtlasRebaseShiftNow(int out[2]) { out[0] = g_shift[0]; out[1] = g_shift[1]; }
-int AtlasRebasePageInBegin(int recX, int recZ) {
+// MW-2: the frame a place stands in: the window shift plus the extra of the slot whose cell holds it (no slot has
+// slid alone: the window shift). A lot's page is written and read back in its lot's frame, not the window's.
+void AtlasRebaseShiftAt(float x, float z, int out[2]) { out[0] = g_shift[0] + MkExtra((int)x, (int)z, 0); out[1] = g_shift[1] + MkExtra((int)x, (int)z, 1); }
+int AtlasRebasePageInBegin(const int now[2], int recX, int recZ) {
   if (!Readable(kObjSvcPP, 4) || !Readable(kTransformBitP, 4)) return 0;
   g_animBit = AnimBitLive();
-  return PageShiftBegin(RD(kObjSvcPP), RD(kTransformBitP), g_shift[0] - recX, g_shift[1] - recZ);
+  return PageShiftBegin(RD(kObjSvcPP), RD(kTransformBitP), now[0] - recX, now[1] - recZ);
 }
 int AtlasRebasePageInEnd(int* inexact) {
   *inexact = 0;

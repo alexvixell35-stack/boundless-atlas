@@ -75,6 +75,12 @@ namespace Atlas
             try { Rect e = World.GetTerrainExtents(); w = e.Width; h = e.Height; } catch (Exception) { }
             if (AtlasNative.Has(AtlasNative.kRebase)) { ox = -RebaseNative.Window(4); oz = -RebaseNative.Window(5); }
         }
+        // MW-2: the window a place (window metres) stands in: the cells and the frame of its own slot once slots stand
+        // apart (Rebase.SlotWindow), else the whole window above
+        static void Window(float px, float pz, out float ox, out float oz, out float w, out float h)
+        {
+            if (!Rebase.SlotWindow(px, pz, out ox, out oz, out w, out h)) Window(out ox, out oz, out w, out h);
+        }
 
         // ---- LR-6b: explicit trips ([LongRoute] Drive=1, docs/046 §4.11) ----
         // A trip is asked for by a harness call (Go); EA's own route requests are not hooked. Each leg is EA's go-here
@@ -142,7 +148,7 @@ namespace Atlas
                 Sim s = p == null ? null : p.Target as Sim;
                 bool walker = s != null && !s.HasBeenDestroyed;
                 float ox, oz, w, h;
-                Window(out ox, out oz, out w, out h);
+                Window(pt.x, pt.z, out ox, out oz, out w, out h);
                 float gx = pt.x + ox, gz = pt.z + oz;
                 Rec open = null;
                 if (walker) sTrips.TryGetValue(s.ObjectId.Value, out open);
@@ -187,6 +193,7 @@ namespace Atlas
                     {
                         bool queued = r.Leg != null && r.S.InteractionQueue.HasInteraction(r.Leg);
                         Vector3 p = r.S.Position;
+                        Window(p.x, p.z, out ox, out oz, out w, out h);   // MW-2: the Sim's own slot
                         float sx = p.x + ox, sz = p.z + oz;
                         int rc = -9, count = 0;
                         float[] hops = null;

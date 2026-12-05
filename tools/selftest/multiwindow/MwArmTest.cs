@@ -63,5 +63,29 @@ static partial class MwTest
         Chk(MwSidecarCore.Check(f, 8192, 8192) == null && back != null && back.Moved && back.Slots[0].Ax == -2 && back.Slots[1].Az == 1 && back.Slots[1].X0 == 5888, "place: two placed slots a guard apart make a moved line the load rule accepts, offsets kept through the line");
         b.X0 += 3.5f;
         Chk(MwSidecarCore.Check(f, 8192, 8192) != null, "place: a moved line with a slot left on its live rectangle is not accepted (off the cell grid)");
+        // ---- a place's own frame, for the readers that took the window's (LongRoute, LivePoint, the parked objects of a save) ----
+        Chk(MwArmCore.Frame(-512, 256) == -256 && MwArmCore.Frame(-512, 0) == -512 && MwArmCore.Frame(0, -1024) == -1024 && MwArmCore.Frame(768, MwArmCore.kNoExtra) == 768,
+            "frame: the window shift plus the slot's extra; cells that are not one slot's leave the window shift");
+        float ox, oz, w, h;
+        MwArmCore.SetWindow(AC(18, 17, 22, 20), -3584, -4096, out ox, out oz, out w, out h);   // cells x [4608, 5632) z [4352, 5120) of the window; set = window - frame
+        Chk(ox == 8192 && oz == 8448 && w == 1024 && h == 768, "set window: a slot shows its cells less its own frame, x and z apart; its size is its cells'");
+        float[] box = { 512, 1536, 512, 1536 }, whole = { 0, 4096, 0, 4096 }, empty = { 0, 0, 0, 0 }, thin = { 7, 7, 0, 4096 }, flat = { 0, 4096, 5, 5 };
+        Chk(MwArmCore.LiveBox(box, whole) == whole && MwArmCore.LiveBox(box, empty) == box && MwArmCore.LiveBox(box, thin) == box && MwArmCore.LiveBox(box, flat) == box && MwArmCore.LiveBox(box, null) == box,
+            "live box: with a slot armed a point is live in the whole window; an atlas.asi that answers no whole window leaves the armed box");
+        // the parked objects of a save: slot 1 stands at an extra of (256, 0), slot 2 at home; the window shift is (-4096, 0)
+        MwArmCore.Table t2 = new MwArmCore.Table();
+        t2.Set(1, AC(2, 2, 6, 6)); t2.Set(2, AC(8, 2, 10, 4));
+        int e1x = 256, e1z = 0; bool one1 = true;
+        MwArmCore.Extra ext = delegate(MwArmCore.Cells c, out int ex, out int ez) { ex = c.I0 == 2 ? e1x : 0; ez = c.I0 == 2 ? e1z : 0; return c.I0 != 2 || one1; };
+        int fx, fz;
+        Chk(MwArmCore.Shown(t2, 4440, 700, -4096, 0, ext, out fx, out fz) == 1 && fx == -3840 && fz == 0, "shown: a place the moved slot shows in its own frame (600, 700) is that slot's, with the slot's frame");
+        Chk(MwArmCore.Shown(t2, 6196, 600, -4096, 0, ext, out fx, out fz) == 2 && fx == -4096 && fz == 0, "shown: a place in a slot at home is that slot's, in the window's frame");
+        Chk(MwArmCore.Shown(t2, 7096, 3000, -4096, 0, ext, out fx, out fz) == 0 && fx == -4096 && fz == 0, "shown: a place no slot shows stands in the window's frame");
+        Chk(MwArmCore.Shown(t2, 5496, 700, -4096, 0, ext, out fx, out fz) == -1, "shown: a place the window's frame puts inside the moved slot's cells, which show another place there, is not shown: it stays parked");
+        e1x = 0; e1z = -256;
+        Chk(MwArmCore.Shown(t2, 4696, 1656, -4096, 0, ext, out fx, out fz) == 1 && fx == -4096 && fz == -256, "shown: the same on z");
+        one1 = false;
+        Chk(MwArmCore.Shown(t2, 4796, 700, -4096, 0, ext, out fx, out fz) == 0 && fx == -4096 && MwArmCore.Shown(new MwArmCore.Table(), 4796, 700, -4096, 0, ext, out fx, out fz) == 0 && fx == -4096,
+            "shown: cells that are not one slot's take no record; without a slot table every place stands in the window's frame (the load of before)");
     }
 }

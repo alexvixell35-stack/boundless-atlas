@@ -14,8 +14,11 @@ static const char* MkWhy(int v) {
 // The window a slide moves and RebaseNative.Window(0..3) answers, in metres: the whole routing window (w x h chunks of
 // 32 m from (ox, oz)), or with a mask for part of the grid the armed slot's cells. False: such a mask is armed and the
 // routing graph is not the cell grid (mwm::SlotWin); *win is then the whole window, and Session refuses the slide.
+// The whole routing window, whatever is armed: what stays live round an armed slot (RebaseNative.Window(33..36), the
+// script half's LivePoint).
+static Win MkAll(float ox, float oz, int w, int h) { const Win all = { ox, ox + 32.0f * w, oz, oz + 32.0f * h }; return all; }
 static bool MkWin(float ox, float oz, int w, int h, Win* win) {
-  const Win all = { ox, ox + 32.0f * w, oz, oz + 32.0f * h }; *win = all;
+  *win = MkAll(ox, oz, w, h);
   if (!MkPart()) return true;
   float v[4];
   if (!mwm::SlotWin(g_mk.r, g_mk.cols, g_mk.rows, ox, oz, w, h, v)) return false;

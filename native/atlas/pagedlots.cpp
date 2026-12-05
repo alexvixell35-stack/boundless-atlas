@@ -40,7 +40,8 @@ typedef void* P;
 void AtlasSaveBlock(int src, const char* why);        // rings.cpp: the save guard's shared block list (src 1 = page-out open)
 void AtlasPagedLot(u64 id, DWORD lot, int on);         // rings.cpp: lots whose imposter rebuild and save bake are held
 void AtlasRebaseShiftNow(int out[2]);                  // rebase-pageshift.inl: the window shift (metres) right now
-int AtlasRebasePageInBegin(int recX, int recZ);        //   around EA's lot load: shift the new objects by now - recorded
+void AtlasRebaseShiftAt(float x, float z, int out[2]); //   MW-2: the frame of a place (the window shift plus its slot's extra)
+int AtlasRebasePageInBegin(const int now[2], int recX, int recZ);   //   around EA's lot load: shift the new objects by now - recorded
 int AtlasRebaseStripWait(const char* who);             // rebase-strip-bg.inl: hold until a background R-9 strip is built
 int AtlasRebasePageInEnd(int* inexact);
 
@@ -414,8 +415,13 @@ static void LogEntry(DWORD type, DWORD group, u64 inst, DWORD size) {
 // "tile tx tz ox oz lx lz" instead: the lot's 2048 m tile, its origin in the window frame and the lot origin local to it
 // (tilelocal.h). Both formats are read whatever the switch says; the step at page-in is the same whole-metre value.
 static int g_tileLocal;   // [PagedLots] TileLocal, default 0
+// MW-2: the frame the lot stands in: the window shift plus the extra of the slot that holds the lot's origin. A page is
+// written in it and read back against it; a lot whose origin cannot be read: the window shift, as before.
+static void LotFrame(DWORD lot, int out[2]) {
+  if (Readable(lot + 0x190, 0xC)) AtlasRebaseShiftAt(RF(lot + 0x190), RF(lot + 0x198), out); else AtlasRebaseShiftNow(out);
+}
 static bool ShiftWrite(const wchar_t* page, DWORD lot) {
-  wchar_t f[MAX_PATH]; int s[2]; AtlasRebaseShiftNow(s);
+  wchar_t f[MAX_PATH]; int s[2]; LotFrame(lot, s);
   if (_snwprintf(f, MAX_PATH, L"%s.shift", page) < 0) return false;
   TlRec r; memset(&r, 0, sizeof r); r.kind = kTlOld; r.ox = s[0]; r.oz = s[1];
   if (g_tileLocal && Readable(lot + 0x190, 0xC)) {   // lot origin +0x190 / +0x198 [verified RB-0, rebase.cpp lot group L]
@@ -433,7 +439,7 @@ static void ShiftRead(const wchar_t* page, DWORD lot, int out[2]) {
   char t[96]; const DWORD k = n < sizeof t - 1 ? n : sizeof t - 1; memcpy(t, p, k); t[k] = 0; free(p);
   const TlRec r = TlParse(t); TlFrame(r, out);
   if (r.kind != kTlTile) return;
-  int now[2]; AtlasRebaseShiftNow(now);
+  int now[2]; LotFrame(lot, now);
   const float ex = TlAt(r.tx, r.lx, now[0]), ez = TlAt(r.tz, r.lz, now[1]);
   const bool rd = Readable(lot + 0x190, 0xC); const float lx = rd ? RF(lot + 0x190) : 0.0f, lz = rd ? RF(lot + 0x198) : 0.0f;
   const bool ok = rd && fabs(lx - ex) <= 0.01f && fabs(lz - ez) <= 0.01f;
@@ -677,13 +683,14 @@ static int In(u64 guid, const char* world, int mode) {
       if (slot != aLotLoad && slot != (DWORD)(DWORD_PTR)BornThunk) Log("p1 in: lot vtable +0x24 is 0x%08X, not 0x%08X (another module's hook; called as it is)", slot, aLotLoad);
       if (mode) LoaderABefore();
       int rec[2]; ShiftRead(page, lot, rec);
-      const int ps = AtlasRebasePageInBegin(rec[0], rec[1]);
+      int fr[2]; LotFrame(lot, fr);   // MW-2: the lot's frame, before its objects exist
+      const int ps = AtlasRebasePageInBegin(fr, rec[0], rec[1]);
       if (ps < 0) Log("p1 in: shift: object list not readable (%d), lot objects stay in the page frame (%d, %d)", ps, rec[0], rec[1]);
       tLoad = Now();
       r = T4(slot, lot, g.ctx, g.table, g.set, &flag);
       tLoad = Now() - tLoad;
-      if (ps > 0) { int inexact = 0, now[2]; AtlasRebaseShiftNow(now); const int mv = AtlasRebasePageInEnd(&inexact);   // before EA's scene add
-        Log("p1 in: shift: page frame (%d, %d), window (%d, %d): %d objects moved (%d rounded to the nearest float)", rec[0], rec[1], now[0], now[1], mv, inexact); }
+      if (ps > 0) { int inexact = 0; const int mv = AtlasRebasePageInEnd(&inexact);   // before EA's scene add
+        Log("p1 in: shift: page frame (%d, %d), window (%d, %d): %d objects moved (%d rounded to the nearest float)", rec[0], rec[1], fr[0], fr[1], mv, inexact); }
       if (mode) LoaderAAfter(lot);
       ctxOk = g.ctx[0x14];
       if (Readable(script, 0x5C)) { eaRaw = *(const unsigned __int64*)(DWORD_PTR)(script + 0x50); eaMode = RD(script + 0x58); } // EA's own stopwatch, before the set goes
