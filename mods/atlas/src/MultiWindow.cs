@@ -105,6 +105,8 @@ namespace Atlas
         // MW-4
         const float kSimBudgetMs = 3f;   // docs/050 §1.4: sim ms per tick (loader A BudgetMs)
         bool mPager;
+        bool mSimOnly;        // MW-11 first piece ([MultiWindow] SimOnly=1, needs Pager=1): non-camera locations plan the sim-only reach (§2.5)
+        int mSimOnlyPlans;    // location plans made with it
         MwPageCore.SquareMap mMap;
         readonly MwPageCore.Pager mPage = new MwPageCore.Pager();
         readonly Dictionary<ulong, Vector3> mHoleLot = new Dictionary<ulong, Vector3>();
@@ -150,13 +152,14 @@ namespace Atlas
             bool release;
             try { if (MultiWindowNative.Switch("Track") != 1) return; asked = MultiWindowNative.Switch("TestTier"); release = MultiWindowNative.Switch("Release") == 1; }
             catch (Exception) { return; }
-            bool pager = false, budget = false, sidecar = false;
+            bool pager = false, budget = false, sidecar = false, simOnly = false;
             try { pager = MultiWindowNative.Switch("Pager") == 1; budget = MultiWindowNative.Switch("Budget") == 1; sidecar = MultiWindowNative.Switch("Sidecar") == 1; } catch (Exception) { }
+            try { simOnly = pager && MultiWindowNative.Switch("SimOnly") == 1; } catch (Exception) { }   // a native without the name answers -1: off
             string world = "", why;
             try { world = World.GetWorldFileName() ?? ""; } catch (Exception) { }
             MultiWindowTask t = new MultiWindowTask();
             t.mForced = MwTrackCore.TestTier(asked, world, release, out why);
-            t.mPager = pager; t.mBudgetOn = budget; t.mBudgetTick = System.Environment.TickCount;
+            t.mPager = pager; t.mSimOnly = simOnly; t.mBudgetOn = budget; t.mBudgetTick = System.Environment.TickCount;
             t.mSidecar = sidecar;
             try
             {
@@ -199,7 +202,8 @@ namespace Atlas
                 + " mergePlans=" + t.mMergePlans + " worldSwitchPlans=" + t.mSwitchPlans + " unplaced=" + t.mUnplaced + " faults=" + t.mFaults + " slots=" + t.mSlots.Count);
             if (t.mPager)
                 Say("atlas:mw pager quit loads=" + t.mPage.Loads + " drops=" + t.mPage.Drops + " lots=" + t.mPage.LotsLoaded + " lotsDropped=" + t.mPage.LotsDropped
-                    + " worldObjs=" + t.mPage.WorldObjsLoaded + " loaded=" + t.mPage.Loaded.Count + " queue=" + t.mPage.Queue.Count);
+                    + " worldObjs=" + t.mPage.WorldObjsLoaded + " loaded=" + t.mPage.Loaded.Count + " queue=" + t.mPage.Queue.Count
+                    + (t.mSimOnly ? " simOnlyPlans=" + t.mSimOnlyPlans : ""));
             MultiWindowSlots.sTable = null;
             string rays = "";   // MW-10 native ray clip ([MultiWindow] RayClip=1): rays ended at their slot's edge
             try
@@ -306,7 +310,13 @@ namespace Atlas
             foreach (MwTrackCore.Location l in mTrack.Locations)
             {
                 float r = l.Tier / 2f;
-                MwPageCore.Want w = new MwPageCore.Want { Id = l.Id, R = r, Clip = true, Rect = MwPageCore.LiveRect(l.MinX, l.MinZ, l.MaxX, l.MaxZ, r) };
+                // MW-11: a location without the selected Sim wants only the sim-only reach; its rectangle stays the tier's
+                // shortcut: no upgrade to the full tier before the camera arrives (the controller's queue, docs/050), the
+                // location takes the full tier on the first plan after the selected Sim is in it.
+                bool so = mSimOnly && !l.Camera;
+                if (so) mSimOnlyPlans++;
+                MwPageCore.Want w = new MwPageCore.Want { Id = l.Id, R = so ? Math.Min(r, MwPageCore.kNearM) : r, SimOnly = so, Clip = true,
+                                                          Rect = MwPageCore.LiveRect(l.MinX, l.MinZ, l.MaxX, l.MaxZ, r) };
                 foreach (ulong id in l.Sims)
                     for (int i = 0; i < n; i++)
                         if (mBuf[i].Id == id) { w.X.Add(mBuf[i].X); w.Z.Add(mBuf[i].Z); AddRoute(w, mSims[i]); break; }

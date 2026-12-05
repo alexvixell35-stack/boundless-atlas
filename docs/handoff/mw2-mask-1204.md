@@ -2046,3 +2046,35 @@ Not covered: the other picks (they need a Sim, an opportunity or an alarm to cal
 (they use their own rectangle).
 
 **Checks.** The package builds (pkg `0a8b4bfa`). Not run in a game.
+
+## 59. MW-11 first piece: the pager plans the sim-only reach for locations without the selected Sim (2026-12-05)
+
+docs/049 §2.5: only the camera window gets full detail. Every other household location keeps what the simulation reads:
+- the lots its Sims are on and EA's local autonomy reach;
+- the 128 m corridor of a planned trip;
+- one 64 m square of hysteresis.
+
+The pager (MW-4, logging only) planned every location at its tier radius (256-1024 m).
+
+**Built** (`[MultiWindow] SimOnly=1`, default 0, needs `Pager=1`; native switch name `SimOnly`):
+- A location whose `Camera` flag is false (the tracker sets it on the location of the selected Sim) plans
+  `R = kNearM` (128 m: 20 m reach + lot and square half-diagonals) around its household Sims. Its rectangle stays
+  the tier's.
+- `MwPageCore.Want.SimOnly`: a planned route's corridor (64 m each side, clipped to the live rectangle) now adds its
+  squares (class 1, in route order) instead of only reordering squares already wanted. They stay kept while the
+  route lasts. A full-tier want is unchanged: its corridor only reorders its discs.
+- The pager's quit line adds `simOnlyPlans=` when the switch is on. The native boot adds `atlas:mw sim-only on (..)`
+  only when it is on, so the existing switches line keeps its format.
+- shortcut: no upgrade ahead of the camera (the controller's queue, docs/050). A location takes its full tier on
+  the first plan after the selected Sim is in it.
+
+Not built (MW-11 proper, native): the scene setup skip and replay (`0x949EA0`), terrain mesh drop, the effect keep
+rule, `R_live` per slot for far machines. G-581 (memory a dropped scene model frees) and G-582 are open.
+
+The household: logging only. The pager pages nothing; the plan around household Sims keeps every square the
+simulation reads by §2.5's kept list (their lots and reach).
+
+**Checks.** The multiwindow selftest (187 checks, 3 new): the sim-only corridor past R in route order, kept while
+the route lasts, dropped to R + 64 m after, clipped to the rectangle; a full tier's corridor adds nothing. Mutations:
+94/94 caught (3 new). Native multiwindow self-check PASS (23, one new: the switch name). icall-guard,
+swap-target-check, selfcheck-standdown-check PASS. The package and asi build. Not run in a game.

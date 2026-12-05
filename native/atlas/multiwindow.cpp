@@ -30,7 +30,7 @@
 static const DWORD kMwHostStamp = 0x52DEC247, kMwHostSize = 0x00E5A000;  // TS3W.exe Steam 1.67 (as houseboat.cpp)
 
 static wchar_t g_mwDir[MAX_PATH];
-static int g_mwTrack, g_mwTestTier, g_mwRelease, g_mwPager, g_mwBudget, g_mwSidecar, g_mwIsolate, g_mwSameSlot, g_mwMask, g_mwMaskProbe;
+static int g_mwTrack, g_mwTestTier, g_mwRelease, g_mwPager, g_mwBudget, g_mwSidecar, g_mwIsolate, g_mwSameSlot, g_mwMask, g_mwMaskProbe, g_mwSimOnly;
 int AtlasRebaseMask(int slot, int i0, int j0, int i1, int j1);   // rebase-mask.inl: arm (slot > 0), disarm (0), read (-1 .. -5), test probe (-6)
 
 void AtlasLogV(const char* fmt, va_list a);   // atlas.cpp: the one writer of atlas.log
@@ -55,6 +55,7 @@ static int MwSwitchByName(const char* s) {
   if (!strcmp(s, "Pager")) return g_mwPager;
   if (!strcmp(s, "Budget")) return g_mwBudget;
   if (!strcmp(s, "Sidecar")) return g_mwSidecar;
+  if (!strcmp(s, "SimOnly")) return g_mwSimOnly;
   if (!strcmp(s, "Isolate")) return g_mwIsolate;
   if (!strcmp(s, "SameSlot")) return g_mwSameSlot;
   if (!strcmp(s, "Mask")) return g_mwMask;
@@ -897,6 +898,7 @@ static DWORD WINAPI MwBoot(LPVOID) {
   g_mwSameSlot = (int)GetPrivateProfileIntW(L"MultiWindow", L"SameSlot", 0, ini);
   g_mwMask = (int)GetPrivateProfileIntW(L"MultiWindow", L"Mask", 0, ini);
   g_mwMaskProbe = (int)GetPrivateProfileIntW(L"MultiWindow", L"MaskProbe", 0, ini);
+  g_mwSimOnly = (int)GetPrivateProfileIntW(L"MultiWindow", L"SimOnly", 0, ini);
   const BYTE* img = (const BYTE*)GetModuleHandleA(NULL);
   const BYTE* nt = img + *(const LONG*)(img + 0x3C);
   DWORD stamp = *(const DWORD*)(nt + 8), size = *(const DWORD*)(nt + 0x50);
@@ -910,6 +912,7 @@ static DWORD WINAPI MwBoot(LPVOID) {
   if (!AtlasIcallsAdd(kIcGroupMultiWindow, "multiwindow", kIcs, sizeof kIcs / sizeof kIcs[0])) { MwLog("atlas:mw internal calls not registered; tracker off"); return 0; }
   MwLog("atlas:mw native %d (Track=%d, TestTier=%d, Release=%d), %d internal calls registered", MW_VERSION, g_mwTrack, g_mwTestTier, g_mwRelease, (int)(sizeof kIcs / sizeof kIcs[0]));
   MwLog("atlas:mw switches Pager=%d Budget=%d Sidecar=%d SameSlot=%d (each needs Track=1; logging only), Isolate=%d", g_mwPager, g_mwBudget, g_mwSidecar, g_mwSameSlot, g_mwIsolate);
+  if (g_mwSimOnly == 1) MwLog("atlas:mw sim-only on (SimOnly=1, needs Pager=1): the pager plans each location without the selected Sim at the sim-only reach (docs/049 section 2.5); logging only");
   if (g_mwMask == 1) MwLog("atlas:mw mask on (Mask=1): a slide can be armed for one slot; only the whole terrain grid is accepted until the table passes take the rectangle");
   if (g_mwMask == 1 && g_mwMaskProbe == 1) MwLog("atlas:mw mask probe on (MaskProbe=1, TEST ONLY): 'rebase mask probe' runs EA's node maker and release once on the live planner; no tree is written");
   return 0;
@@ -919,7 +922,7 @@ static DWORD WINAPI MwBoot(LPVOID) {
 static void MwSelfCheck() {
   int checks = 0, fails = 0;
   SelfCheckScope sc("multiwindow");   // the checks set the switches to read them back: put back to the ini values (selfscope.h)
-  SC_DRIVEN(sc, g_mwTrack); SC_DRIVEN(sc, g_mwTestTier); SC_DRIVEN(sc, g_mwRelease); SC_DRIVEN(sc, g_mwPager); SC_DRIVEN(sc, g_mwBudget); SC_DRIVEN(sc, g_mwSidecar); SC_DRIVEN(sc, g_mwIsolate); SC_DRIVEN(sc, g_mwSameSlot); SC_DRIVEN(sc, g_mwMask); SC_DRIVEN(sc, g_mwMaskProbe);
+  SC_DRIVEN(sc, g_mwTrack); SC_DRIVEN(sc, g_mwTestTier); SC_DRIVEN(sc, g_mwRelease); SC_DRIVEN(sc, g_mwPager); SC_DRIVEN(sc, g_mwBudget); SC_DRIVEN(sc, g_mwSidecar); SC_DRIVEN(sc, g_mwIsolate); SC_DRIVEN(sc, g_mwSameSlot); SC_DRIVEN(sc, g_mwMask); SC_DRIVEN(sc, g_mwMaskProbe); SC_DRIVEN(sc, g_mwSimOnly);
 #define MW_CHECK(c, what) do { checks++; if (!(c)) { fails++; MwLog("atlas:mw self-check FAIL %s", what); } } while (0)
   g_mwTrack = 1; g_mwTestTier = 512; g_mwRelease = 0;
   MW_CHECK(MwSwitchByName("Track") == 1 && MwSwitchByName("TestTier") == 512 && MwSwitchByName("Release") == 0, "switch names map to their values");
@@ -932,6 +935,8 @@ static void MwSelfCheck() {
   MW_CHECK(c0 > 0 && (!big || c0 - c1 >= 40), "private commit read; 48 MB committed and released shows");
   g_mwSidecar = 1;
   MW_CHECK(MwSwitchByName("Sidecar") == 1, "MW-8 switch name");
+  g_mwSimOnly = 1;
+  MW_CHECK(MwSwitchByName("SimOnly") == 1, "MW-11 switch name");
   MW_CHECK(MwKeyOk("0123456789abcdef-89abcdef") && !MwKeyOk("0123456789ABCDEF-89abcdef") && !MwKeyOk("0123456789abcdef_89abcdef") && !MwKeyOk("..\\..\\6789abcdef-89abcdef")
            && !MwKeyOk("0123456789abcdef-89abcde") && !MwKeyOk("0123456789abcdef-89abcdef0") && !MwKeyOk(""), "sidecar key: 16 hex, '-', 8 hex, nothing else");
   // a MonoString image: {vtable, length, UTF-16}

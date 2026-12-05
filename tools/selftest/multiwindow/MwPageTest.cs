@@ -111,6 +111,32 @@ static partial class MwTest
         bool none = true; foreach (MwPageCore.Pick k in p.Queue) if (k.Class == 1) none = false;
         Chk(none && p.Queue.Count == 208, "page: no route, no corridor class");
 
+        // ---- MW-11 sim-only reach (§2.5): R = kNearM; the corridor adds its squares, kept while the route lasts ----
+        List<MwPageCore.Want> disc = Wants(Want(1, MwPageCore.kNearM, cx, cz));
+        MwPageCore.Want so = Want(1, MwPageCore.kNearM, cx, cz); so.SimOnly = true; so.Routes.Add(r);
+        p.Clear(); p.Plan(Wants(so));
+        int beyond = 0, beyondOther = 0; bool soAlong = true; float soPrev = float.MinValue;
+        foreach (MwPageCore.Pick k in p.Queue)
+        {
+            if (DiscDist(k.Key, disc) <= 0f) continue;
+            if (k.Class == 1) { beyond++; if (k.Order < soPrev) soAlong = false; soPrev = k.Order; } else beyondOther++;
+        }
+        Chk(beyond >= 10 && beyondOther == 0 && soAlong, "page: sim-only: the route corridor adds squares past R, in route order (" + beyond + ", other " + beyondOther + ")");
+        Drain(p, null); p.Plan(Wants(so));
+        Chk(p.DropQueue.Count == 0 && p.Queue.Count == 0, "page: sim-only: corridor squares stay while the route lasts");
+        so.Routes.Clear(); p.Plan(Wants(so)); Drain(p, null);
+        bool past = false; foreach (long k in p.Loaded.Keys) if (DiscDist(k, disc) > MwPageCore.kSquareM) past = true;
+        Chk(!past && p.Loaded.Count >= CircleSquares(MwPageCore.kNearM, cx, cz), "page: sim-only: the route over, the corridor drops to R + 64 m");
+        MwPageCore.Want fullW = Want(1, MwPageCore.kNearM, cx, cz); fullW.Routes.Add(r);
+        p.Clear(); p.Plan(Wants(fullW));
+        int fullBeyond = 0; foreach (MwPageCore.Pick k in p.Queue) if (DiscDist(k.Key, disc) > 0f) fullBeyond++;
+        Chk(fullBeyond == 0, "page: a full tier's corridor only reorders its discs (" + fullBeyond + " past R)");
+        MwPageCore.Want soClip = Want(1, MwPageCore.kNearM, cx, cz); soClip.SimOnly = true; soClip.Routes.Add(r);
+        soClip.Clip = true; soClip.Rect = new MwPageCore.Rect(cx - 1000, cz - 1000, cx + 256, cz + 1000);
+        p.Clear(); p.Plan(Wants(soClip));
+        bool outside = false; foreach (MwPageCore.Pick k in p.Queue) if (!soClip.Rect.Has(MwPageCore.Centre(MwPageCore.KeyX(k.Key)), MwPageCore.Centre(MwPageCore.KeyZ(k.Key)))) outside = true;
+        Chk(!outside && p.Queue.Count > 0, "page: sim-only: the corridor stays inside the live rectangle");
+
         // ---- clip, union, discs around Sims, pockets ----
         MwPageCore.Want half = Want(1, 256, cx, cz); half.Clip = true; half.Rect = new MwPageCore.Rect(cx, cz - 1000, cx + 1000, cz + 1000);
         p.Clear(); p.Plan(Wants(half));

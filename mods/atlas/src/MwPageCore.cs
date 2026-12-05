@@ -9,6 +9,9 @@
 //     the corridor of a planned route in route order, class 2 the rest nearest first. Drops go farthest first, and only
 //     past R + 64 m, so no inner square is dropped while an outer one stays (§4.2 no holes).
 //   Pager.Step: per tick at most a lot budget in and the same out (the feed of loader A's queue).
+//   MW-11 first piece (§2.5 sim-only tier, [MultiWindow] SimOnly=1): a non-camera location wants R = kNearM (the lots its
+//     Sims are on and EA's local autonomy reach) plus the 128 m corridor of each planned route, which then adds squares
+//     instead of only reordering them; kept stays R + 64 m (one square) plus the corridor while the route lasts.
 // Household rule: discs are built around every household-scope Sim the tracker gives (unknown scope included), so a
 // household Sim never stands outside the wanted set. Logging only today (MultiWindow.cs, [MultiWindow] Pager=1): Loaded
 // is the pager's own book, no lot or object is paged by it.
@@ -73,6 +76,7 @@ namespace Atlas
             public bool Clip; public Rect Rect;   // the location's live rectangle (the slot once MW-2 moves content)
             public List<float> X = new List<float>(), Z = new List<float>();   // disc centres: household Sims, the camera target
             public List<Route> Routes = new List<Route>();
+            public bool SimOnly;   // MW-11 (§2.5): a non-camera location's sim-only reach (R = kNearM); its route corridors add squares
         }
 
         public struct Pick { public long Key; public int Class; public float Order; }
@@ -134,13 +138,15 @@ namespace Atlas
                                 {
                                     Pick q;
                                     long k = Key(ix, iz);
-                                    if (!want.TryGetValue(k, out q)) continue;   // class 0 stays: Compare below
+                                    bool fresh = !want.TryGetValue(k, out q);   // class 0 stays: Compare below
+                                    // a full tier's corridor only reorders its discs; a sim-only reach adds the corridor (§2.5)
+                                    if (fresh && (!w.SimOnly || (w.Clip && !w.Rect.Has(Centre(ix), Centre(iz))))) continue;
                                     float px = Centre(ix) - ax, pz = Centre(iz) - az;
                                     float t = len > 0f ? Math.Max(0f, Math.Min(1f, (px * ex + pz * ez) / (len * len))) : 0f;
                                     float qx = px - t * ex, qz = pz - t * ez;
                                     if (qx * qx + qz * qz > kCorridorHalfM * kCorridorHalfM) continue;
                                     Pick p = new Pick { Key = k, Class = 1, Order = along + t * len };
-                                    if (Compare(p, q) < 0) want[k] = p;
+                                    if (fresh || Compare(p, q) < 0) { want[k] = p; keep[k] = true; }
                                 }
                             along += len;
                         }
