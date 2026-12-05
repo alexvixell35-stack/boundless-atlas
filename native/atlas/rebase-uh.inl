@@ -73,14 +73,17 @@ static struct UhRun {
   int on, dirDone[2], mapDone[2], fogDone[2];
   int trees, fps, shared, entries, portals, keys, wlPortals, routes, loose;
   DWORD fd, fdOld; int fdSet;
+  // MW-2: nodes a slot's tree step made or takes out (UhTreeMask); at1: the step's values stand; lock: the routing lock
+  mwm::TreeLink *made, *dead; int nMade, nDead, at1; DWORD lock;
   // UH-5: fog records shifted in pass V (re-walked there: the map belongs to the main thread)
   struct Fog { DWORD node, k0, k1, x, z; } *fog; int nFog, capFog;
 } g_uh;
 
 static void UhFxFree();
 static void UhLooseEnd();
+static void UhTreeEnd();
 static void UhFree() {
-  UhFxFree(); UhLooseEnd();
+  UhTreeEnd(); UhFxFree(); UhLooseEnd();
   free(g_uh.v); free(g_uh.m); free(g_uh.fog);
   DWORD fd = g_uh.fd, old = g_uh.fdOld; int set = g_uh.fdSet;
   memset(&g_uh, 0, sizeof g_uh);
@@ -192,29 +195,98 @@ static int UhTreePlan(DWORD t, const Win& win, float c, float dx, float dz, int 
 }
 // MW-2 (docs/049 §6.1; mwm::TreePlan): the world-lot tree of a slot that slides alone. The root, its origin and its
 // side stay, so the other slots' content stands; the slot's subtrees of 256 m move by the step, as planned values like
-// UH-1's: UhApply writes them, the rollback puts them back. This is the plan half: a step that needs a parent node
-// made or leaves one empty, an entry above the 256 m level (mwTreeHighEntries), or a subtree in a cell that crosses the
-// slot's edge or would leave the slot, is refused. EA's node maker and its release are not called.
-static long g_mwTreeMoved, g_mwTreeHigh, g_mwTreeRefused;
-static int UhTreeMask(DWORD t, float c, float dx, float dz) {
+// UH-1's: UhApply writes them, the rollback puts them back. A step for an entry above the 256 m level
+// (mwTreeHighEntries), or with a subtree in a cell that crosses the slot's edge or would leave the slot, is refused.
+// The apply half (handoff §16; TS3W 1.67, capstone 2026-12-05): a parent that does not exist is made with EA's node
+// maker 0x628B70 (stdcall, one argument: where the node goes; 0x1C bytes from EA's pool [0x11CF430], vtable 0xFEC0C0,
+// kind 1, count +7 = 1, no parent, no child), under the routing lock like EA's own inserts, and put into the tree by
+// planned values. EA keeps no internal node without a child (insert 0x66571D, remove 0x666237): a parent the step
+// leaves empty is taken out by planned values, and so is each node above it left with none. Who owns a node outside
+// the tree: the run. At its end (UhTreeEnd) a made node goes back to EA's pool when the gate's values stand, a node
+// taken out when the step's do, through EA's release 0x664CE0 (count +7 down, at 0 the node's vtable slot 0 with 1:
+// 0x628A40, destructor 0x668B70, pool free 0x6679D0). The dry plan runs first, so a step refused for another reason
+// makes no node. Without EA's two calls (their sites differ) such a step stays refused: mw-tree-parent-missing,
+// mw-tree-parent-emptied.
+static long g_mwTreeMoved, g_mwTreeHigh, g_mwTreeRefused, g_mwTreeMade, g_mwTreeTaken, g_mwTreeBack, g_mwTreeLeft;
+static void (*g_treeMake)(DWORD planner, DWORD* out);   // 0x628B70; NULL with g_treeRelease: the sites differ
+static void (*g_treeRelease)(DWORD* slot);              // 0x664CE0 (thiscall on the slot that holds the node; empties it)
+// Gives nodes back to EA's pool; returns how many it left. Only a node that stands alone goes: not in its slot, no
+// parent link, no child (EA's destructor releases the children it finds).
+static int UhNodesBack(const mwm::TreeLink* v, int n, bool newestFirst) {
+  int left = 0;
+  for (int i = 0; i < n; i++) {
+    const mwm::TreeLink& x = v[newestFirst ? n - 1 - i : i];
+    bool alone = g_treeRelease && RD(x.slot) != x.node && !RD(x.node + 8);
+    for (int k = 0; k < 4; k++) alone = alone && !RD(x.node + 0xC + 4 * k);
+    if (!alone) { left++; continue; }
+    DWORD held = x.node; g_treeRelease(&held);
+  }
+  return left;
+}
+// The same under the routing lock, as EA's own inserts hold it when they take from the pool [inferred: not every
+// user of the pool was read]. A lock not taken leaves the nodes allocated (counted: left).
+static int UhNodesGive(const mwm::TreeLink* v, int n, bool newestFirst, DWORD lock) {
+  int left = n;
+  if (!n) return 0;
+  if (g_lockEnter && g_lockEnter(lock) <= 0) {}
+  else __try { left = UhNodesBack(v, n, newestFirst); } __finally { if (g_lockLeave) g_lockLeave(lock); }
+  g_mwTreeBack += n - left; g_mwTreeLeft += left;
+  return left;
+}
+// The run's end (UhFree), or a refused gate: the nodes outside the tree go back to EA's pool. Made nodes newest
+// first (EA's pool is a stack: its free list comes back as it was), nodes taken out in the order they left (a
+// node's slot is in the node above it, which leaves after it).
+static void UhTreeEnd() {
+  const bool at1 = g_uh.at1 != 0; const int n = at1 ? g_uh.nDead : g_uh.nMade;
+  if (n) {
+    const int left = UhNodesGive(at1 ? g_uh.dead : g_uh.made, n, !at1, g_uh.lock);
+    Log("UH-1 mask: the run ends on the %s values: %d of %d tree nodes %s go back to EA's pool%s", at1 ? "step's" : "gate's", n - left, n, at1 ? "taken out" : "made",
+        left ? " (WARN the rest stays allocated: not alone, or the routing lock was not taken)" : "");
+  }
+  free(g_uh.made); free(g_uh.dead); g_uh.made = g_uh.dead = NULL; g_uh.nMade = g_uh.nDead = 0;
+}
+static bool UhLinks(mwm::TreeLink** v, int* n, const mwm::TreeLink* add, int k) {
+  if (!k) return true;
+  mwm::TreeLink* p = (mwm::TreeLink*)realloc(*v, (size_t)(*n + k) * sizeof(mwm::TreeLink)); if (!p) return false;
+  memcpy(p + *n, add, (size_t)k * sizeof(mwm::TreeLink)); *v = p; *n += k; return true;
+}
+// nd NULL: the dry plan (no node made)
+static int UhTreeRun(DWORD planner, DWORD root, const mwm::TreeGeo& g, mwm::TreeWrite* w, int cap, int* n, mwm::TreeStat* s, mwm::TreeNodes* nd) {
+  return mwm::TreePlan([](unsigned a) -> unsigned { return RD(a); }, [planner]() -> unsigned { DWORD x = 0; g_treeMake(planner, &x); return x; }, root, g, kUhInnerVt, w, cap, n, s, nd);
+}
+static int UhTreeMask(DWORD t, float c, float dx, float dz, DWORD lock) {
   const float mnx = RF(t + 4), mnz = RF(t + 8), s0 = RF(t + 0x38);
   mwm::TreeGeo g;
+  // +0x40: the tree's levels; EA splits no node at depth levels - 1 (0x665463), so the 256 m level must lie above it
   if (c != 1.0f || !UhIntegral(mnx) || !UhIntegral(mnz) || !UhIntegral(s0) || !UhIntegral(dx) || !UhIntegral(dz)
-      || !mwm::TreeGeoOf((int)s0, (int)mnx, (int)mnz, g_mk.r, (int)dx, (int)dz, &g)) { g_mwTreeRefused++; g_uhWhy = "mw-tree-shape"; return -1; }
-  const int cap = 2 * (g.in.i1 - g.in.i0) * (g.in.j1 - g.in.j0) + 8;
+      || !mwm::TreeGeoOf((int)s0, (int)mnx, (int)mnz, g_mk.r, (int)dx, (int)dz, &g) || (int)RD(t + 0x40) <= g.d) { g_mwTreeRefused++; g_uhWhy = "mw-tree-shape"; return -1; }
+  // each parent place of the slot can make or lose one node a level above the 256 m cells
+  const int cells = (g.in.i1 - g.in.i0) * (g.in.j1 - g.in.j0), capN = (cells + 2) * g.d, cap = 2 * cells + 8 + 4 * capN;
   mwm::TreeWrite* w = (mwm::TreeWrite*)malloc((size_t)cap * sizeof(mwm::TreeWrite));
-  if (!w) { g_uhWhy = "uh-memory"; return -1; }
-  int n = 0; mwm::TreeStat s;
-  const int v = mwm::TreePlan([](unsigned a) -> unsigned { return RD(a); }, RD(t + 0x24), g, kUhInnerVt, w, cap, &n, &s);
+  mwm::TreeLink* links = (mwm::TreeLink*)malloc((size_t)capN * 2 * sizeof(mwm::TreeLink));
+  if (!w || !links) { free(w); free(links); g_uhWhy = "uh-memory"; return -1; }
+  int n = 0; mwm::TreeStat s; mwm::TreeNodes nd = { links, links + capN, capN, 0, 0 };
+  const DWORD root = RD(t + 0x24), planner = RD(t + 0x20);
   static const char* const kWhy[] = { "", "mw-tree-shape", "mw-tree-high-entries", "mw-tree-edge-occupied", "mw-tree-leaving-occupied", "mw-tree-parent-missing", "mw-tree-parent-emptied", "uh-memory" };
+  int v = UhTreeRun(planner, root, g, w, cap, &n, &s, NULL);
+  const mwm::TreeStat dry = s; const char* why = kWhy[v];
+  if ((v == mwm::kTreeMake || v == mwm::kTreeEmptied) && g_treeMake && g_treeRelease) {   // the whole step, with EA's maker
+    if (g_lockEnter && g_lockEnter(lock) <= 0) why = "uh1-lock-timeout";
+    else __try { v = UhTreeRun(planner, root, g, w, cap, &n, &s, &nd); why = kWhy[v]; } __finally { if (g_lockLeave) g_lockLeave(lock); }
+  }
   Log("UH-1 mask: slot %d, tree 0x%08lX: 256 m cells at depth %d, the slot's x [%d, %d) z [%d, %d), step (%d, %d) cells: subtrees moved %d, values %d; parents to make %d, left empty %d, cells under an entry above that depth %d (mwTreeHighEntries), occupied cells across the slot's edge %d, occupied cells leaving %d%s%s",
-      g_mk.slot, t, g.d, g.in.i0, g.in.i1, g.in.j0, g.in.j1, g.sx, g.sz, s.moved, n, s.make, s.emptied, s.high, s.edge, s.leaving, v ? ": refused, " : "", kWhy[v]);
-  g_mwTreeHigh += s.high;
+      g_mk.slot, t, g.d, g.in.i0, g.in.i1, g.in.j0, g.in.j1, g.sx, g.sz, s.moved, n, dry.make, dry.emptied, dry.high, dry.edge, dry.leaving, v ? ": refused, " : "", v ? why : "");
+  if (v == mwm::kTreeGo && (nd.nMade || nd.nDead))
+    Log("UH-1 mask: tree 0x%08lX: nodes made with EA's maker %d, nodes the step leaves empty and takes out %d (they go back to EA's pool at the run's end)", t, nd.nMade, nd.nDead);
+  g_mwTreeHigh += dry.high;
   int rc = 0;
-  if (v != mwm::kTreeGo) { g_mwTreeRefused++; g_uhWhy = kWhy[v]; rc = -1; }
+  if (v != mwm::kTreeGo) { g_mwTreeRefused++; g_uhWhy = why; rc = -1; }
   for (int i = 0; rc >= 0 && i < n; i++) if (!UhPush(w[i].addr, w[i].v0, w[i].v1, 0)) { g_uhWhy = "uh-memory"; rc = -1; }
-  if (rc >= 0) g_mwTreeMoved += s.moved;
-  free(w);
+  // the run owns the nodes from here (UhTreeEnd); made last, so a list that does not grow leaves none of them in it
+  if (rc >= 0 && !(UhLinks(&g_uh.dead, &g_uh.nDead, nd.dead, nd.nDead) && UhLinks(&g_uh.made, &g_uh.nMade, nd.made, nd.nMade))) { g_uhWhy = "uh-memory"; rc = -1; }
+  if (rc < 0) UhNodesGive(nd.made, nd.nMade, true, lock);   // no value is written yet: the nodes made for this tree go back at once
+  else { g_uh.lock = lock; g_mwTreeMoved += s.moved; g_mwTreeMade += nd.nMade; g_mwTreeTaken += nd.nDead; }
+  free(w); free(links);
   return rc;
 }
 static int UhCmp(const void* a, const void* b) { DWORD x = *(const DWORD*)a, y = *(const DWORD*)b; return x < y ? -1 : x > y; }
@@ -364,7 +436,7 @@ static int UhGate(DWORD rw, DWORD wm, DWORD R, const Win& win, float dx, float d
         if (RD(t) != g_uhTreeVt || RD(t + 0x20) != P) { g_uhWhy = "uh1-tree-shape"; rc = -1; break; }
         trees[nt++] = t;
         // MW-2: with a mask for part of the grid the tree stands and the slot's subtrees move in it (win is the slot's)
-        if ((MkPart() ? UhTreeMask(t, RF(P + 0xB8), dx, dz) : UhTreePlan(t, win, RF(P + 0xB8), dx, dz, nDirs)) < 0) rc = -1;
+        if ((MkPart() ? UhTreeMask(t, RF(P + 0xB8), dx, dz, rw + 0x918) : UhTreePlan(t, win, RF(P + 0xB8), dx, dz, nDirs)) < 0) rc = -1;
       }
       if (rc >= 0) rc = UhPolys(P, trees, nt, dx, dz, oneWay, MkPart() ? &win : NULL);
       // a portal in the world lot's own rooms: its lot-local slots are world space there (not mapped)
@@ -389,7 +461,7 @@ static int UhGate(DWORD rw, DWORD wm, DWORD R, const Win& win, float dx, float d
     }
     Log("UH-3 gate: lot entries %d (no entry %d), portals %d, edge keys %d in %d hashes, values %d", g_uh.entries, skipped, g_uh.portals, g_uh.keys, g_uh.nm, g_uh.n - n0);
   }
-  if (rc < 0) { g_uhRefused++; Log("RESULT REFUSED %s; nothing written", g_uhWhy ? g_uhWhy : "uh"); return -1; }
+  if (rc < 0) { UhTreeEnd(); g_uhRefused++; Log("RESULT REFUSED %s; nothing written", g_uhWhy ? g_uhWhy : "uh"); return -1; }   // MW-2: nodes made for a tree before the refusal go back
   g_uhFps += g_uh.fps; g_uhEntries += g_uh.entries; g_uhPortals += g_uh.portals; g_uhKeys += g_uh.keys;
   g_uh.on = 1;
   return 1;
@@ -607,7 +679,7 @@ static int UhApplyBody(int dir) {
     if (RD(x.addr) != (dir ? x.v1 : x.v0)) { g_uhChanged++; g_uhWhy = "uh-changed"; Log("ERROR UH: %s value at 0x%08lX changed since the gate (0x%08lX, planned 0x%08lX)", kUhKind[x.kind], x.addr, RD(x.addr), dir ? x.v1 : x.v0); return -1; }
   }
   for (int i = 0; i < g_uh.n; i++) RD(g_uh.v[i].addr) = dir ? g_uh.v[i].v0 : g_uh.v[i].v1;
-  g_uh.dirDone[dir] = 1;
+  g_uh.dirDone[dir] = 1; g_uh.at1 = !dir;
   for (int i = 0; i < g_uh.nm; i++) if (UhMapRekey(g_uh.m[i].map, dir ? 0u - g_uh.m[i].add : g_uh.m[i].add) < 0) { g_uhWhy = "uh3-memory"; return -1; }
   g_uh.mapDone[dir] = 1;
   return 0;
@@ -637,6 +709,7 @@ static int UhUndo() {
   if (g_uh.loose) AcquireSRWLockShared(&g_uhFpLock);
   if (any) for (int i = 0; i < g_uh.n; i++) if (!(dead && g_uh.v[i].kind == 6) && RD(g_uh.v[i].addr) != g_uh.v[i].v0) { RD(g_uh.v[i].addr) = g_uh.v[i].v0; wrote++; }
   if (g_uh.loose) ReleaseSRWLockShared(&g_uhFpLock);
+  if (any) g_uh.at1 = 0;
   if (dead && any) Log("WARN UH-8 rollback: a planned footprint was freed; its polygon values were not written back");
   Log("UH rollback: %d values written back of %d, edge hashes %s", wrote, g_uh.n, ok ? "restored" : "NOT restored (memory)");
   return ok;
@@ -927,6 +1000,8 @@ static void UhCounters(const char* when) {
       when, g_uhRuns, g_uhRefused, g_uhTrees, g_uhFps, g_uhPts, g_uhEntries, g_uhPortals, g_uhKeys, g_uhFog, g_uhFdBlocks, g_uhFdHeld, g_uhFdLeft, g_uhChanged);
   if (g_mwTreeMoved || g_mwTreeRefused || g_mwTreeHigh)   // MW-2: only once a slot's tree step was planned (counted at the gate)
     Log("UH-1 mask counters at %s: subtrees moved %ld, tree plans refused %ld, mwTreeHighEntries %ld (cells under an entry above the 256 m level)", when, g_mwTreeMoved, g_mwTreeRefused, g_mwTreeHigh);
+  if (g_mwTreeMade || g_mwTreeTaken || g_mwTreeBack || g_mwTreeLeft)
+    Log("UH-1 mask nodes at %s: made with EA's maker %ld, taken out of a tree %ld, given back to EA's pool %ld, left allocated %ld", when, g_mwTreeMade, g_mwTreeTaken, g_mwTreeBack, g_mwTreeLeft);
 }
 
 // ---- EA calls and the sites UH relies on (capstone, Steam 1.67 copy, 2026-11-27): a differing byte turns UH off ----
@@ -934,7 +1009,9 @@ static DWORD EaFpLevels(DWORD fp) { return ((DWORD(__fastcall*)(void*, void*))(D
 static void EaLotW2L(DWORD l, float* o) { ((void(__fastcall*)(void*, void*, float*))(DWORD_PTR)0x00AB2F00)((void*)(DWORD_PTR)l, 0, o); }
 static void EaLotL2W(DWORD l, float* o) { ((void(__fastcall*)(void*, void*, float*))(DWORD_PTR)0x00AB2E30)((void*)(DWORD_PTR)l, 0, o); }
 static void EaPlannerFlush(DWORD p) { ((void(__fastcall*)(void*, void*))(DWORD_PTR)0x00627100)((void*)(DWORD_PTR)p, 0); }
-static const struct { DWORD a; BYTE n; BYTE b[16]; const char* what; } kUhShape[] = {
+static void EaTreeMake(DWORD planner, DWORD* out) { ((void(__fastcall*)(void*, void*, DWORD*))(DWORD_PTR)0x00628B70)((void*)(DWORD_PTR)planner, 0, out); }   // this = the planner, as EA passes it (not read)
+static void EaTreeRelease(DWORD* slot) { ((void*(__fastcall*)(void*, void*))(DWORD_PTR)0x00664CE0)(slot, 0); }
+static const struct UhSite { DWORD a; BYTE n; BYTE b[16]; const char* what; } kUhShape[] = {
   { 0x00593550, 12, { 0x0F, 0xB6, 0x44, 0x24, 0x04, 0x81, 0xC1, 0xF8, 0x00, 0x00, 0x00, 0x87 }, "UH-4 consume switch 0x593550: xchg [this+0xF8]" },
   { 0x00693796, 8, { 0x8B, 0x87, 0xF8, 0x00, 0x00, 0x00, 0x85, 0xC0 }, "UH-4 consume skips while +0xF8 is set" },
   { 0x00593633, 3, { 0x89, 0x46, 0x6C }, "UH-4 publish writes the write index +0x6C" },
@@ -967,6 +1044,19 @@ static const struct { DWORD a; BYTE n; BYTE b[16]; const char* what; } kUhShape[
   { 0x00907AD9, 7, { 0xC7, 0x40, 0x04, 0xE8, 0xF9, 0x03, 0x01 }, "UH-6 Ribbon interface vtable at +4" },
   { 0x009086B1, 6, { 0x8D, 0xBE, 0x3C, 0x01, 0x00, 0x00 }, "UH-6 Ribbon points +0x13C" },
 };
+// MW-2: EA's node maker and release, called only for a slot's tree step (capstone, Steam 1.67 copy, 2026-12-05). Not
+// in kUhShape: a differing byte here leaves the two calls unset and every UH part as it is.
+static const UhSite kUhNodeSite[] = {
+  { 0x00628B70, 9, { 0x53, 0x56, 0x6A, 0x1C, 0xE8, 0x17, 0xEE, 0x03, 0x00 }, "node maker 0x628B70: 0x1C bytes from the pool 0x667990" },
+  { 0x00628BC2, 6, { 0x8B, 0x54, 0x24, 0x0C, 0x89, 0x0A }, "node maker stores the node through its one argument" },
+  { 0x00628BFA, 3, { 0xC2, 0x04, 0x00 }, "node maker pops one argument" },
+  { 0x00664CE0, 16, { 0x56, 0x8B, 0xF1, 0x8B, 0x0E, 0x85, 0xC9, 0x74, 0x24, 0xC7, 0x06, 0x00, 0x00, 0x00, 0x00, 0x8A }, "release 0x664CE0 empties the slot" },
+  { 0x00664CFC, 16, { 0x88, 0x41, 0x07, 0x75, 0x0C, 0xC6, 0x41, 0x07, 0x01, 0x8B, 0x01, 0x8B, 0x10, 0x6A, 0x01, 0xFF }, "release: count +7 down, at 0 vtable slot 0 with 1" },
+  { 0x00FEC0C0, 4, { 0x40, 0x8A, 0x62, 0x00 }, "node vtable slot 0 is 0x628A40" },
+  { 0x00628A40, 8, { 0x56, 0x8B, 0xF1, 0xE8, 0x28, 0x01, 0x04, 0x00 }, "0x628A40 runs the destructor 0x668B70" },
+  { 0x00668BD5, 3, { 0x89, 0x50, 0x08 }, "EA's child setter 0x668BC0 writes the parent link +8" },
+  { 0x00665463, 3, { 0x8B, 0x4B, 0x40 }, "EA's insert reads the tree's levels +0x40" },
+};
 static const DWORD kUhArrayVt = 0x00FF99D8;   // SceneModelArray (ctor 0x6F9A10, +0x20 = 0x6F80A0 ignores the matrix): derived, not in V
 // Boot: switches read back, sites checked; any mismatch turns every UH part off
 static void UhBoot(const wchar_t* ini, bool (*readable)(DWORD, SIZE_T)) {
@@ -992,6 +1082,12 @@ static void UhBoot(const wchar_t* ini, bool (*readable)(DWORD, SIZE_T)) {
     if (!g_uhFpComplete) { Log("UH-8 off: footprint registry hooks %d %d %d (before the first world load: %d)", a, b, c, early ? 1 : 0); g_uhLoose = 0; }
   }
   g_fpLevels = EaFpLevels; g_lotW2L = EaLotW2L; g_lotL2W = EaLotL2W; g_plannerFlush = EaPlannerFlush;
+  if (g_uhTree) {   // MW-2: a step that needs a node made or taken out stays refused by name without the two calls
+    const char* off = NULL;
+    for (const UhSite& x : kUhNodeSite) if (!off && !(readable(x.a, x.n) && (!memcmp((const void*)(DWORD_PTR)x.a, x.b, x.n) || Ts3nPatched(x.a, x.b)))) off = x.what;
+    if (off) Log("UH-1 mask: EA's node maker and release are not used (first mismatch: %s)", off);
+    else { g_treeMake = EaTreeMake; g_treeRelease = EaTreeRelease; }
+  }
   GsBoot(ini, readable);   // gap sweep switches (rebase-gaps.inl)
   Log("UH: WorldLotTree=%d LotEntries=%d FrameBlock=%d SceneMaps=%d Effects=%d RoutePaths=%d LooseFootprints=%d, sites %d/%d (one-way slides stay refused while any other holder is unmapped)", g_uhTree, g_uhLot, g_uhFrame, g_uhScene, g_uhFx, g_uhRoute, g_uhLoose, ok, n);
 }

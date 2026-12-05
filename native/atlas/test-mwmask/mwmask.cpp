@@ -280,6 +280,19 @@ static bool TMoved(TN* root, const mwm::TreeGeo& g, const unsigned* before) {
   }
   return ok;
 }
+// The apply half's maker: EA's fresh internal node, from the same array (so a made node lies after every node of the
+// scene). g_tmkLeft: how many it still gives; g_tmkOdd: the next one already holds a child (1) or a parent link (2).
+static int g_tmkLeft = 1 << 30, g_tmkOdd;
+static unsigned TMk() { if (g_tmkLeft-- <= 0) return 0; TN* x = TNew(1); if (g_tmkOdd == 1) x->ch[2] = kTnList; if (g_tmkOdd == 2) x->parent = kTnList; return TA(x); }
+static unsigned TNoMk() { return 0; }
+static bool TFresh(const mwm::TreeLink& x) { const TN* q = TP(x.node); return q->vt == kTnVt && (q->kind & 3) == 1 && !q->parent && !q->ch[0] && !q->ch[1] && !q->ch[2] && !q->ch[3]; }
+// every internal node above the 256 m level points at the node above it and has a child (an empty root is a tree of nothing)
+static bool TSound(const TN* x, const TN* up, int depth, int d) {
+  if (depth >= d || (x->kind & 3) != 1) return true;
+  bool ok = x->parent == TA(up), any = false;
+  for (int k = 0; k < 4; k++) if (x->ch[k]) { any = true; ok &= TSound(TP(x->ch[k]), x, depth + 1, d); }
+  return ok && (any || !depth);
+}
 // 8 x 8 cells of 256 m, two slots of 4 x 8. West: leaf K (0, 0), internal B (1, 0) with a leaf of its own, leaf L
 // (1, 1), leaf M (2, 1). East: internal E (4, 0), leaf F (6, 7).
 static TN* TScene(TN** K, TN** B, TN** L, TN** M, TN** E, TN** F) {
@@ -293,7 +306,11 @@ static void TreeTests() {
   const mwm::Rect west = { 0, 0, 4, 8 }, east = { 4, 0, 8, 8 }, none = { 4, 0, 4, 8 }, neg = { -1, 0, 4, 8 };
   mwm::TreeGeo g, g2; static mwm::TreeWrite w[1200]; mwm::TreeStat s; int n = 0; static unsigned before[256];
   TN *K, *B, *L, *M, *E, *F, *root;
-  auto plan = [&](TN* r, const mwm::TreeGeo& geo, unsigned vt, int cap) { return mwm::TreePlan(TRd, TA(r), geo, vt, w, cap, &n, &s); };
+  static mwm::TreeLink made[128], dead[128]; mwm::TreeNodes nd = { made, dead, 128, 0, 0 };
+  auto plan = [&](TN* r, const mwm::TreeGeo& geo, unsigned vt, int cap) { return mwm::TreePlan(TRd, TNoMk, TA(r), geo, vt, w, cap, &n, &s, NULL); };   // the dry plan
+  auto full = [&](TN* r, const mwm::TreeGeo& geo) { return mwm::TreePlan(TRd, TMk, TA(r), geo, kTnVt, w, 1200, &n, &s, &nd); };   // with EA's maker
+  // the scene's nodes are as before the step, and every made node is fresh again
+  auto back = [&](int n0) { bool ok = !memcmp(g_tnCopy, g_tn, (size_t)n0 * sizeof(TN)); for (int i = 0; i < nd.nMade; i++) ok &= TFresh(made[i]); return ok; };
   // geometry
   Chk(mwm::TreeGeoOf(2048, 0, 0, west, 256, 0, &g) && g.d == 3 && g.n == 8 && g.sx == 1 && g.sz == 0 && g.in.i0 == 0 && g.in.j0 == 0 && g.in.i1 == 4 && g.in.j1 == 8
       && g.touch.i0 == 0 && g.touch.j0 == 0 && g.touch.i1 == 4 && g.touch.j1 == 8, "tree geo: a tree on the cell grid: the slot's cells are the tree's, none crosses the edge");
@@ -340,12 +357,54 @@ static void TreeTests() {
   const int kind2 = plan(root, g, kTnVt, 1200);
   root = TScene(&K, &B, &L, &M, &E, &F); TAbove(root, 3, 2, 0)->vt = 0x1234;
   Chk(kind2 == mwm::kTreeShape && plan(root, g, kTnVt, 1200) == mwm::kTreeShape && plan(root, g, 0, 1200) == mwm::kTreeGo, "tree plan: a node of an unknown kind, an internal node of another vtable");
+  // ---- the apply half: parents made, parents taken out ----
+  // one cell south, without L: M goes under a parent that is made; the parent it leaves is taken out
+  root = TScene(&K, &B, &L, &M, &E, &F); TP(TA(TAbove(root, 3, 0, 0)))->ch[3] = 0;
+  Chk(mwm::TreeGeoOf(2048, 0, 0, west, 0, 256, &g2) && plan(root, g2, kTnVt, 1200) == mwm::kTreeMake && s.make == 1 && s.emptied == 1, "tree dry plan: one parent to make and one left empty are counted, the first refuses");
+  { TMap(root, g2, before); memcpy(g_tnCopy, g_tn, sizeof g_tn); const int n0 = g_tnN; TN* const q0 = TAbove(root, 2, 0, 0); TN* const pm = TAbove(root, 3, 2, 1);
+    const int v = full(root, g2);
+    Chk(v == mwm::kTreeGo && nd.nMade == 1 && nd.nDead == 1 && !s.make && !s.emptied && n == 10 && !memcmp(g_tnCopy, g_tn, (size_t)n0 * sizeof(TN)) && TFresh(made[0]), "tree plan with EA's maker: one node made, one taken out, ten values; nothing written, the made node not yet linked");
+    Chk(made[0].slot == TA(&q0->ch[3]) && dead[0].node == TA(pm) && dead[0].slot == TA(&q0->ch[1]), "tree plan: the made node's slot and the emptied parent's slot are the two children of the node above");
+    Chk(TWrite(w, n, false) && TMoved(root, g2, before) && TSound(root, NULL, 0, 3) && TAbove(root, 3, 2, 2) == TP(made[0].node) && TP(made[0].node)->parent == TA(q0) && TP(made[0].node)->ch[0] == TA(M),
+        "tree step: M stands under the made parent, which points at the node above it; no internal node is left without a child");
+    Chk(!q0->ch[1] && !pm->parent && !pm->ch[0] && !pm->ch[1] && !pm->ch[2] && !pm->ch[3], "tree step: the emptied parent is out of the tree: no slot holds it, it has no parent link and no child");
+    Chk(TWrite(w, n, true) && back(n0) && TAbove(root, 3, 2, 1) == pm, "tree step: written back, every node of the scene is as before and the made node is fresh again"); }
+  // two subtrees into a quadrant of 1024 m that does not exist: its node is made once, with a parent under it for each
+  { g_tnN = 0; root = TNew(1); TN *x1 = TNew(0), *x2 = TNew(1); TPut(root, 3, 0, 3, x1); TPut(root, 3, 2, 3, x2); TPut(root, 3, 5, 5, TNew(0));
+    TMap(root, g2, before); memcpy(g_tnCopy, g_tn, sizeof g_tn); const int n0 = g_tnN; TN* const q0 = TAbove(root, 2, 0, 0);
+    const int v = full(root, g2);
+    Chk(v == mwm::kTreeGo && nd.nMade == 3 && nd.nDead == 3 && made[0].slot == TA(&root->ch[2]) && made[1].slot == TA(&TP(made[0].node)->ch[0]) && made[2].slot == TA(&TP(made[0].node)->ch[1]),
+        "tree plan: a missing node of 1024 m is made once, the two parents under it after it");
+    Chk(dead[2].node == TA(q0) && dead[2].slot == TA(&root->ch[0]), "tree plan: the node above two emptied parents is taken out after them");
+    Chk(TWrite(w, n, false) && TMoved(root, g2, before) && TSound(root, NULL, 0, 3) && !root->ch[0] && TAt(root, 3, 0, 4) == TA(x1) && TAt(root, 3, 2, 4) == TA(x2) && x2->parent == TA(TAbove(root, 3, 2, 4)) && TAt(root, 3, 5, 5),
+        "tree step: both stand one cell south under made nodes; the emptied quadrant is gone; the other slot's subtree stands");
+    Chk(TWrite(w, n, true) && back(n0), "tree step: written back"); }
+  // a node that gets a made child is not taken out; an empty node the step does not touch stands
+  { g_tnN = 0; root = TNew(1); TN* x1 = TNew(0); TPut(root, 3, 0, 0, x1); TN* const q0 = TAbove(root, 2, 0, 0); TN* const idle = TNew(1); idle->parent = TA(q0); q0->ch[2] = TA(idle);
+    memcpy(g_tnCopy, g_tn, sizeof g_tn); const int n0 = g_tnN;
+    Chk(mwm::TreeGeoOf(2048, 0, 0, west, 512, 0, &g2) && full(root, g2) == mwm::kTreeGo && nd.nMade == 1 && nd.nDead == 1 && TWrite(w, n, false) && TAt(root, 3, 2, 0) == TA(x1) && root->ch[0] == TA(q0) && q0->ch[2] == TA(idle) && idle->parent == TA(q0),
+        "tree step: two cells east inside one node of 1024 m: it loses a parent and gets a made one, and stands; an empty node the step did not touch stands");
+    Chk(TWrite(w, n, true) && back(n0), "tree step: written back"); }
+  // EA's maker gives none, or a node that is not fresh
+  root = TScene(&K, &B, &L, &M, &E, &F); TAbove(root, 2, 1, 0)->ch[1] = 0; memcpy(g_tnCopy, g_tn, sizeof g_tn);
+  { const int n0 = g_tnN; g_tmkLeft = 0; const int noNode = full(root, g); const int made0 = nd.nMade; g_tmkLeft = 1 << 30;
+    g_tmkOdd = 2; const int odd2 = full(root, g); g_tmkOdd = 1; const int odd = full(root, g); g_tmkOdd = 0;
+    Chk(noNode == mwm::kTreeMake && made0 == 0 && odd2 == mwm::kTreeShape && odd == mwm::kTreeShape && nd.nMade == 1 && !memcmp(g_tnCopy, g_tn, (size_t)n0 * sizeof(TN)), "tree plan: no node to be had refuses as a parent to make; a node that is not EA's fresh one is another layout, and is listed to be given back"); }
+  root = TScene(&K, &B, &L, &M, &E, &F); TAbove(root, 2, 1, 0)->ch[1] = 0; nd.cap = 0;
+  Chk(full(root, g) == mwm::kTreeMake && nd.nMade == 0, "tree plan: a node list too short makes no node");
+  nd.cap = 128; root = TScene(&K, &B, &L, &M, &E, &F); TP(TA(TAbove(root, 3, 0, 0)))->ch[0] = 0; nd.cap = 0;
+  Chk(full(root, g) == mwm::kTreeEmptied && s.emptied == 1 && nd.nDead == 0, "tree plan: an emptied parent that cannot be listed refuses");
+  nd.cap = 128; TAbove(root, 3, 0, 0)->parent = TA(root);
+  Chk(full(root, g) == mwm::kTreeShape, "tree plan: an emptied parent whose parent link is not the node above it: another layout");
+  root = TScene(&K, &B, &L, &M, &E, &F); { const int n0 = g_tnN;   // K goes under a parent to make, M leaves the slot
+  Chk(mwm::TreeGeoOf(2048, 0, 0, west, 512, 512, &g2) && full(root, g2) == mwm::kTreeLeaving && s.make >= 1 && g_tnN == n0 && nd.nMade == 0, "tree plan: a step refused for a leaving subtree makes no node"); }
   // random trees: every plan that goes moves exactly the slot's subtrees and comes back
-  int go = 0, bad = 0, refused[8] = { 0 };   // go: plans that go and move something
+  int go = 0, bad = 0, refused[8] = { 0 }, nMade = 0, nDead = 0;   // go: plans that go and move something
   for (int run = 0; run < 400; run++) {
     const int d = 2 + Rnd(3), nn = 1 << d; mwm::Rect r; r.i0 = Rnd(nn - 1); r.i1 = r.i0 + 1 + Rnd(nn - r.i0); r.j0 = Rnd(nn - 1); r.j1 = r.j0 + 1 + Rnd(nn - r.j0);
-    const int mnx = 32 * (Rnd(17) - 8) * (Rnd(3) != 0), mnz = 32 * (Rnd(17) - 8) * (Rnd(3) != 0);
-    if (!mwm::TreeGeoOf(256 << d, mnx, mnz, r, 256 * (Rnd(3) - 1), 256 * (Rnd(3) - 1), &g2)) { bad++; continue; }
+    // one draw a declarator: two draws in one expression or one argument list have no fixed order, and the trees changed with the compiler's choice
+    const int ox = Rnd(17) - 8, onx = Rnd(3) != 0, oz = Rnd(17) - 8, onz = Rnd(3) != 0, mnx = 32 * ox * onx, mnz = 32 * oz * onz, stx = Rnd(3) - 1, stz = Rnd(3) - 1;
+    if (!mwm::TreeGeoOf(256 << d, mnx, mnz, r, 256 * stx, 256 * stz, &g2)) { bad++; continue; }
     g_tnN = 0; root = TNew(1);
     for (int tj = 0; tj < nn; tj++) for (int ti = 0; ti < nn; ti++) {
       const bool in = mwm::Has(g2.in, ti, tj);
@@ -354,14 +413,21 @@ static void TreeTests() {
       TPut(root, d, ti, tj, x);
     }
     TMap(root, g2, before); memcpy(g_tnCopy, g_tn, sizeof g_tn);
-    const int v = plan(root, g2, kTnVt, 1200); refused[v]++;
-    if (v != mwm::kTreeGo) continue;
-    go += s.moved > 0;
-    if (!TWrite(w, n, false) || !TMoved(root, g2, before) || !TWrite(w, n, true) || memcmp(g_tnCopy, g_tn, sizeof g_tn)) bad++;
+    const int n0 = g_tnN, dry = plan(root, g2, kTnVt, 1200), moved = s.moved, need = s.make, empt = s.emptied; refused[dry]++;
+    if (dry != mwm::kTreeGo && dry != mwm::kTreeMake && dry != mwm::kTreeEmptied) continue;
+    // the dry plan's moves are a part of the whole step's (it plans none under a parent that is missing)
+    if (full(root, g2) != mwm::kTreeGo || s.moved < moved || (need > 0) != (nd.nMade > 0) || nd.nMade < need || (empt > 0) != (nd.nDead > 0) || nd.nDead < empt) { bad++; continue; }
+    if (dry == mwm::kTreeGo && (nd.nMade || nd.nDead)) bad++;
+    go += s.moved > 0; nMade += nd.nMade; nDead += nd.nDead;
+    for (int i = 0; i < nd.nMade; i++) if (!TFresh(made[i])) bad++;
+    if (memcmp(g_tnCopy, g_tn, (size_t)n0 * sizeof(TN)) || !TWrite(w, n, false) || !TMoved(root, g2, before) || !TSound(root, NULL, 0, d)) { bad++; continue; }
+    for (int i = 0; i < nd.nDead; i++) { const TN* q = TP(dead[i].node); if (q->parent || q->ch[0] || q->ch[1] || q->ch[2] || q->ch[3] || TRd(dead[i].slot)) bad++; }
+    for (int i = 0; i < nd.nMade; i++) if (TRd(made[i].slot) != made[i].node) bad++;
+    if (!TWrite(w, n, true) || !back(n0)) bad++;
   }
-  Chk(!bad && go >= 60 && refused[mwm::kTreeMake] + refused[mwm::kTreeEmptied] >= 20 && !refused[mwm::kTreeShape] && !refused[mwm::kTreeHigh] && !refused[mwm::kTreeEdge] && !refused[mwm::kTreeLeaving] && !refused[mwm::kTreeFull],
-      "tree step: 400 random trees and slots: every plan that goes moves the slot's subtrees only and comes back; the others need a parent made or leave one empty");
-  if (bad || go < 60 || getenv("MWMASK_VERBOSE")) printf("  tree random: go %d, bad %d, make %d, emptied %d\n", go, bad, refused[mwm::kTreeMake], refused[mwm::kTreeEmptied]);
+  Chk(!bad && go >= 150 && refused[mwm::kTreeMake] + refused[mwm::kTreeEmptied] >= 60 && nMade >= 60 && nDead >= 20 && !refused[mwm::kTreeShape] && !refused[mwm::kTreeHigh] && !refused[mwm::kTreeEdge] && !refused[mwm::kTreeLeaving] && !refused[mwm::kTreeFull],
+      "tree step: 400 random trees and slots: every step goes with EA's maker, moves the slot's subtrees only, leaves no internal node without a child, and comes back; the dry plan refuses the ones that need a node made or taken out");
+  if (bad || go < 150 || getenv("MWMASK_VERBOSE")) printf("  tree random: go %d, bad %d, dry make %d, dry emptied %d, nodes made %d, taken out %d\n", go, bad, refused[mwm::kTreeMake], refused[mwm::kTreeEmptied], nMade, nDead);
 }
 
 int main() {

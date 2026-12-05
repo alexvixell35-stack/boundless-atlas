@@ -124,7 +124,7 @@ inline int WholeVerdict(bool part, const int* tab, int cols, int rows) { return 
 // step of pass T writes it: without it the slot's frame would stand while its items moved.
 inline int PartVerdict(bool part, bool r8) { return part && !r8 ? kNoTerrain : kGo; }
 
-// ---- the world-lot routing tree: one slot's step (docs/049 §6.1; the plan half) ----
+// ---- the world-lot routing tree: one slot's step (docs/049 §6.1) ----
 // EA's lot quadtree keeps no coordinate in a node: a cell is its path from the root. The root square starts at the
 // tree's min (mnx, mnz; whole metres) and has a side of s0 = 2^(levels - 1) metres, so the cells of 256 m are the
 // depth d = log2(s0 / 256), n = 2^d a side, and a slot's step of whole cells moves each depth-d subtree of the slot
@@ -158,6 +158,9 @@ inline bool TreeGeoOf(int s0, int mnx, int mnz, const Rect& r, int dx, int dz, T
 enum { kTreeGo = 0, kTreeShape, kTreeHigh, kTreeEdge, kTreeLeaving, kTreeMake, kTreeEmptied, kTreeFull };
 struct TreeWrite { unsigned addr, v0, v1; };   // one planned value: as it is, and after the step
 struct TreeStat { int moved, high, edge, leaving, make, emptied; };
+// A node the step puts into the tree (made) or takes out of it (dead), and the child slot that holds it.
+struct TreeLink { unsigned node, slot; };
+struct TreeNodes { TreeLink* made; TreeLink* dead; int cap, nMade, nDead; };
 inline int TreeSlot(int ti, int tj, int bit) { return (((tj >> bit) & 1) << 1) | ((ti >> bit) & 1); }
 // The depth d - 1 node above cell (ti, tj). 0 with *st 0: none, the cell lies in empty space. *st 1: the path ends in
 // a leaf above depth d, an entry that covers a whole cell of 512 m or more (the step cannot move part of it). *st 2:
@@ -178,14 +181,45 @@ template <class Rd> unsigned TreeParent(Rd rd, unsigned root, int d, int ti, int
 //   kTreeHigh     cells of the slot under a leaf above depth d (high)
 //   kTreeEdge     cells across the slot's edge that hold a subtree (edge)
 //   kTreeLeaving  cells that hold a subtree whose place after the step is not the slot's (leaving)
-//   kTreeMake     parents that do not exist and get a subtree: EA's node maker is needed (make)
-//   kTreeEmptied  parents left with four empty children: EA collapses such a node (emptied)
+//   kTreeMake     parents that do not exist and get a subtree, and were not made (make)
+//   kTreeEmptied  parents left with four empty children, and not taken out (emptied)
 // Nothing outside `in` is planned, and no subtree of another slot is read as a source.
-template <class Rd> int TreePlan(Rd rd, unsigned root, const TreeGeo& g, unsigned vt, TreeWrite* out, int cap, int* nOut, TreeStat* s) {
+// nd NULL (the dry plan): no node is made or taken out, so every parent of those two kinds is counted and refuses.
+// nd given (the apply half; EA's rules as read in TS3W 1.67, handoff §16): mk() gives EA's fresh internal node (kind
+// 1, no parent, no child; 0 = none to be had) for each missing node on the way down to a parent, and its two links
+// are planned values like every other (the slot above it 0 -> node, its parent link 0 -> the node above). EA keeps
+// no internal node without a child: a parent left empty leaves the tree (its slot -> 0, its parent link -> 0), and
+// so does each node above it left with none, after every make. The root's own slot is the tree's and is not planned:
+// a root left empty counts as emptied. nd->made lists the nodes in the order made, nd->dead in the order taken out:
+// whoever writes the values owns a made node while the old values stand and a dead node once the new ones do. A
+// step refused for an edge, a leaving subtree or a high leaf makes no node; any other refusal can leave made nodes
+// in nd->made for the caller to give back.
+template <class Rd, class Mk> int TreePlan(Rd rd, Mk mk, unsigned root, const TreeGeo& g, unsigned vt, TreeWrite* out, int cap, int* nOut, TreeStat* s, TreeNodes* nd) {
   const TreeStat zero = { 0, 0, 0, 0, 0, 0 }; *s = zero; *nOut = 0;
-  int st = 0, n = 0; bool full = false;
+  if (nd) nd->nMade = nd->nDead = 0;
+  int st = 0, n = 0; bool full = false, odd = false;
   auto child = [&](int ti, int tj) -> unsigned { const unsigned p = TreeParent(rd, root, g.d, ti, tj, vt, &st); return p ? rd(p + 0xC + 4 * TreeSlot(ti, tj, 0)) : 0; };
   auto emit = [&](unsigned addr, unsigned v0, unsigned v1) { if (n >= cap) { full = true; return; } out[n].addr = addr; out[n].v0 = v0; out[n].v1 = v1; n++; };
+  // the depth d - 1 node above cell (ti, tj), made with the nodes above it where the path ends in empty space
+  auto above = [&](int ti, int tj) -> unsigned {
+    if (!nd || !root || s->high || s->edge || s->leaving) return 0;
+    unsigned node = root;
+    for (int bit = g.d - 1; bit > 0; bit--) {
+      const unsigned slot = node + 0xC + 4 * TreeSlot(ti, tj, bit);
+      unsigned c = rd(slot);
+      for (int i = 0; !c && i < nd->nMade; i++) if (nd->made[i].slot == slot) c = nd->made[i].node;   // made for a parent before this one
+      if (!c) {
+        if (nd->nMade >= nd->cap || !(c = mk())) return 0;
+        nd->made[nd->nMade].node = c; nd->made[nd->nMade++].slot = slot;
+        if ((rd(c + 4) & 3) != 1 || (vt && rd(c) != vt) || rd(c + 8)) odd = true;
+        for (int k = 0; k < 4; k++) if (rd(c + 0xC + 4 * k)) odd = true;
+        if (odd) return 0;   // not EA's fresh node
+        emit(slot, 0, c); emit(c + 8, 0, node);
+      }
+      node = c;
+    }
+    return node;
+  };
   for (int tj = g.touch.j0; tj < g.touch.j1; tj++) for (int ti = g.touch.i0; ti < g.touch.i1; ti++) {
     const unsigned c = child(ti, tj);
     if (st == 2) return kTreeShape;
@@ -196,7 +230,7 @@ template <class Rd> int TreePlan(Rd rd, unsigned root, const TreeGeo& g, unsigne
   }
   if (g.in.i0 < g.in.i1 && g.in.j0 < g.in.j1)
     for (int pj = g.in.j0 >> 1; pj <= (g.in.j1 - 1) >> 1; pj++) for (int pi = g.in.i0 >> 1; pi <= (g.in.i1 - 1) >> 1; pi++) {
-      const unsigned p = TreeParent(rd, root, g.d, 2 * pi, 2 * pj, vt, &st);
+      unsigned p = TreeParent(rd, root, g.d, 2 * pi, 2 * pj, vt, &st);
       if (st) continue;   // under a high leaf: counted above
       bool changed = false, all0 = true, missing = false;
       for (int k = 0; k < 4; k++) {
@@ -207,7 +241,7 @@ template <class Rd> int TreePlan(Rd rd, unsigned root, const TreeGeo& g, unsigne
         if (nw) all0 = false;
         if (nw == cur) continue;
         changed = true;
-        if (!p) { missing = true; continue; }
+        if (!p && !(p = above(ti, tj))) { if (odd) return kTreeShape; missing = true; continue; }
         emit(p + 0xC + 4 * k, cur, nw);
         if (!nw) continue;
         s->moved++;
@@ -217,8 +251,26 @@ template <class Rd> int TreePlan(Rd rd, unsigned root, const TreeGeo& g, unsigne
         if (from != p) emit(nw + 8, from, p);
       }
       if (missing) s->make++;
-      else if (changed && all0) s->emptied++;
+      else if (changed && all0 && !nd) s->emptied++;
     }
+  if (nd && !s->high && !s->edge && !s->leaving && !s->make && g.in.i0 < g.in.i1 && g.in.j0 < g.in.j1) {
+    auto planned = [&](unsigned addr) -> unsigned { for (int i = 0; i < n; i++) if (out[i].addr == addr) return out[i].v1; return rd(addr); };
+    for (int qj = g.in.j0 >> 1; 2 * qj < g.in.j1; qj++) for (int qi = g.in.i0 >> 1; 2 * qi < g.in.i1; qi++) {
+      unsigned node = TreeParent(rd, root, g.d, 2 * qi, 2 * qj, vt, &st);
+      // up from the parent while the step leaves the node without a child; D: the node's depth, (i, j) its cell there
+      for (int D = g.d - 1, i = qi, j = qj; node; D--, i >>= 1, j >>= 1) {
+        bool had = false, has = false;
+        for (int k = 0; k < 4; k++) { had |= rd(node + 0xC + 4 * k) != 0; has |= planned(node + 0xC + 4 * k) != 0; }
+        if (!had || has) break;   // a node the step did not empty stands as it is
+        if (D == 0 || nd->nDead >= nd->cap) { s->emptied++; break; }
+        const unsigned par = TreeParent(rd, root, D, i, j, vt, &st), slot = par + 0xC + 4 * TreeSlot(i, j, 0);
+        if (!par || rd(slot) != node || rd(node + 8) != par) return kTreeShape;
+        emit(slot, node, 0); emit(node + 8, par, 0);
+        nd->dead[nd->nDead].node = node; nd->dead[nd->nDead++].slot = slot;
+        node = par;
+      }
+    }
+  }
   *nOut = n;
   return s->high ? kTreeHigh : s->edge ? kTreeEdge : s->leaving ? kTreeLeaving : s->make ? kTreeMake : s->emptied ? kTreeEmptied : full ? kTreeFull : kTreeGo;
 }

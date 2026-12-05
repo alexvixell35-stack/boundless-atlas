@@ -9,6 +9,11 @@ static void UhFakeW2L(DWORD l, float* o) { memset(o, 0, 64); o[0] = o[5] = o[10]
 static void UhFakeL2W(DWORD l, float* o) { memset(o, 0, 64); o[0] = o[5] = o[10] = o[15] = 1; o[12] = RF(l + 0x190); o[14] = RF(l + 0x198); o[13] = -RF(l + 0x1A0); }
 static int g_uhFakeFlushes;
 static void UhFakeFlush(DWORD) { g_uhFakeFlushes++; }
+// MW-2: EA's node maker and release on the fake tree. The maker gives EA's fresh node (vtable, kind 1, count +7 = 1)
+// from spare fake nodes of 0x20 bytes; the release records the node and empties the slot, as 0x664CE0 does.
+static DWORD g_uhFakeNodeAt, g_uhFakeBack[8]; static int g_uhFakeMade, g_uhFakeBackN;
+static void UhFakeMake(DWORD, DWORD* out) { const DWORD x = g_uhFakeNodeAt + 0x20 * (DWORD)g_uhFakeMade++; memset((void*)(DWORD_PTR)x, 0, 0x20); RD(x) = kUhInnerVt; RD(x + 4) = 0x01000001; *out = x; }
+static void UhFakeRelease(DWORD* slot) { if (g_uhFakeBackN < 8) g_uhFakeBack[g_uhFakeBackN] = *slot; g_uhFakeBackN++; *slot = 0; }
 static DWORD UhMapSum(DWORD map) { DWORD h = 0; UhMapWalk(map, 0, &h, 0, 0, 0, 0, NULL); return h; }
 
 // UH-6 on fakes: one world, two effects (one inside the window, one outside); the inside one has Particles (two live
@@ -269,7 +274,8 @@ static void SelfCheckUh() {
     UhFree(); RD(UA(portal) + 0x4C) = 0xABC4000u | (DWORD)c0;
     // 10) MW-2: one slot slides alone (docs/049 §6.1). The tree stands; the slot's 256 m subtrees move inside it; only
     // the slot's footprint polygons move. 8 x 8 cells, two slots of 4 x 8; the fake of test-mwmask's TreeTests.
-    { const MkState m0 = g_mk; const int f0m = g_mkForce; const long mv0 = g_mwTreeMoved, rf0 = g_mwTreeRefused, hi0 = g_mwTreeHigh;
+    { const MkState m0 = g_mk; const int f0m = g_mkForce; const long mv0 = g_mwTreeMoved, rf0 = g_mwTreeRefused, hi0 = g_mwTreeHigh, md0 = g_mwTreeMade, tk0 = g_mwTreeTaken, bk0 = g_mwTreeBack, lf0 = g_mwTreeLeft;
+      void (*const sMk)(DWORD, DWORD*) = g_treeMake; void (*const sRl)(DWORD*) = g_treeRelease; const DWORD lev0 = RD(UA(tree) + 0x40);
       BYTE* nd = UhZ(16 * 0x20); BYTE* snap = UhZ(16 * 0x20);
       if (nd && snap) {
         auto N = [&](int i) { return UA(nd) + 0x20 * (DWORD)i; };
@@ -282,7 +288,7 @@ static void SelfCheckUh() {
         RD(N(3) + 0xC) = N(6); RD(N(3) + 0xC + 4) = N(7); RD(N(3) + 0xC + 12) = N(8); RD(N(4) + 0xC + 8) = N(9); RD(N(5) + 0xC) = N(10); RD(N(7) + 0xC + 8) = N(11);
         memcpy(snap, nd, 16 * 0x20);
         const DWORD root0 = RD(UA(tree) + 0x24);
-        RD(UA(tree) + 0x24) = N(0); RF(UA(tree) + 4) = 0; RF(UA(tree) + 8) = 0; RF(UA(tree) + 0xC) = 2048; RF(UA(tree) + 0x10) = 2048; RF(UA(tree) + 0x38) = 2048;
+        RD(UA(tree) + 0x24) = N(0); RF(UA(tree) + 4) = 0; RF(UA(tree) + 8) = 0; RF(UA(tree) + 0xC) = 2048; RF(UA(tree) + 0x10) = 2048; RF(UA(tree) + 0x38) = 2048; RD(UA(tree) + 0x40) = 12;   // 2048 m = 2^11: 12 levels
         // the footprint stands at (3000, 100): outside this world of 2048 m, so it is put into the east slot at (1500, 100)
         RF(UA(pts)) = 1500; RF(UA(pts) + 8) = 1510; RF(UA(cache) + 0x10) = 1500; RF(UA(cache) + 0x18) = 1510;
         const Win ww = { 0, 1024, 0, 2048 }, we = { 1024, 2048, 0, 2048 };
@@ -304,7 +310,9 @@ static void SelfCheckUh() {
             "UH-1 mask: the east slot alone: its subtree and its footprint polygon move, the west slot's nodes stand");
         Chk(UhUndo() && !memcmp(nd, snap, 16 * 0x20) && RF(UA(pts)) == 1500, "UH-1 mask rollback: nodes and polygon back");
         UhFree();
-        // the plan half's refusals reach the gate's result by name
+        // the refusals reach the gate's result by name. Without EA's maker and release (their sites differ) a parent
+        // left empty and a parent to make are two of them
+        g_treeMake = NULL; g_treeRelease = NULL;
         g_mk.r = west; RD(N(3) + 0xC) = 0;   // without K: B and L leave their parent empty
         const long r1 = g_mwTreeRefused;
         const bool emptied = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "mw-tree-parent-emptied") && g_mwTreeRefused == r1 + 1; UhFree();
@@ -315,8 +323,39 @@ static void SelfCheckUh() {
         const bool high = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "mw-tree-high-entries") && g_mwTreeHigh == h1 + 16; UhFree();
         RD(N(1) + 4) = 0x4101; RF(UA(tree) + 0x38) = 3000;
         const bool shape = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "mw-tree-shape"); UhFree();
-        RF(UA(tree) + 0x38) = 2048;
-        Chk(emptied && missing && high && shape && !memcmp(nd, snap, 16 * 0x20), "UH-1 mask gate: a parent left empty, a parent to make, an entry above the 256 m level and a tree of another shape refuse by name; nothing written");
+        RF(UA(tree) + 0x38) = 2048; RD(UA(tree) + 0x40) = 3;   // no level for a node above the 256 m cells
+        const bool levels = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "mw-tree-shape"); UhFree();
+        RD(UA(tree) + 0x40) = 12;
+        Chk(emptied && missing && high && shape && levels && !memcmp(nd, snap, 16 * 0x20), "UH-1 mask gate: without EA's maker a parent left empty and a parent to make, and always an entry above the 256 m level and a tree of another shape, refuse by name; nothing written");
+        // the apply half: EA's maker and release (fakes; the made node is spare node 12)
+        g_treeMake = UhFakeMake; g_treeRelease = UhFakeRelease; g_uhFakeNodeAt = N(12); g_uhFakeMade = g_uhFakeBackN = 0;
+        RD(N(1) + 0xC + 4) = 0;   // without the parent of cells 2..3 x 0..1: B and L go under a made one
+        gr = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1);
+        Chk(gr == 1 && g_uh.n == 8 && g_uh.nMade == 1 && g_uh.nDead == 0 && g_uhFakeMade == 1 && g_mwTreeMade == md0 + 1 && RD(N(1) + 0xC + 4) == 0 && RD(N(12) + 8) == 0 && RD(N(12) + 0xC) == 0,
+            "UH-1 mask gate: a parent to make: EA's maker gives one node, eight values; nothing is written yet");
+        Chk(UhApply(0) == 0 && RD(N(1) + 0xC + 4) == N(12) && RD(N(12) + 8) == N(1) && RD(N(12) + 0xC) == N(7) && RD(N(7) + 8) == N(12) && RD(N(12) + 0xC + 8) == N(8) && RD(N(3) + 0xC) == 0 && RD(N(3) + 0xC + 4) == N(6),
+            "UH-1 mask forward: B and L stand under the made parent, which hangs under the node above it with its parent link; K stays under its own");
+        slots = 0;
+        Chk(UhVerify(1, 1, &slots) == 0 && UhUndo() && RD(N(1) + 0xC + 4) == 0 && RD(N(12) + 8) == 0 && RD(N(12) + 0xC) == 0 && RD(N(12) + 0xC + 8) == 0 && RD(N(7) + 8) == N(3) && g_uhFakeBackN == 0,
+            "UH-1 mask rollback: the made node is out of the tree again and still the run's");
+        UhFree();
+        Chk(g_uhFakeBackN == 1 && g_uhFakeBack[0] == N(12) && g_mwTreeBack == bk0 + 1 && g_mwTreeLeft == lf0, "UH-1 mask run end on the gate's values: the made node goes back to EA's pool");
+        g_uhFakeMade = 0; gr = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1); { const bool fwd = gr == 1 && UhApply(0) == 0; UhFree();
+        Chk(fwd && g_uhFakeBackN == 1 && RD(N(1) + 0xC + 4) == N(12) && RD(N(12) + 8) == N(1), "UH-1 mask run end on the step's values: the made node is the tree's, nothing goes back"); }
+        memcpy(nd, snap, 16 * 0x20);
+        RD(N(3) + 0xC) = 0;   // without K: B and L leave their parent empty, and it leaves the tree
+        gr = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1);
+        Chk(gr == 1 && g_uh.n == 8 && g_uh.nDead == 1 && g_uh.nMade == 0 && g_mwTreeTaken == tk0 + 1 && UhApply(0) == 0 && RD(N(1) + 0xC) == 0 && RD(N(3) + 8) == 0 && RD(N(4) + 0xC) == N(7) && RD(N(7) + 8) == N(4) && g_uhFakeBackN == 1,
+            "UH-1 mask forward: a parent left empty is out of its slot, without a parent link; it is not released while a rollback can come");
+        Chk(UhUndo() && RD(N(1) + 0xC) == N(3) && RD(N(3) + 8) == N(1) && RD(N(3) + 0xC + 4) == N(7), "UH-1 mask rollback: the emptied parent is back in the tree with its subtrees");
+        UhFree();
+        gr = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1); { const bool fwd = gr == 1 && UhApply(0) == 0 && g_uhFakeBackN == 1; UhFree();
+        Chk(fwd && g_uhFakeBackN == 2 && g_uhFakeBack[1] == N(3), "UH-1 mask run end: on the gate's values the emptied parent stays, on the step's it goes back to EA's pool"); }
+        memcpy(nd, snap, 16 * 0x20);
+        RD(N(1) + 0xC + 4) = 0; RD(N(7) + 8) = N(0); g_uhFakeMade = 0;   // a parent to make, and B's parent link is not the node above it
+        { const bool odd = UhGate(UA(rw), UA(wm), UA(R), ww, 256, 0, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "mw-tree-shape") && g_uhFakeMade == 1 && g_uhFakeBackN == 3 && g_uhFakeBack[2] == N(12) && g_uh.nMade == 0; UhFree();
+        Chk(odd && g_uhFakeBackN == 3, "UH-1 mask gate: a step refused after EA's maker ran gives the node back at once, and once"); }
+        memcpy(nd, snap, 16 * 0x20);
         // nothing armed: the same gate call is UH-1's origin step again
         g_mk.slot = 0; RF(UA(tree) + 4) = -1; RF(UA(tree) + 8) = -1; RF(UA(tree) + 0xC) = 2049; RF(UA(tree) + 0x10) = 2049; RF(UA(tree) + 0x38) = 4096;
         gr = UhGate(UA(rw), UA(wm), UA(R), win, -256, 0, 1, 1, &li, 1);
@@ -326,6 +365,7 @@ static void SelfCheckUh() {
         RF(UA(pts)) = 3000; RF(UA(pts) + 8) = 3010; RF(UA(cache) + 0x10) = 3000; RF(UA(cache) + 0x18) = 3010;
       }
       _aligned_free(nd); _aligned_free(snap);
+      g_treeMake = sMk; g_treeRelease = sRl; RD(UA(tree) + 0x40) = lev0; g_mwTreeMade = md0; g_mwTreeTaken = tk0; g_mwTreeBack = bk0; g_mwTreeLeft = lf0;
       g_mk = m0; g_mkForce = f0m; g_mwTreeMoved = mv0; g_mwTreeRefused = rf0; g_mwTreeHigh = hi0; g_uhTree = 1; g_uhLot = 1; }
     // 7) switches off: the gate touches nothing
     g_uhTree = g_uhLot = 0; f0 = g_uhFakeFlushes;

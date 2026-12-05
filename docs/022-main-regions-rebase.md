@@ -993,7 +993,7 @@ game run. Same form as §8.7.7: where, layout, method, tag.
 - **Method P.** Root origin and side stay (the window box does not move). With c = 1 the depth whose cell side
   is 2048 m is d = levels - 12; a 2048 m step moves every depth-d subtree by one cell, whatever the margin
   offset of the root origin. The pass rewrites the child slots of the depth d - 1 nodes (create missing
-  internal parents with EA's node constructor, the one the split path uses, `0x664CE0` [inferred name]) and the parent link
+  internal parents with EA's node constructor, the one the split path uses: `0x628B70` [verified, docs/049 §6.1; `0x664CE0`, named here first, is the release]) and the parent link
   `+0x08` of each moved subtree root (**only when that root is an internal node**: a leaf keeps its entry list
   at `+0x08`, docs/049 §6.1, correction of 2026-12-05); subtrees that leave the window are emptied by the column
   unload before the slide. Entry masks are relative to their leaf and stay. Before the pass: deferred inserts and removes

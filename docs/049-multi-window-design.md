@@ -613,16 +613,18 @@ proved equal to the whole-window pass on the whole grid (the self-check run agai
 and run for one slot of a two-slot fake with the other slot untouched. Since the third step (handoff §14) `Session`'s
 window and its shift commit follow the armed rectangle. Since the fourth (handoff §15) the world-lot tree step below
 is planned for a slot (`mwm::TreePlan`, `UhTreeMask`): the child slots and parent links as planned values that the
-existing UH writer applies and rolls back, and only the slot's footprint polygons move. It is the plan half: a step
-that needs a parent node made or leaves one empty is refused, EA's node maker and release are not called yet. So the
-gate still arms the whole grid only, which is the single window's slide [verified, self-check].
+existing UH writer applies and rolls back, and only the slot's footprint polygons move. Since the fifth (handoff
+§16) a parent that does not exist is made with EA's node maker and a parent the step leaves empty is taken out and
+released with EA's release, both read in the binary; an entry above the 256 m level is still refused. The script
+half and the guard are not built, so the gate still arms the whole grid only, which is the single window's slide
+[verified, self-check].
 
 **World-lot routing trees at 256 m (G-563, closed statically, MW-0).** Read: insert `0x6653A0` (recursive, three
 callers `0x66563E`, `0x66570A`, `0x665E72`), the bounds setter `0x6646F0` and the walk cursor `0x66A040` [verified].
 
 - The insert walks down by the cursor's depth (`+0x18 >> 28`). On an internal node it recurses into the four
   children. On a leaf or empty child above the deepest level it asks the footprint (virtual `+0x38`) whether the
-  entry covers the whole cell: if not, the leaf is **split** (internal node made by `0x628B70` [inferred name],
+  entry covers the whole cell: if not, the leaf is **split** (internal node made by `0x628B70` [verified body, handoff §16.1],
   old entries re-inserted into the children) and the insert goes on; if it does, the entry is stored there with a
   full mask. At the deepest level (`levels - 1`) the sub-cell mask is computed (`0x662FF0`). An emptied internal
   node is collapsed on the way back up. [verified control flow]
@@ -648,7 +650,15 @@ callers `0x66563E`, `0x66570A`, `0x665E72`), the bounds setter `0x6646F0` and th
   read again in the binary here; the plan refuses an internal subtree root whose `+0x08` is not the node above it].
 - **Correction to docs/022 §8.7.8 item 1:** `0x664CE0` is a reference release (clear the pointer, drop the refcount
   byte `+0x07`, delete at zero), not the node constructor [verified body]. The node maker on the split path is the
-  call before it, `0x628B70` [inferred from the split sequence].
+  call after it, `0x628B70` [verified body 2026-12-05: 0x1C bytes from a pool of its own, vtable `0xFEC0C0`, kind 1,
+  count 1, no parent, no child; the release empties the slot the maker then fills; handoff §16.1].
+- **Make and collapse (MW-2, 2026-12-05, handoff §16.1).** EA keeps no internal node without a child: the insert
+  takes one out when its four recursive inserts stored nothing (`0x66571D`), the remove when its four children are
+  empty after the recursion (`0x666237`), each through the child setter `0x668BC0` (k, 0), which clears the old
+  child's parent link and drops its count [verified]. The step does the same by planned values (the slot, the parent
+  link) and hands the node to EA's release once the step stands; it makes a missing parent, and each missing node
+  above it, with `0x628B70` under the routing lock and links it by planned values. No count of nodes is kept in the
+  tree or the planner on these paths [verified: insert reads tree `+0x20`, `+0x24`, `+0x40` only].
 - Per level: the world lot has one tree per floor level (docs/022 §8.2); each gets the same pass.
 
 ### 6.2 Split: a location becomes two
