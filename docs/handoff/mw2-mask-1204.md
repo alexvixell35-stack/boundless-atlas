@@ -862,7 +862,7 @@ No helper of the `WinOrigin` kind exists in either half [verified, grep].
 | `Rebase.WindowGate` `slid` | safe | the moved-slot refusal stands before it |
 | `LongRoute.LegsProbe` | safe | a harness line: it takes set coordinates and names the whole window |
 | the 13 callers of `Box()` | safe | §17.2: the box of the slide in hand |
-| `longroute.cpp:479` `GoalsFar` | **open** | not a frame: it tests a goal against the whole routing window, so a goal in another slot counts as near. It needs the same-slot test at the goal (MW-7 / MW-10, as §6), not a shift |
+| `longroute.cpp:479` `GoalsFar` | fixed in §20 | not a frame: it tested a goal against the whole routing window, so a goal in another slot counted as near. It takes the MW-10 same-slot test at the goal now (§20), not a shift |
 
 ### 18.3 Proof
 
@@ -940,3 +940,29 @@ asi rebase self-check 1157 (was 1155). Rerun: s3 queue `atlas-mw2-1205b-local`. 
 trees > 0, the three counts 0 (parent link, child, vtable), `fresh`, `emptied`, `as before`; `UH-3 gate: lot entries N` with N > 0 and the
 identity rebase `PASS`. What the rerun still answers: EA's maker and release in a game (§17.3 item 2), and that EA's
 two builders give the stored matrices of a live entry (`uh3-matrix-stale` refuses the rebase if not).
+
+## 20. The route guard asks the same-slot table (2026-12-05)
+
+The last open reader of §18.2. `GoalsFar` (the LR-5 guard on `Route_PlanLocked`, `longroute.cpp`) asked only whether a
+goal lies in the routing window. Under a moved mask the slots lie side by side in that window but are not neighbours in
+the town, so an NPC's plan into another slot passed the guard and EA planned a walk across the seam.
+
+| Change | Where |
+|---|---|
+| The native guard keeps a copy of the MW-10 table: the live rectangles of every location and pocket, x0, z0, x1, z1 in EA metres, half open. A goal that no start point of the plan shares a slot with is far, as a goal outside the window is. The rules are `MwSameSlotCore.InSameSlot`'s: fewer than two slots, a NaN, one slot holding both or neither in any slot keep the goal. A table older than 6 s counts as none. Counted as `lrOtherSlot` on the world-quit line. | `longroute.cpp` `AtlasLrSlotsSet`, `GoalsFar`, internal call `SlotsSet` (group 13, `g_verLr` 4) |
+| The script half sends the table every sample while `[LongRoute] Guard=1`, and none while no masked slide has moved content or with fewer than two slots. A change of the count is logged: `atlas:mw sameslot guard table N slots`. | `MultiWindow.cs` `SlotsToGuard` |
+
+Only plans that end with every goal far are refused, and only for a follower the script half named an NPC (household
+rule F5 as before). The result is EA's own no-path result. Off unless both `[LongRoute] Guard=1` and
+`[MultiWindow] SameSlot=1` are set (both default 0), and a no-op until a masked slide has moved a slot.
+
+| Check | Result |
+|---|---|
+| `native/atlas/test-longroute` | PASS 137 (was 121): no table, another slot refused, not an NPC passes, same slot, mixed, start in no slot, neither in a slot, NaN start, two starts, no starts vector, a stale table, one slot, and `SlotsSet` refusing a short or bad array. World quit empties the table. |
+| mutant: `OtherSlotHeld` never separates | 4 checks fail |
+| asi rebase self-check | 1159 of 1159 |
+| `tools/selftest/multiwindow`, `tools/selftest/longroute` | 181 checks, 89 / 89 mutants; 34 / 34 mutants |
+| `tools/icall-guard-check.ts` | PASS |
+
+Not run in a game. What a run answers: `atlas:mw sameslot guard table 2 slots` after a masked slide, and
+`lrOtherSlot` above 0 with no refused household plan (`far goal refused` lines name NPC followers only).

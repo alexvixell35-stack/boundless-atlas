@@ -25,7 +25,9 @@
 // changed; a household Sim outside the camera rectangle is off screen, which is a vanilla state.
 // MW-10, first piece ([MultiWindow] SameSlot=1, default 0): the slot table (the live rectangles of every location and
 // pocket, a snapshot per sample) and MultiWindowSlots.InSameSlot, the one predicate the leakage hooks of docs/049 §3.5
-// will ask. No hook calls it yet, so it changes nothing; with the switch off, or fewer than two slots, it answers true.
+// will ask. No script hook calls it yet; with the switch off, or fewer than two slots, it answers true. With [LongRoute]
+// Guard=1 the same table goes to the native route guard (SlotsToGuard): an NPC's plan whose every goal lies in another
+// slot than its start gets EA's own no-path result, once a masked slide has moved content into slots.
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -334,9 +336,31 @@ namespace Atlas
             // MW-2: the predicate separates only once a masked slide has moved content (the slide's per-cell table exists)
             bool moved = AtlasNative.Has(AtlasNative.kMultiWindow) && MultiWindowNative.Switch("Version") >= 7 && MultiWindowNative.Mask(-3, 0, 0, 0, 0) == 1;
             MultiWindowSlots.sTable = new MwSameSlotCore.Table(mEntries, k, moved);
+            SlotsToGuard(moved ? k : 0);
             if (k == mTableN) return;
             mTableN = k;
             Say("atlas:mw sameslot table " + k + " slots" + (k < 2 ? " (fewer than two: InSameSlot answers true)" : "") + "; asked " + MultiWindowSlots.sAsked + ", no " + MultiWindowSlots.sNo + "; no hook asks yet");
+        }
+
+        // MW-10 at the long-route guard ([LongRoute] Guard=1, longroute.cpp AtlasLrSlotsSet): the same rectangles every
+        // sample, none while no masked slide has moved content or with fewer than two slots (the guard keeps every goal).
+        // The guard drops a table older than 6 s, so a paused or stopped sample leaves EA's plans unchanged.
+        float[] mGuardRects = new float[64];
+        int mGuardSent = -2;
+        void SlotsToGuard(int k)
+        {
+            if (!AtlasNative.Has(AtlasNative.kLongRoute) || LongRouteNative.GuardOn() != 1) return;  // never call a missing internal call
+            if (k < 2) k = 0;
+            if (mGuardRects.Length < 4 * k) mGuardRects = new float[8 * k];
+            for (int i = 0; i < k; i++)
+            {
+                mGuardRects[4 * i] = mEntries[i].X0; mGuardRects[4 * i + 1] = mEntries[i].Z0;
+                mGuardRects[4 * i + 2] = mEntries[i].X1; mGuardRects[4 * i + 3] = mEntries[i].Z1;
+            }
+            int r = LongRouteNative.SlotsSet(mGuardRects, k);
+            if (r == mGuardSent || mLines >= kMaxLines) return;
+            mGuardSent = r; mLines++;
+            Say("atlas:mw sameslot guard table " + r + " slots" + (r < 0 ? " (refused: the guard keeps every goal)" : r == 0 ? " (none: the guard keeps every goal)" : ""));
         }
 
         // MW-6: the camera location's live rectangle to the hooks; off when no location holds the selected Sim

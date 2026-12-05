@@ -15,7 +15,8 @@
 // and the sim thread parked (the rebase gate, as LR-3's enter), so R cannot move while it is read.
 //
 // LR-5, guard (docs/046 §3.2 option B): a far goal is a goal point in a live-window slot marked not live
-// (AtlasLrSlotLive, by the slide once a tile has left; none is marked before LR-3 runs), or outside R's box. When
+// (AtlasLrSlotLive, by the slide once a tile has left; none is marked before LR-3 runs), or outside R's box, or (MW-10,
+// [MultiWindow] SameSlot=1 with a moved mask: AtlasLrSlotsSet) in another multi-window slot than every start point. When
 // every goal point of the plan is far, Route_PlanLocked is not called and Guard returns 0 with the path list empty:
 // Route_PlanCommon then takes EA's own early-out (mType 2 Failed, no blocker, s3 docs/15 §2), the same result EA gives
 // a plan with no goal. Counted (lrUnrouted), the first 5 logged with the follower's id. Without the guard EA would snap
@@ -39,7 +40,7 @@
 #include <float.h>
 #include "atlas_oop.h"
 
-extern const int g_verLr = 3;  // feature integer on atlas.cpp's start line; 2: NpcSet bound at +8 (G-720), corridor calls (LR-6a); 3: Drive (LR-6b)
+extern const int g_verLr = 4;  // feature integer on atlas.cpp's start line; 2: NpcSet bound at +8 (G-720), corridor calls (LR-6a); 3: Drive (LR-6b); 4: SlotsSet (MW-10 at the guard)
 
 void AtlasLogV(const char* fmt, va_list a);
 bool AtlasOopArmed();
@@ -310,13 +311,66 @@ static bool Far(float x, float z, float ox, float oz, uint32_t w, uint32_t h) {
   return (g_notLive[b >> 5] >> (b & 31)) & 1;
 }
 
-// 0 = no goal far (pass), 1 = every goal far (refuse), 2 = mixed (pass, counted). Goals: EASTL vector {begin, end} of
-// 64-byte route points, x at +0, z at +8 (s3 docs/15 §2).
-static int GoalsFar(const DWORD* goals, float ox, float oz, uint32_t w, uint32_t h) {
+// MW-10 at the guard (docs/049 §3.5, MW-2 handoff §18.2): the script half's same-slot table, the live rectangles of every
+// location and pocket in EA metres (x0, z0, x1, z1 each, half open), pushed by MultiWindow.cs with [MultiWindow]
+// SameSlot=1 once a masked slide has moved content into slots, emptied otherwise. A goal no start point shares a slot
+// with is far for the guard as a goal outside the window is: under a moved mask the slots lie side by side in the
+// routing window but are not neighbours in the town, so EA's plan would walk across. The rules are
+// MwSameSlotCore.InSameSlot's: fewer than two slots, a NaN, one slot holding both or neither in any slot all keep the
+// goal. A table older than kSlotsFreshMs counts as none (the script half samples every 2 s), so a stopped script half
+// never leaves one in force.
+static SRWLOCK g_slotsLock = SRWLOCK_INIT;
+static const int kSlotsMax = 256;
+static float g_slots[kSlotsMax * 4];
+static int g_slotsN;
+static volatile LONG g_slotsAt;
+static const DWORD kSlotsFreshMs = 6000;
+static volatile LONG c_otherSlot;  // goals far only by the slot test
+// n slots of 4 floats; n < 2 or past kSlotsMax empties the table (never a part of it)
+void AtlasLrSlotsSet(const float* r, int n) {
+  if (!r || n < 2 || n > kSlotsMax) n = 0;
+  AcquireSRWLockExclusive(&g_slotsLock);
+  if (n) memcpy(g_slots, r, sizeof(float) * 4 * (size_t)n);
+  g_slotsN = n;
+  InterlockedExchange(&g_slotsAt, (LONG)GetTickCount());
+  ReleaseSRWLockExclusive(&g_slotsLock);
+}
+static bool SlotHas(const float* s, float x, float z) { return x >= s[0] && x < s[2] && z >= s[1] && z < s[3]; }
+// MwSameSlotCore.InSameSlot over g_slots (lock held, g_slotsN >= 2)
+static bool SameSlotHeld(float ax, float az, float bx, float bz) {
+  if (_isnan(ax) || _isnan(az) || _isnan(bx) || _isnan(bz)) return true;
+  bool any = false;
+  for (int i = 0; i < g_slotsN; i++) {
+    const bool a = SlotHas(g_slots + 4 * i, ax, az), b = SlotHas(g_slots + 4 * i, bx, bz);
+    if (a && b) return true;
+    any = any || a || b;
+  }
+  return !any;
+}
+// lock held: true when no start point shares a slot with the goal (no start point: false)
+static bool OtherSlotHeld(const BYTE* sb, const BYTE* se, float gx, float gz) {
+  if (!sb || se <= sb) return false;
+  for (const BYTE* p = sb; p + 64 <= se; p += 64)
+    if (SameSlotHeld(*(const float*)p, *(const float*)(p + 8), gx, gz)) return false;
+  return true;
+}
+
+// 0 = no goal far (pass), 1 = every goal far (refuse), 2 = mixed (pass, counted). Goals and starts: EASTL vector
+// {begin, end} of 64-byte route points, x at +0, z at +8 (s3 docs/15 §2); starts may be NULL (no slot test).
+static int GoalsFar(const DWORD* goals, const DWORD* starts, float ox, float oz, uint32_t w, uint32_t h) {
   const BYTE *b = (const BYTE*)(DWORD_PTR)goals[0], *e = (const BYTE*)(DWORD_PTR)goals[1];
   if (!b || e <= b) return 0;  // no goal: EA's own early-out handles it
+  const BYTE *sb = starts ? (const BYTE*)(DWORD_PTR)starts[0] : NULL, *se = starts ? (const BYTE*)(DWORD_PTR)starts[1] : NULL;
+  const bool slots = sb && se > sb && GetTickCount() - (DWORD)g_slotsAt <= kSlotsFreshMs;
+  if (slots) AcquireSRWLockShared(&g_slotsLock);
+  const bool test = slots && g_slotsN >= 2;
   int nf = 0, n = 0;
-  for (const BYTE* p = b; p + 64 <= e; p += 64, n++) nf += Far(*(const float*)p, *(const float*)(p + 8), ox, oz, w, h);
+  for (const BYTE* p = b; p + 64 <= e; p += 64, n++) {
+    const float x = *(const float*)p, z = *(const float*)(p + 8);
+    if (Far(x, z, ox, oz, w, h)) nf++;
+    else if (test && OtherSlotHeld(sb, se, x, z)) nf++, InterlockedIncrement(&c_otherSlot);
+  }
+  if (slots) ReleaseSRWLockShared(&g_slotsLock);
   return nf == 0 ? 0 : nf == n ? 1 : 2;
 }
 
@@ -384,6 +438,15 @@ static int __cdecl IcLrNpcSet(const BYTE* arr, int n) {
   return n;
 }
 static int __cdecl IcLrHhJoin(uint64_t id) { AtlasLrHhJoin(id); return 1; }
+// SlotsSet(float[] r, int n) -> n, -1 refused (the table is emptied): n slots of x0, z0, x1, z1 (4 n floats at +16)
+static int __cdecl IcLrSlotsSet(const BYTE* arr, int n) {
+  if (n < 0 || n > kSlotsMax || !LrReadable(arr, 16) || *(const uint32_t*)(arr + 8) < (uint32_t)n * 4 || (n && !LrReadable(arr + 16, (SIZE_T)n * 16))) {
+    AtlasLrSlotsSet(NULL, 0);
+    return -1;
+  }
+  AtlasLrSlotsSet((const float*)(arr + 16), n);
+  return n;
+}
 
 // ---- LR-6a: the host's corridor for the script half (docs/046 §4.10) ----
 // [LongRoute] Legs=1 (needs [PagedLots] Oop=1). The script half asks the host's tile graph (op 31) for the entrances
@@ -476,7 +539,7 @@ static bool __fastcall Guard(void* world, void* edx, DWORD list, DWORD starts, D
   const DWORD wm = g_worldMgr();
   if (world && wm && goals) {
     const BYTE* R = (const BYTE*)world + 0x54;
-    const int f = GoalsFar((const DWORD*)(DWORD_PTR)goals, *(const float*)(DWORD_PTR)(wm + 0xB4), *(const float*)(DWORD_PTR)(wm + 0xB8), *(const uint32_t*)R, *(const uint32_t*)(R + 4));
+    const int f = GoalsFar((const DWORD*)(DWORD_PTR)goals, (const DWORD*)(DWORD_PTR)starts, *(const float*)(DWORD_PTR)(wm + 0xB4), *(const float*)(DWORD_PTR)(wm + 0xB8), *(const uint32_t*)R, *(const uint32_t*)(R + 4));
     const uint64_t follower = (uint64_t)a10 << 32 | a9;  // route+0x44 : route+0x40, pushed at 0x760D9F
     if (f == 1 && !Npc(follower)) InterlockedIncrement(&c_farPassed);  // household, selected or unknown scope: EA's own plan
     else if (f == 1) {
@@ -511,8 +574,9 @@ static DWORD WINAPI LrIcBoot(LPVOID) {
   static const AtlasIcall kIcs[] = { { "Atlas.LongRouteNative::GuardOn", (const void*)IcLrGuardOn }, { "Atlas.LongRouteNative::NpcSet", (const void*)IcLrNpcSet },
                                      { "Atlas.LongRouteNative::HhJoin", (const void*)IcLrHhJoin }, { "Atlas.LongRouteNative::LegsOn", (const void*)IcLrLegsOn },
                                      { "Atlas.LongRouteNative::Route", (const void*)IcLrRoute }, { "Atlas.LongRouteNative::Store", (const void*)IcLrStore },
-                                     { "Atlas.LongRouteNative::StoreLoad", (const void*)IcLrStoreLoad }, { "Atlas.LongRouteNative::DriveOn", (const void*)IcLrDriveOn } };
-  if (!AtlasIcallsAdd(kIcGroupLongRoute, "longroute", kIcs, 8)) Log("script calls not registered: every follower passes (no NPC set)");
+                                     { "Atlas.LongRouteNative::StoreLoad", (const void*)IcLrStoreLoad }, { "Atlas.LongRouteNative::DriveOn", (const void*)IcLrDriveOn },
+                                     { "Atlas.LongRouteNative::SlotsSet", (const void*)IcLrSlotsSet } };
+  if (!AtlasIcallsAdd(kIcGroupLongRoute, "longroute", kIcs, sizeof kIcs / sizeof kIcs[0]))Log("script calls not registered: every follower passes (no NPC set)");
   return 0;
 }
 
@@ -564,10 +628,11 @@ void AtlasLongRouteWorldQuit() {
     }
   }
   AtlasLrNpcSet(NULL, 0);
+  AtlasLrSlotsSet(NULL, 0);
   AcquireSRWLockExclusive(&g_npcLock);
   memset(g_hh, 0, sizeof g_hh), g_hhNext = 0;
   ReleaseSRWLockExclusive(&g_npcLock);
   Log("world quit: lrUnrouted %ld, lrFarPassed %ld, lrMixed %ld, packs %ld (refused %ld), sent %ld (refused %ld), lrTileLost %ld, lrFileReads %ld, lrHhJoins %ld, "
-      "lrHhPassed %ld", c_unrouted, c_farPassed, c_mixed, c_packs, c_packBad, c_sent, c_sendBad, c_tileLost, c_fileReads, c_hhJoins, c_hhPassed);
+      "lrHhPassed %ld, lrOtherSlot %ld", c_unrouted, c_farPassed, c_mixed, c_packs, c_packBad, c_sent, c_sendBad, c_tileLost, c_fileReads, c_hhJoins, c_hhPassed, c_otherSlot);
   free(g_tile), g_tile = NULL, g_tileCap = 0;
 }

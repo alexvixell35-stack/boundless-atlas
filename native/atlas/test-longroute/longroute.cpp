@@ -475,10 +475,59 @@ int main(int argc, char** argv) {
     CHECK(g_hh[(g_hhNext - 1) & 63] == 0x13Full && g_hhNext >= 65);
     AtlasLrHhJoin(0x0000000900000001ull);
   }
+  {  // MW-10 at the guard: a goal no start point shares a multi-window slot with is far (MwSameSlotCore.InSameSlot rules)
+    LONG nl[9];
+    for (int i = 0; i < 8; i++) nl[i] = g_notLive[i], g_notLive[i] = 0;
+    nl[8] = g_anyNotLive, g_anyNotLive = 0;  // every 512 m square live: only the slot test can make a goal far
+    float sp[2][16] = {}, gp[3][16] = {};
+    sp[0][0] = 150, sp[0][2] = 250;   // start in slot A
+    gp[0][0] = 700, gp[0][2] = 250;   // in slot B
+    gp[1][0] = 160, gp[1][2] = 260;   // in slot A
+    gp[2][0] = 1200, gp[2][2] = 250;  // in no slot (in the box)
+    DWORD s[2] = {(DWORD)(DWORD_PTR)sp[0], (DWORD)(DWORD_PTR)sp[1]}, g[2];
+    auto gv = [&](int a, int b) { g[0] = (DWORD)(DWORD_PTR)gp[a], g[1] = (DWORD)(DWORD_PTR)gp[b]; return (DWORD)(DWORD_PTR)g; };
+    const float tab[8] = {100, 200, 600, 700, 600, 200, 1100, 700};  // A: x 100-600, B: x 600-1100, z 200-700
+    const DWORD sv = (DWORD)(DWORD_PTR)s;
+    AtlasLrNpcSet(npcs, 2);
+    LONG un = c_unrouted, os = c_otherSlot;
+    int pc = g_planCalls;
+    CHECK(Guard(world, NULL, list, sv, gv(0, 1), 0, 0, 0, 0, 0, 7, 5) && g_planCalls == pc + 1);  // no table: as before
+    AtlasLrSlotsSet(tab, 2);
+    CHECK(!Guard(world, NULL, list, sv, gv(0, 1), 0, 0, 0, 0, 0, 7, 5) && c_unrouted == un + 1 && c_otherSlot == os + 1);  // B from A: refused
+    const LONG fp = c_farPassed;
+    CHECK(Guard(world, NULL, list, sv, gv(0, 1), 0, 0, 0, 0, 0, 8, 5) && c_farPassed == fp + 1);     // not named NPC: EA's own plan
+    pc = g_planCalls;
+    CHECK(Guard(world, NULL, list, sv, gv(1, 2), 0, 0, 0, 0, 0, 7, 5) && g_planCalls == pc + 1);   // same slot: pass
+    CHECK(Guard(world, NULL, list, sv, gv(0, 2), 0, 0, 0, 0, 0, 7, 5) && c_mixed > 0);             // B and A: mixed, pass
+    sp[0][0] = 1200;  // start in no slot: a goal in B is separated (one point in a slot, the other not), one in no slot is not
+    CHECK(!Guard(world, NULL, list, sv, gv(0, 1), 0, 0, 0, 0, 0, 7, 5));
+    pc = g_planCalls;
+    CHECK(Guard(world, NULL, list, sv, gv(2, 3), 0, 0, 0, 0, 0, 7, 5) && g_planCalls == pc + 1);   // neither in a slot: pass
+    sp[0][0] = NAN;   // a start that is not a number: never filter on a guess
+    CHECK(Guard(world, NULL, list, sv, gv(0, 1), 0, 0, 0, 0, 0, 7, 5));
+    sp[0][0] = 150;
+    s[1] = (DWORD)(DWORD_PTR)(sp + 2);  // two starts, A and B: the goal in B shares a slot with the second
+    sp[1][0] = 700, sp[1][2] = 250;
+    CHECK(Guard(world, NULL, list, sv, gv(0, 1), 0, 0, 0, 0, 0, 7, 5));
+    s[1] = (DWORD)(DWORD_PTR)sp[1];
+    CHECK(Guard(world, NULL, list, 0, gv(0, 1), 0, 0, 0, 0, 0, 7, 5));                            // no starts vector: no slot test
+    InterlockedExchange(&g_slotsAt, (LONG)(GetTickCount() - 7000));
+    CHECK(Guard(world, NULL, list, sv, gv(0, 1), 0, 0, 0, 0, 0, 7, 5));                            // stale table: none
+    AtlasLrSlotsSet(tab, 1);
+    CHECK(g_slotsN == 0 && Guard(world, NULL, list, sv, gv(0, 1), 0, 0, 0, 0, 0, 7, 5));           // one slot: nothing separated
+    struct { void* vt; void* bounds; uint32_t max; uint32_t pad; float d[8]; } fa = {0, 0, 8, 0, {100, 200, 600, 700, 600, 200, 1100, 700}};
+    CHECK(IcLrSlotsSet((const BYTE*)&fa, 3) == -1 && g_slotsN == 0 && IcLrSlotsSet((const BYTE*)&fa, -1) == -1 && IcLrSlotsSet(NULL, 2) == -1);
+    CHECK(IcLrSlotsSet((const BYTE*)&fa, 2) == 2 && g_slotsN == 2 && !Guard(world, NULL, list, sv, gv(0, 1), 0, 0, 0, 0, 0, 7, 5));
+    for (int i = 0; i < 8; i++) g_notLive[i] = nl[i];
+    g_anyNotLive = nl[8];  // the squares as the checks above left them: world quit below must free them
+    CHECK(g_anyNotLive);
+  }
+  const int pq = g_planCalls;
   AtlasLongRouteWorldQuit();
+  CHECK(g_slotsN == 0);  // world quit empties the slot table
   CHECK(!Npc(0x0000000500000007ull) && !g_held[3 * 16 + 2].held && g_hhNext == 0 && !g_hh[0]);  // world quit: NPC set, delta, held cleared
   vec(0, 1, v);
-  CHECK(Guard(world, NULL, list, 0, (DWORD)(DWORD_PTR)v, 0, 0, 0, 0, 0, 0, 0) && g_planCalls == 6 && !g_anyNotLive);  // world quit: every slot live
+  CHECK(Guard(world, NULL, list, 0, (DWORD)(DWORD_PTR)v, 0, 0, 0, 0, 0, 0, 0) && g_planCalls == pq + 1 && !g_anyNotLive);  // world quit: every slot live
   AtlasLrSlotLive(16, 0, false);
   CHECK(!g_anyNotLive);  // a slot past the 16 x 16 window is ignored
   const BYTE good[5] = {0xE8, 0xFA, 0xB8, 0x0C, 0x00}, other[5] = {0xE8, 0x00, 0x00, 0x00, 0x00};

@@ -27,6 +27,8 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int GuardOn();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int NpcSet(ulong[] ids, int n);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int HhJoin(ulong id);
+        // MW-10 at the guard: n multi-window slots as x0, z0, x1, z1 (EA metres, half open); n < 2 empties. -> n, -1 refused
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern int SlotsSet(float[] r, int n);
         // LR-6a ([LongRoute] Legs=1, docs/046 §4.10), read-only: 1 when on
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int LegsOn();
         // the host's corridor: q = start x, z, goal x, z in world metres; hops = the cost, then x, z per hop (1 + 2 * cap
