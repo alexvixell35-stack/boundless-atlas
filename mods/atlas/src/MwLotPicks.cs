@@ -17,15 +17,18 @@
 // residential lot to walk to and vanish) draws from the lots in the slot of the lot it leaves. The world-quit counts
 // (lotPicks, lotPicksNone) add up all the hooks.
 // H6 first piece, same switch and rules: Career.FindClosestCareerLocation(SimDescription, OccupationNames) (25 callers,
-// the place a Sim's job or school is at) takes the nearest location in the home lot's slot.
+// the place a Sim's job or school is at) takes the nearest location in the home lot's slot. NPCAnimal.GetRandomLotToVisit
+// (raccoons, deer) keeps the inner pick when it is in the animal's slot, else draws again over the slot (MwAnimalVisitHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using Sims3.Gameplay.Actors;
 using Sims3.Gameplay.Core;
 using Sims3.Gameplay.CAS;
 using Sims3.Gameplay.Careers;
 using Sims3.Gameplay.Routing;
+using Sims3.Gameplay.Roles;
 using Sims3.Gameplay.Services;
 using Sims3.Gameplay.Utilities;
 using Sims3.SimIFace;
@@ -37,6 +40,7 @@ namespace Atlas
         static bool sBooted;
         internal static string sState = "not booted";
         internal static int sPicks, sNone;   // picks made with the slot filter; of them, no lot in the slot (EA's pick kept)
+        internal static MethodInfo sScoreLot;   // NPCAnimal.ScoreLot(Lot), protected virtual
 
         public static void Boot()
         {
@@ -57,8 +61,12 @@ namespace Atlas
                                         typeof(bool), typeof(TerrainType), typeof(sbyte[]) }, typeof(MwLotPicksHook), "NearestPosHook", "NearestPosOrig");
             string f = FreezeSwap.Patch(typeof(Career), "FindClosestCareerLocation", new Type[] { typeof(SimDescription), typeof(OccupationNames) },
                                         typeof(MwLotPicksHook), "CareerHook", "CareerOrig");
+            sScoreLot = typeof(NPCAnimal).GetMethod("ScoreLot", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
+                                                    new Type[] { typeof(Lot) }, null);
+            string g = sScoreLot == null ? "no ScoreLot(Lot)"
+                : FreezeSwap.Patch(typeof(NPCAnimal), "GetRandomLotToVisit", Type.EmptyTypes, typeof(MwAnimalVisitHook), "VisitHook", "VisitOrig");
             sState = "nearest " + In(a) + ", nearest with a position " + In(e) + ", farthest " + In(b) + ", service leaving " + In(d)
-                + ", career place " + In(f);
+                + ", career place " + In(f) + ", animal visit " + In(g);
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -199,5 +207,43 @@ namespace Atlas
             return CareerOrig(s, careerName);
         }
         public static CareerLocation CareerOrig(SimDescription s, OccupationNames careerName) { return null; }  // stub: receives EA's body
+    }
+
+    // H6 (wild animals: NPCAnimal.GetRandomLotToVisit, private, called by ChooseAndVisitNewRandomLot for raccoons, deer and the
+    // other NPCAnimal roles): EA draws one lot over every lot, weight ScoreLot. The hook runs the inner body first (EA's, or
+    // ts3fixes' wildlotskip hook, which re-draws a lot the animal could not reach) and keeps its pick when it stands in the
+    // animal's slot; otherwise it draws again over the slot's lots with EA's ScoreLot weights. With W the total weight and
+    // W_in the slot's, a slot lot x comes out with w_x/W + (W_out/W) * (w_x/W_in) = w_x/W_in: exactly EA's draw restricted
+    // to the slot, and EA's own random sequence whenever the first pick is in the slot. No slot lot of weight > 0: the
+    // first pick stays.
+    public class MwAnimalVisitHook
+    {
+        public Lot VisitHook()
+        {
+            Lot first = VisitOrig();
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            if (t == null || first == null || MwLotPicks.sScoreLot == null) return first;
+            NPCAnimal a = (NPCAnimal)(object)this;
+            Sim s = a.SimInRole;
+            if (s == null) return first;
+            MwLotPicks.sPicks++;
+            Vector3 p = s.Position;
+            if (MwLotPicks.Same(t, p.x, p.z, first)) return first;
+            List<float> w = new List<float>();
+            List<Lot> lots = new List<Lot>();
+            float sum = 0f;
+            object[] arg = new object[1];
+            foreach (Lot l in LotManager.AllLotsWithoutCommonExceptions)
+            {
+                if (!MwLotPicks.Same(t, p.x, p.z, l)) continue;
+                arg[0] = l;
+                float x = (float)MwLotPicks.sScoreLot.Invoke(a, arg);   // virtual: Raccoon's override doubles lots with food out
+                if (x <= 0f) continue;
+                w.Add(x); lots.Add(l); sum += x;
+            }
+            if (lots.Count == 0) { MwLotPicks.sNone++; return first; }
+            return RandomUtil.GetWeightedRandomObjectFromList(w, lots);
+        }
+        public Lot VisitOrig() { return null; }  // stub: receives EA's body (or ts3fixes' hook)
     }
 }

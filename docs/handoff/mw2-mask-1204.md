@@ -1090,3 +1090,27 @@ docs/049 §3.5 lists `Party.ChoosePartyLocation` (random off-lot venue) as a lea
 
 So the row is dead code: no slot leak, and no EA bug in play (a mod that calls it would book and pay for a venue the
 party never uses). No swap. The census row should read "no caller; returns the home lot".
+
+## 27. MW-10 H6: wild animals visit lots of their own slot (2026-12-05)
+
+docs/049 §3.5, "Situations, events": `NPCAnimal.GetRandomLotToVisit` (private; `ChooseAndVisitNewRandomLot`, from
+`SimulateRole`, a shoo and the role start) draws one lot over every lot, weight `ScoreLot` (protected virtual: gnomes,
+shoo marks, residential and preferred commercial multipliers; `Raccoon` doubles lots with food out) [verified,
+decompiled]. A raccoon or deer then walks to a lot of another slot.
+
+Sixth swap of `MwLotPicks` (same switch, app startup). s3 ts3fixes `wildlotskip` (default off) swaps the same method
+from its script-load boot (it re-draws a lot the animal could not reach), so the hook composes instead of replacing:
+
+1. run the inner body (EA's, or ts3fixes' hook) and keep its lot when it stands in the slot of the animal's position;
+2. else draw again over the slot's lots, weights from `ScoreLot` through reflection (virtual dispatch, so the role's
+   override counts).
+
+With W the total weight, W_in the slot's and W_out the rest, a slot lot x comes out with
+w_x/W + (W_out/W) * (w_x/W_in) = w_x/W_in: EA's draw restricted to the slot, and EA's own random sequence whenever the
+first pick is in the slot. No slot lot of weight > 0, no Sim, or no table that separates slots: the first pick stays.
+With wildlotskip on, step 2 does not know its remembered lots (a second draw only; joint design with s3 if it matters).
+`ScoreLot(Lot)` missing: the swap is not installed (`animal visit REFUSED no ScoreLot(Lot)`).
+
+Boot line: `.., career place in, animal visit in`. Sibling, next: `WildHorses.FindGoodLot` (herd walk and spawn).
+
+build pkg=cbad0ec8; icall-guard PASS. Not run in a game.
