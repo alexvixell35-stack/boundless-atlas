@@ -1077,3 +1077,16 @@ Boot line: `.., service leaving in, career place in`. The pkg named in §24 was 
 the committed source of §24 builds as `cca491a2`.
 
 build pkg=ecb6451e; icall-guard PASS. Not run in a game.
+
+## 26. MW-10 H6: the party venue row needs no hook (2026-12-05)
+
+docs/049 §3.5 lists `Party.ChoosePartyLocation` (random off-lot venue) as a leak for H6. It is not one:
+
+- It returns the host's home lot on every path [verified, IL]: the rentable lot it draws (20 %,
+  `kChanceOfHostingOffLot`) is booked with `RentScheduler.RentLot` (the fee is taken from the host) but never returned.
+- Nothing in the game's script assemblies calls it [verified, s3 `tools/managed-callgraph.ts callers`, index of the
+  local copy]. `RentScheduler.FreeLot` is called by `HouseParty.CleanUp` and the load fix-up only, so a booking made
+  through it would stay; with no caller, none is made.
+
+So the row is dead code: no slot leak, and no EA bug in play (a mod that calls it would book and pay for a venue the
+party never uses). No swap. The census row should read "no caller; returns the home lot".
