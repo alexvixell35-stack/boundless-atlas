@@ -34,6 +34,7 @@
 // G-578 Q4': the subway's travel menus list the stations of the actor's slot (MwSubwayHook).
 // G-578 Q4': a teleport gone wrong lands in the actor's slot (MwTeleportHook).
 // G-578 Q5: the ghost cap counts the ghosts of the urn's slot (MwGhostCapHook).
+// G-578 Q5: the marine life cap counts the marine life of the spawner's slot (MwMarineCapHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -113,7 +114,8 @@ namespace Atlas
                 + ", teleport mishap " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Rewards.Teleporter), "TeleportToRandomLot",
                                                              new Type[] { typeof(Sim) }, typeof(MwTeleportHook), "RandHook", "RandOrig"))
                 + ", ghost cap " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Urnstone), "GhostsInWorld", new Type[] { typeof(bool) },
-                                                       typeof(MwGhostCapHook), "CountHook", "CountOrig"));
+                                                       typeof(MwGhostCapHook), "CountHook", "CountOrig"))
+                + ", marine cap " + In(MarineCap());
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -134,6 +136,13 @@ namespace Atlas
                                          typeof(MwScavengerHook), "AddedHook", "AddedOrig");
         }
 
+        // the cap first: without the lot seam it answers EA's cap
+        static string MarineCap()
+        {
+            Type m = typeof(Sims3.Gameplay.Objects.Spawners.MarineLifeSpawner);
+            return FreezeSwap.Patch(m, "GetMarineLifeCapInWorld", new Type[] { typeof(DeviceConfig.ProcessorLevel) }, typeof(MwMarineCapHook), "CapHook", "CapOrig")
+                ?? FreezeSwap.Patch(m, "IsSelectableSimOnLot", new Type[] { typeof(Lot) }, typeof(MwMarineCapHook), "OnLotHook", "OnLotOrig");
+        }
         static string SubwayMenus()
         {
             Type s = typeof(Sims3.Gameplay.Objects.RabbitHoles.Subway);
@@ -632,6 +641,42 @@ namespace Atlas
             return n;
         }
         public int CountOrig(bool excludePlayableGhosts) { return 0; }  // stub: receives EA's body
+    }
+
+    // G-578 Q5 (marine life): MarineLifeSpawner.SpawnObject (a diving lot with a selectable Sim on it) spawns nothing once
+    // the world's marine life (Queries.CountObjects<MarineLifeBase>(), inline) reaches GetMarineLifeCapInWorld: other
+    // slots' fish use up the cap. SpawnObject is not wrapped (ts3fixes jobyieldspawn may sleep in its
+    // TryPlaceSpawnedObjectInWorld). Two private statics of its own, called only from it, back to back with no yield
+    // between: IsSelectableSimOnLot keeps the spawner's lot when it answers true, and the next GetMarineLifeCapInWorld
+    // raises the cap by the marine life outside that lot's slot, so the world count reaches it exactly when the slot's
+    // count reaches EA's cap. One window or no kept lot: EA's cap. Not counted in lotPicks (a count, not a pick).
+    public static class MwMarineCapHook
+    {
+        static Lot sLot;
+        public static bool OnLotHook(Lot currentLot)
+        {
+            bool r = OnLotOrig(currentLot);
+            sLot = r ? currentLot : null;
+            return r;
+        }
+        public static bool OnLotOrig(Lot currentLot) { return false; }  // stub: receives EA's body
+        public static int CapHook(DeviceConfig.ProcessorLevel level)
+        {
+            int cap = CapOrig(level);
+            Lot lot = sLot;
+            sLot = null;
+            MwSameSlotCore.Table t = lot != null ? MwLotPicks.Live() : null;
+            if (t == null) return cap;
+            Vector3 c = lot.GetCenterPosition();
+            int outside = 0;
+            foreach (Sims3.Gameplay.Abstracts.MarineLifeBase m in Sims3.Gameplay.Queries.GetObjects<Sims3.Gameplay.Abstracts.MarineLifeBase>())
+            {
+                Vector3 p = m.Position;
+                if (!MwSameSlotCore.InSameSlot(t, c.x, c.z, p.x, p.z)) outside++;
+            }
+            return cap + outside;
+        }
+        public static int CapOrig(DeviceConfig.ProcessorLevel level) { return 0; }  // stub: receives EA's body
     }
 
     // H3 (docs/049 §3.5, V-049-10): World.FindPlaceOnRoadOffScreen, the script wrapper of the native road search, returns the

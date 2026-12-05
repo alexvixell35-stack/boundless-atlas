@@ -1456,3 +1456,27 @@ Left of Q5: the marine life spawner (its world count against its cap).
 Boot line: `.., teleport mishap in, ghost cap in`.
 
 build pkg=158e85eb; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
+
+## 39. G-578 Q5: the marine life cap counts the marine life of the spawner's slot (2026-12-05)
+
+The rest of group Q5 (docs/049 §3.5: "marine life spawner (world count vs cap, only with a selectable Sim on the
+lot)").
+
+**Read** [verified, decompiled; callers by IL scan]. `MarineLifeSpawner.SpawnObject` spawns only on a diving lot with a
+selectable Sim (`IsSelectableSimOnLot(lot)`). It then refuses once `Queries.CountObjects<MarineLifeBase>()`, an inline
+generic count of the whole world, reaches `GetMarineLifeCapInWorld(level)`, and next applies a per-lot cap.
+`IsSelectableSimOnLot` and `GetMarineLifeCapInWorld` are private statics, each called only from `SpawnObject`, back to
+back with no yield between them. ts3fixes swaps no MarineLife method.
+
+**Why not wrap SpawnObject.** ts3fixes `jobyieldspawn` may sleep at the start of `TryPlaceSpawnedObjectInWorld`, which
+`SpawnObject` calls. A hook frame on the stack across that sleep breaks FreezeSwap's no-yield limit.
+
+**Hook** (seam pair, `MwMarineCapHook`). `IsSelectableSimOnLot` keeps the spawner's lot when it answers true. The next
+`GetMarineLifeCapInWorld` takes the kept lot (and clears it) and returns EA's cap plus the marine life outside the
+lot's slot (`Queries.GetObjects<MarineLifeBase>()`, `InSameSlot` at the lot's centre). The world count then reaches the
+cap exactly when the slot's count reaches EA's cap. The cap is swapped first: without the lot seam it answers EA's cap.
+One window or no kept lot: EA's cap. Not counted in `lotPicks`. Q5 is complete.
+
+Boot line: `.., ghost cap in, marine cap in`.
+
+build pkg=bf2c3dbe; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
