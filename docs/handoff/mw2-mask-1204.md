@@ -1215,3 +1215,19 @@ Boot line: `.., arrest station in, grave mausoleum in, protest organizer in`. A 
 `REFUSED <reason>`. The protest is refused as a pair: `Create` is swapped first, and the flag swap only when that worked.
 
 build pkg=c5dca9b3; not run in a game.
+
+**ts3fixes also swaps `ImprovedProtestSituation.Create`** (`ComboProtestLotHook`, `comboprotestlot`, from
+`ApplyComboRabbitHole`). It moves a protest set on the world lot (a City Hall placed as a world-lot piece) to the combo
+City Hall's lot, then calls its orig. Atlas swaps at app startup, after the script-load swaps, so Atlas is the outer
+body and ts3fixes runs inside `CreateOrig`. Whichever is outer, both call their orig, so both run.
+
+**World-lot sibling sweep (follow-up commit).** The world lot spans every slot (§3.5), so its centre is no slot
+reference. Two reference sites took it anyway:
+
+- The protest hook took the lot's centre (the case above). It now keeps EA's organizer on the world lot.
+- `DisappearHook` took the centre of the lot the service NPC leaves, which is the world lot for an NPC on the street.
+  It now runs EA's body there, as `FarthestHook` already did.
+
+The other references are a Sim, an object or the home lot. The candidate side is not changed: in the animal-visit and
+horse hooks, a world lot that EA draws counts as in or out of the slot by its centre. Whether EA ever draws the world
+lot there is not read. Follow-up build pkg=4f7da91a.

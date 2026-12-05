@@ -194,7 +194,7 @@ namespace Atlas
         public static Lot DisappearHook(Lot current)
         {
             MwSameSlotCore.Table t = MwLotPicks.Live();
-            if (t == null || current == null) return DisappearOrig(current);
+            if (t == null || current == null || current.IsWorldLot) return DisappearOrig(current);   // the world lot spans every slot: no reference
             MwLotPicks.sPicks++;
             Vector3 c = current.GetCenterPosition();
             List<Lot> list = new List<Lot>();
@@ -374,7 +374,9 @@ namespace Atlas
                                                           Sims3.SimIFace.Enums.ImprovedProtestSituationType protestType, Sims3.SimIFace.Enums.ImprovedProtestCauses cause)
         {
             MwSameSlotCore.Table t = sInSchedule ? MwLotPicks.Live() : null;
-            if (t != null && organizer != null && lot != null)
+            // the world lot spans every slot (a City Hall placed as a world-lot piece; ts3fixes comboprotestlot moves such a
+            // protest to the combo City Hall's lot inside CreateOrig): no reference, EA's organizer stays
+            if (t != null && organizer != null && lot != null && !lot.IsWorldLot)
             {
                 MwLotPicks.sPicks++;
                 Vector3 c = lot.GetCenterPosition(), p = organizer.Position;
