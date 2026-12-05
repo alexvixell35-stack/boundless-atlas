@@ -775,8 +775,9 @@ the job's report (it settles the inferred row of §16.1).
 
 ### 17.5 Still open (the arm gate keeps `-95`)
 
-1. **EA's two calls in a step** (§16.5 item 1). The probe (§17.3) runs them once in the game without a step; the
-   jobs of §16.7 still have to show a step with `nodes made` and one with nodes taken out.
+1. **EA's two calls in a step** (§16.5 item 1). The probe (§17.3) runs them once in the game without a step: PASS
+   in `atlas-mw2-1205n` (§52). The jobs of §16.7 still have to show a step with `nodes made` and one with nodes taken
+   out.
 2. Entries above the 256 m level (§16.5 item 2).
 3. **Who empties the leaving cells** (§15.4 item 3). The hub pages out the lots and parks the Sims and loose objects
    of the slot's dropped column, as for the window. Whether a parked object's footprint leaves the world-lot tree is
@@ -1728,8 +1729,8 @@ decompiled]: callers of `LotManager.AllLots`, `AllLotsWithoutCommonExceptions`, 
   player's picker and both menu tests read the whole list. The list hook is patched first, as for the protest (§30).
 - `MwHotSpringHook` on `GetHotSprings(target)`: the hot springs in the well's slot. Its menu test reads the same list,
   so the menu shows where EA's would.
-- `MwDragonPickHook` on both `InitialSetup` overrides: EA's body again while the target (`mTargetSim`, found up the
-  base classes by reflection) is outside the actor's slot, up to 64 times, as the teleport mishap (§37); then the first
+- `MwDragonPickHook` on both `InitialSetup` overrides: EA's body again while the target (`mTargetSim`; each class
+  declares its own private one, §52) is outside the actor's slot, up to 64 times, as the teleport mishap (§37); then the first
   pick is put back. `InitialSetup` does not yield.
 - `MwBalloonHook` on `GetValidFlyToLots(actor)`: the lots in the actor's slot while the actor's current interaction is
   an autonomous `FlyTo` (its `Run` yields, so the list is the seam). The player's flight and the menu test read the
@@ -1829,3 +1830,29 @@ off by default (offline only), so this costs nothing today; with Freeze or FarDe
 them. FreezeSwap's header now lists the three. A new Atlas swap on that list would do the same.
 
 Left of Q1: this ratio. Nothing built; no boot line change.
+
+## 52. Game run `atlas-mw2-1205n`: the mask probe passes; the dragon summons hook was refused (2026-12-05)
+
+One job, `atlas-mw2-mask-probe-sv-local` (M6: `[Rebase] Enable=1 WorldLotTree=1 LotEntries=1 AutoSlide=0`,
+`[MultiWindow] Mask=1 MaskProbe=1`), code `2e709ea`, package `fa60b8a9`, 10.3 min. Every step passed; the job failed
+on one log rule only, the boot line of §48.
+
+**The probe (§17.3) passed in the game.** `UH-1 mask probe (TEST ONLY, MaskProbe=1): PASS`. Lot entry trees 312 in 92
+entries, the world lot has none; internal nodes 60844, leaves 148467; count not 1: 0, parent link not the node above:
+0, without a child: 0, another vtable: 0. EA's maker `0x628B70` gave the pool's head node, fresh (kind 1, count 1, no
+parent, no child); EA's release `0x664CE0` emptied the slot and the head was as before; 0 bytes of the block had to
+be put back. No tree was written. The identity step after it: `RESULT PASS identity step (0, 0)`. What the tree step
+takes for granted about EA's trees held on every tree of this save; §17.5 item 1 still wants a real step.
+
+**The ray clip (§47) installed**: `28 segment ray calls of 0x686FD0, 4 shapes`, its self-check 8 of 8.
+
+**The boot line**: 29 of 30 entries in; `dragon summons REFUSED no dragon summons`. Cause [verified, ILSpy on
+`Sims3StoreObjects.dll`]: `BabyDragon.Friend` and `BabyDragon.SomeoneNew` each declare their own `private Sim
+mTargetSim`; neither derives from the other. `Dragon()` looked for one field up `Friend`'s bases and asked that its
+declaring type be a base of `SomeoneNew`, which fails. Fixed: one `FieldInfo` per class (`DragonTarget`, declared
+only, type `Sim`), and the hook reads the field of the class it runs for. The sweep of the other reflected fields in
+the MW hooks: `RoutineMachine.TeleportToPointDestination.locationSuccess` (declared there; `routine machine in` on
+this boot line) and the subway menus' `mDestination` (looked up on each definition's own type): neither has this
+fault.
+
+build pkg=d9772f93; icall-guard, swap-target-check, selfcheck-standdown-check PASS; the fix not run in a game.

@@ -164,12 +164,16 @@ namespace Atlas
         static string Dragon()
         {
             Type d = typeof(Sims3.Store.Objects.BabyDragon), f = Nested(d, "Friend"), n = Nested(d, "SomeoneNew");
-            for (Type b = f; b != null && MwDragonPickHook.sTarget == null; b = b.BaseType)
-                MwDragonPickHook.sTarget = b.GetField("mTargetSim", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
-            if (f == null || n == null || MwDragonPickHook.sTarget == null || MwDragonPickHook.sTarget.FieldType != typeof(Sim)
-                || !MwDragonPickHook.sTarget.DeclaringType.IsAssignableFrom(n)) return "no dragon summons";
+            // each class declares its own private mTargetSim (Sims3StoreObjects: no shared base field)
+            MwDragonPickHook.sFriendT = DragonTarget(f); MwDragonPickHook.sNewT = DragonTarget(n);
+            if (MwDragonPickHook.sFriendT == null || MwDragonPickHook.sNewT == null) return "no dragon summons";
             return FreezeSwap.Patch(f, "InitialSetup", Type.EmptyTypes, typeof(MwDragonPickHook), "FriendHook", "FriendOrig")
                 ?? FreezeSwap.Patch(n, "InitialSetup", Type.EmptyTypes, typeof(MwDragonPickHook), "NewHook", "NewOrig");
+        }
+        static FieldInfo DragonTarget(Type c)
+        {
+            FieldInfo fi = c == null ? null : c.GetField("mTargetSim", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+            return fi != null && fi.FieldType == typeof(Sim) ? fi : null;
         }
         static string DragonGhosts()
         {
@@ -810,7 +814,7 @@ namespace Atlas
     public class MwDragonPickHook
     {
         const int kTries = 64;
-        internal static FieldInfo sTarget;   // mTargetSim, on a base class of both
+        internal static FieldInfo sFriendT, sNewT;   // mTargetSim of Friend and of SomeoneNew (each declares its own)
         public bool FriendHook() { bool ok = FriendOrig(); if (ok) Again(true); return ok; }
         public bool FriendOrig() { return false; }  // stub: receives EA's body
         public bool NewHook() { bool ok = NewOrig(); if (ok) Again(false); return ok; }
@@ -818,7 +822,8 @@ namespace Atlas
         void Again(bool friend)
         {
             Sim actor = ((Sims3.Gameplay.Interactions.InteractionInstance)(object)this).InstanceActor;
-            Sim first = sTarget.GetValue(this) as Sim;
+            FieldInfo tf = friend ? sFriendT : sNewT;
+            Sim first = tf.GetValue(this) as Sim;
             MwSameSlotCore.Table t = actor != null && first != null ? MwLotPicks.Live() : null;
             if (t == null) return;
             MwLotPicks.sPicks++;
@@ -828,9 +833,9 @@ namespace Atlas
             {
                 if (s != null) { Vector3 p = s.Position; if (MwSameSlotCore.InSameSlot(t, a.x, a.z, p.x, p.z)) return; }
                 if (i >= kTries || !(friend ? FriendOrig() : NewOrig())) break;
-                s = sTarget.GetValue(this) as Sim;
+                s = tf.GetValue(this) as Sim;
             }
-            sTarget.SetValue(this, first);
+            tf.SetValue(this, first);
             MwLotPicks.sNone++;
         }
     }
