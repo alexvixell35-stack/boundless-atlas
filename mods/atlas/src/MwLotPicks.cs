@@ -18,7 +18,8 @@
 // (lotPicks, lotPicksNone) add up all the hooks.
 // H6 first piece, same switch and rules: Career.FindClosestCareerLocation(SimDescription, OccupationNames) (25 callers,
 // the place a Sim's job or school is at) takes the nearest location in the home lot's slot. NPCAnimal.GetRandomLotToVisit
-// (raccoons, deer) keeps the inner pick when it is in the animal's slot, else draws again over the slot (MwAnimalVisitHook).
+// (raccoons, deer) keeps the inner pick when it is in the animal's slot, else draws again over the slot (MwAnimalVisitHook);
+// WildHorses.FindGoodLot draws the inner body again until the lot is in the horse's slot.
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -27,6 +28,7 @@ using Sims3.Gameplay.Actors;
 using Sims3.Gameplay.Core;
 using Sims3.Gameplay.CAS;
 using Sims3.Gameplay.Careers;
+using Sims3.Gameplay.PetSystems;
 using Sims3.Gameplay.Routing;
 using Sims3.Gameplay.Roles;
 using Sims3.Gameplay.Services;
@@ -66,7 +68,9 @@ namespace Atlas
             string g = sScoreLot == null ? "no ScoreLot(Lot)"
                 : FreezeSwap.Patch(typeof(NPCAnimal), "GetRandomLotToVisit", Type.EmptyTypes, typeof(MwAnimalVisitHook), "VisitHook", "VisitOrig");
             sState = "nearest " + In(a) + ", nearest with a position " + In(e) + ", farthest " + In(b) + ", service leaving " + In(d)
-                + ", career place " + In(f) + ", animal visit " + In(g);
+                + ", career place " + In(f) + ", animal visit " + In(g)
+                + ", horse lot " + In(FreezeSwap.Patch(typeof(WildHorses), "FindGoodLot", new Type[] { typeof(SimDescription) },
+                                                       typeof(MwLotPicksHook), "HorseHook", "HorseOrig"));
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -207,6 +211,31 @@ namespace Atlas
             return CareerOrig(s, careerName);
         }
         public static CareerLocation CareerOrig(SimDescription s, OccupationNames careerName) { return null; }  // stub: receives EA's body
+
+        // H6 sibling (wild horses: WildHorses.FindGoodLot, the herd's walk and the spawn): one weighted draw over the town.
+        // The inner body (EA's, or ts3fixes' wildhorselot / wildlotskip hook) is drawn again until its lot stands in the
+        // horse's slot: each draw is independent, so an accepted lot x comes out with w_x/W_in, EA's draw restricted to the
+        // slot, without copying its weights. No Sim (the spawn) or no separating table: the first draw.
+        // shortcut: after kHorseTries draws outside the slot the first stays (a slot with little weight); draw over the slot
+        // with the inner body's weights if horses still leave their slot in game.
+        const int kHorseTries = 8;
+        public static Lot HorseHook(SimDescription horse)
+        {
+            Lot first = HorseOrig(horse);
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            Sim s = t != null && first != null && horse != null ? horse.CreatedSim : null;
+            if (s == null) return first;
+            MwLotPicks.sPicks++;
+            Vector3 p = s.Position;
+            Lot pick = first;
+            for (int i = 1; pick != null && !MwLotPicks.Same(t, p.x, p.z, pick); i++)
+            {
+                if (i >= kHorseTries) { MwLotPicks.sNone++; return first; }
+                pick = HorseOrig(horse);
+            }
+            return pick ?? first;
+        }
+        public static Lot HorseOrig(SimDescription horse) { return null; }  // stub: receives EA's body (or ts3fixes' hook)
     }
 
     // H6 (wild animals: NPCAnimal.GetRandomLotToVisit, private, called by ChooseAndVisitNewRandomLot for raccoons, deer and the

@@ -1111,6 +1111,25 @@ first pick is in the slot. No slot lot of weight > 0, no Sim, or no table that s
 With wildlotskip on, step 2 does not know its remembered lots (a second draw only; joint design with s3 if it matters).
 `ScoreLot(Lot)` missing: the swap is not installed (`animal visit REFUSED no ScoreLot(Lot)`).
 
-Boot line: `.., career place in, animal visit in`. Sibling, next: `WildHorses.FindGoodLot` (herd walk and spawn).
+Boot line: `.., career place in, animal visit in`. Sibling: `WildHorses.FindGoodLot`, §28.
 
 build pkg=cbad0ec8; icall-guard PASS. Not run in a game.
+
+## 28. MW-10 H6: wild horses keep to their slot (2026-12-05)
+
+Sibling of §27. `WildHorses.FindGoodLot(SimDescription)` (callers `WildHorsePool.HerdBehaviorCallback`, the lead horse's
+next lot, and `SpawnWildHorse`) draws one lot over the town with weights computed inline (gnomes, Sims on the lot,
+FriendOfTheHerd, residential and preferred commercial multipliers; uniform over all lots when every weight is 0)
+[verified, decompiled; callers from the s3 managed call graph]. s3 ts3fixes swaps it too (`BEp4WhHook`: wildhorselot
+recomputes the weights, wildlotskip re-draws a remembered lot).
+
+Seventh swap of `MwLotPicks`. No scoring function to call, and copying the weights would copy EA logic, so the hook
+draws the inner body again until the lot stands in the slot of the horse's position: independent draws make an
+accepted lot come out with w_x/W_in, EA's (or ts3fixes') draw restricted to the slot, and the first draw is EA's own
+whenever it is in the slot. Shortcut: after 8 draws outside the slot the first stays (counted in `lotPicksNone`).
+No Sim (the spawn: the horse has no Sim yet) or no separating table: the first draw. With ts3fixes' hook inside, its
+counters count each draw.
+
+Boot line: `.., animal visit in, horse lot in`.
+
+build pkg=ea17c9db; icall-guard PASS. Not run in a game.
