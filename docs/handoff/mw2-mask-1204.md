@@ -1325,3 +1325,38 @@ calls in `native/atlas` change only non-executable pages. `atlas.cpp` physics ro
 is in its `.rdata` (R--). The other 17 lines allocate new memory. No change needed.
 
 build pkg=8146ec63; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
+
+## 34. MW-10 H2: a service job prefers pool Sims whose virtual home is in the job lot's slot (2026-12-05)
+
+docs/049 §3.5 row "Services, virtual home", the last H2 item. `Service.CreateSim(lot, sd)` replaces the job lot with
+`sd.VirtualLotHome` (not for `ResortWorker` and `ResortMaintenance`). It then starts the Sim at that lot's NPC door or
+level-0 elevator, or at a road point around it (`GetNPCStartPosition`). Service Sims get virtual homes from
+`Household.FindSuitableServiceAndTownieAccomodations` and `Lot.VirtualMoveIn` [verified: IL scan of the
+`SetVirtualLot` callers]. With slots, a Sim whose virtual home is in another slot walks in from there.
+
+**Why not at CreateSim.** `VirtualLotHome` has no setter. It reads `Household.mVirtualLotHome` or the description's
+field, so a swap around EA's body would write household state. A copy of the body would skip ts3fixes'
+`Service::CreateSim` hook. The pick is the place to act.
+
+**Hook** (flag pair, as for the protest and scavenger hooks). `MwServiceSimHook` swaps three `Service` methods. The
+two seams are swapped first and are inert without the flag:
+- `FindSimForAssignment(Lot)`: the base body (GrimReaper, TimeTraveler and ResortMaintenance override it). With a live
+  table, a job lot that is not the world lot, and a service that is not `ResortWorker`, the first call runs with the flag
+  set. Pick found: it stays. None (`lotPicksNone`): EA's body runs again as it is.
+- `IsSimAssignedTask(SimDescription)` (non-virtual, one body): under the flag, a pool Sim whose virtual home's centre is
+  in another slot than the job lot's centre counts as busy. EA's other filters, `CanSimBeAssignedToLot` with its four
+  overrides, the servobot rule and `CreatedSim == null`, run as they are.
+- `CreateNewNPCForPool(Lot)`: under the flag it gives null, so the first call never adds a pool NPC. EA's second call
+  makes one when EA would.
+
+Effect on the preferred Sim (`AlwaysTryToSendSameSim` with a household): when no preferred Sim is recorded, the first
+call records an in-slot Sim. When the recorded one lives in another slot, it is skipped, and each visit gets a random
+in-slot Sim. The record is not changed.
+
+ts3fixes swaps none of the three; its `CheckForAssignment` and `AddAssignment` hooks reach this one through EA's body.
+The interpreter inlines only six trivial shapes (`FreezeSwap.InlinedShape`); `IsSimAssignedTask` has a local, so its
+swap holds.
+
+H2 is now complete. Boot line: `.., null-lot spawn in, service virtual home in`.
+
+build pkg=0b95810a; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.

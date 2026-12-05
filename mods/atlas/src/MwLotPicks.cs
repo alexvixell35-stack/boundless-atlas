@@ -29,6 +29,7 @@
 // scavenger items (ScavengerOpportunity.OnAdded) land near community lots of the Sim's home slot (MwScavengerHook).
 // H3: footpath and sidewalk road-search points (World.FindPlaceOnRoadOffScreen) keep to the search centre's slot (MwRoadHook).
 // H2: a spawn with no lot (Service.GetPositionInRandomLot(null)) draws its lot from the active home's slot (MwRandomLotHook).
+// H2: a service job prefers pool Sims whose virtual home is in the job lot's slot (MwServiceSimHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -100,7 +101,8 @@ namespace Atlas
                                                      typeof(Vector3[]).MakeByRefType(), typeof(Quaternion[]).MakeByRefType() },
                                         typeof(MwRoadHook), "RoadHook", "RoadOrig"))
                 + ", null-lot spawn " + In(FreezeSwap.Patch(typeof(Service), "GetPositionInRandomLot", new Type[] { typeof(Lot) },
-                                                            typeof(MwRandomLotHook), "PosHook", "PosOrig"));
+                                                            typeof(MwRandomLotHook), "PosHook", "PosOrig"))
+                + ", service virtual home " + In(ServiceSim());
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -119,6 +121,14 @@ namespace Atlas
             string c = FreezeSwap.Patch(typeof(LotManager), "GetAllCommunityLots", Type.EmptyTypes, typeof(MwScavengerHook), "CommunityHook", "CommunityOrig");
             return c ?? FreezeSwap.Patch(typeof(Sims3.Gameplay.Opportunities.ScavengerOpportunity), "OnAdded", Type.EmptyTypes,
                                          typeof(MwScavengerHook), "AddedHook", "AddedOrig");
+        }
+
+        // the two seams first: without the FindSimForAssignment flag they are inert
+        static string ServiceSim()
+        {
+            string c = FreezeSwap.Patch(typeof(Service), "IsSimAssignedTask", new Type[] { typeof(SimDescription) }, typeof(MwServiceSimHook), "BusyHook", "BusyOrig")
+                    ?? FreezeSwap.Patch(typeof(Service), "CreateNewNPCForPool", new Type[] { typeof(Lot) }, typeof(MwServiceSimHook), "NewHook", "NewOrig");
+            return c ?? FreezeSwap.Patch(typeof(Service), "FindSimForAssignment", new Type[] { typeof(Lot) }, typeof(MwServiceSimHook), "FindHook", "FindOrig");
         }
 
         // the table when it separates slots, else null (EA's own pick)
@@ -425,6 +435,45 @@ namespace Atlas
             return PosOrig(lot);
         }
         public static Vector3 PosOrig(Lot lot) { return Vector3.Origin; }  // stub: receives EA's body
+    }
+
+    // H2 (services, virtual home): Service.CreateSim starts a service Sim that has a virtual home (an apartment or a
+    // virtual-resident lot: Household.FindSuitableServiceAndTownieAccomodations) at that lot's NPC door, elevator or road
+    // search instead of the job lot's, so it walks in from the home's slot. Service.FindSimForAssignment (the base body;
+    // GrimReaper, TimeTraveler and ResortMaintenance override it) first runs with the pool Sims whose virtual home is in
+    // another slot than the job lot counted as busy (IsSimAssignedTask) and no new pool NPC (CreateNewNPCForPool gives
+    // null): EA's filters, draw and preferred-Sim rule over the rest. Nothing left: EA's body as it is (lotPicksNone).
+    // ResortWorker (CreateSim ignores its virtual home), no lot, the world lot, one window: EA's body.
+    public class MwServiceSimHook
+    {
+        static MwSameSlotCore.Table sT;   // set only inside the first FindOrig call
+        static float sX, sZ;
+        public SimDescription FindHook(Lot lot)
+        {
+            MwSameSlotCore.Table t = lot != null && !lot.IsWorldLot && !((object)this is ResortWorker) ? MwLotPicks.Live() : null;
+            if (t == null || sT != null) return FindOrig(lot);
+            MwLotPicks.sPicks++;
+            Vector3 c = lot.GetCenterPosition();
+            SimDescription pick;
+            sT = t; sX = c.x; sZ = c.z;
+            try { pick = FindOrig(lot); }
+            finally { sT = null; }
+            if (pick != null) return pick;
+            MwLotPicks.sNone++;
+            return FindOrig(lot);
+        }
+        public SimDescription FindOrig(Lot lot) { return null; }  // stub: receives EA's body
+
+        public bool BusyHook(SimDescription sim)
+        {
+            Lot v = sT != null && sim != null ? sim.VirtualLotHome : null;
+            if (v != null && !MwLotPicks.Same(sT, sX, sZ, v)) return true;
+            return BusyOrig(sim);
+        }
+        public bool BusyOrig(SimDescription sim) { return false; }  // stub: receives EA's body
+
+        public SimDescription NewHook(Lot lot) { return sT != null ? null : NewOrig(lot); }
+        public SimDescription NewOrig(Lot lot) { return null; }  // stub: receives EA's body
     }
 
     // H3 (docs/049 §3.5, V-049-10): World.FindPlaceOnRoadOffScreen, the script wrapper of the native road search, returns the
