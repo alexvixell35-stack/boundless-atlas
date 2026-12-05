@@ -1430,7 +1430,7 @@ The player's own teleport target (`TeleportInteractionBase.GetTargetLot`, a lot 
 shape (§36): one item per station, the field `mDestination`, the nearest station as the target. EA lists them only in
 the future world (`GameUtils.IsFutureWorld()`, a travel world), so they are not hooked.
 
-Left of Q4': the routine machine and the tablet (their menus not read).
+Left of Q4': the routine machine and the tablet (their menus not read). Both read in §46.
 
 Boot line: `.., subway menus in, teleport mishap in`.
 
@@ -1628,3 +1628,43 @@ internal node's bits 3-23. The §16.1 row is now verified. The second half of it
 hold the routing lock) stays inferred, for the first masked game job.
 
 Doc only; no build.
+
+## 46. G-578 Q4': the Routine Machine's random community lot keeps to the actor's slot (2026-12-05)
+
+The two Q4' rows §37 left: the routine machine and the tablet. Both are Store objects in `Sims3StoreObjects.dll`, which
+the earlier type search did not cover.
+
+**Routine Machine** [verified, decompiled; callers by IL scan of all `Sims3*.dll`]. Its teleports are private sealed
+classes under `RoutineMachine`, each choosing a destination in `PreTeleport(out IGameObject, out Lot)`:
+
+| Class | Destination | Slot effect |
+|---|---|---|
+| `TeleportToShop` | `CarOwnable.ChooseStore` (the player's map-tag picker) | player pick: left |
+| `TeleportToGym` | the one gym, else `CarOwnable.ChooseLot` | player pick: left |
+| `TeleportToWorkOrSchool` | the Sim's own work or school | own place |
+| `TeleportToCommunityLot` | autonomous: `RandomUtil.GetRandomObjectFromList` over `CarOwnable.GetValidCommunityLots(Actor)`; else `ChooseLot` | **autonomous draw crosses slots** |
+| `TeleportToPointDestination` | the clicked point when the machine has `PerfectTeleportation` or the 85 % roll (`kChanceOfSuccessWhenTeleportAnywhereIncomplete`) holds; otherwise `locationSuccess` = false and a uniform draw over `GetValidCommunityLots(Actor)` | **the mishap crosses slots** |
+
+`GetValidCommunityLots(Sim)` is every community lot with a venue type, not the actor's current lot and not a hidden
+tomb, over `LotManager.AllLots`. Its other callers are the car's visit-community-lot menus and the reward Teleporter's
+`TeleportToCommunityLot`; each passes the list to `ChooseLot`, a player picker, so the list itself is not filtered.
+
+**Hook.** `MwRoutineHook` swaps both `PreTeleport` overrides (found by `GetNestedType`, non-public). Each runs EA's body
+first. `CommHook` acts only when the interaction is autonomous; `PointHook` only when `locationSuccess` (a private
+bool, read by `FieldInfo`) is false. With a live table, a picked lot outside the actor's slot (`Same` at the actor's
+position against the lot's centre) is replaced by a uniform draw over the valid lots in the slot, and the target lot
+is that lot's `LotCurrent`, as in EA's body. A pick inside the slot is kept, so over both draws each lot in the slot
+has probability 1/k (k = valid lots in the slot), the same as a vanilla town of that slot. No valid lot in the slot:
+EA's pick (`lotPicksNone`). One window: EA's body. Neither method yields; ts3fixes swaps neither (it lists
+`TeleportBase::ConfigureInteraction` only in a shadow census).
+
+**Tablet** [verified, decompiled]. `Sims3.Store.Objects.Tablet` has no lot draw: its only lot method is
+`GetBooksOnMyLot` (the reading menu, the actor's own lot). The tablet's travel row in docs/049 has no EA code behind it
+in this build.
+
+Q4' is now fully read: subway (§36), teleporter (§37), hover train (§37, future world only), routine machine and
+tablet (this section).
+
+Boot line: `.., teleport mishap in, routine machine in, ghost cap in, ..`.
+
+build pkg=ce478cba; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.

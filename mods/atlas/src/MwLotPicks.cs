@@ -33,6 +33,7 @@
 // G-578 Q6: the teen hangout is drawn in the active home's slot (MwHangoutHook).
 // G-578 Q4': the subway's travel menus list the stations of the actor's slot (MwSubwayHook).
 // G-578 Q4': a teleport gone wrong lands in the actor's slot (MwTeleportHook).
+// G-578 Q4': the Routine Machine's random community lot keeps to the actor's slot (MwRoutineHook).
 // G-578 Q5: the ghost cap counts the ghosts of the urn's slot (MwGhostCapHook).
 // G-578 Q5: the marine life cap counts the marine life of the spawner's slot (MwMarineCapHook).
 // G-578 Q1: each slot draws the day's hot spots and dead zones as a vanilla town would (MwHotSpotHook).
@@ -115,6 +116,7 @@ namespace Atlas
                 + ", subway menus " + In(SubwayMenus())
                 + ", teleport mishap " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Rewards.Teleporter), "TeleportToRandomLot",
                                                              new Type[] { typeof(Sim) }, typeof(MwTeleportHook), "RandHook", "RandOrig"))
+                + ", routine machine " + In(RoutineMachine())
                 + ", ghost cap " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Objects.Urnstone), "GhostsInWorld", new Type[] { typeof(bool) },
                                                        typeof(MwGhostCapHook), "CountHook", "CountOrig"))
                 + ", marine cap " + In(MarineCap())
@@ -124,6 +126,17 @@ namespace Atlas
         }
         public static void BootLate() { if (!sBooted) Boot(); }
         static string In(string refused) { return refused == null ? "in" : "REFUSED " + refused; }
+        // the two Routine Machine draws (private sealed nested classes); each hook stands alone
+        static string RoutineMachine()
+        {
+            Type m = typeof(Sims3.Store.Objects.RoutineMachine);
+            Type c = m.GetNestedType("TeleportToCommunityLot", BindingFlags.NonPublic), p = m.GetNestedType("TeleportToPointDestination", BindingFlags.NonPublic);
+            MwRoutineHook.sSuccess = p == null ? null : p.GetField("locationSuccess", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (c == null || MwRoutineHook.sSuccess == null || MwRoutineHook.sSuccess.FieldType != typeof(bool)) return "no Routine Machine teleports";
+            Type[] a = { typeof(IGameObject).MakeByRefType(), typeof(Lot).MakeByRefType() };
+            return FreezeSwap.Patch(c, "PreTeleport", a, typeof(MwRoutineHook), "CommHook", "CommOrig")
+                ?? FreezeSwap.Patch(p, "PreTeleport", a, typeof(MwRoutineHook), "PointHook", "PointOrig");
+        }
         // Create first: a Create hook without the schedule flag is inert, a flag without the Create hook does nothing
         static string Protest()
         {
@@ -627,6 +640,49 @@ namespace Atlas
             return first;
         }
         public Vector3 RandOrig(Sim actor) { return Vector3.Invalid; }  // stub: receives EA's body
+    }
+
+    // G-578 Q4' (docs/049 §3.5, travel destinations): the Store Routine Machine draws a community lot uniformly over
+    // CarOwnable.GetValidCommunityLots(actor) in two places: TeleportToCommunityLot.PreTeleport when autonomous (the
+    // player's own pick, ChooseLot, is left as it is) and TeleportToPointDestination.PreTeleport when the teleport goes
+    // wrong (locationSuccess false: not upgraded and the success roll failed). With slots that is a jump into another
+    // slot. With a live table a pick outside the actor's slot is drawn again over the valid lots in the slot, so the draw
+    // stays uniform over the slot; none in the slot keeps EA's pick (lotPicksNone). One window: EA's pick.
+    public class MwRoutineHook
+    {
+        internal static FieldInfo sSuccess;   // TeleportToPointDestination.locationSuccess, private
+        public bool CommHook(out IGameObject destinationObject, out Lot targetLot)
+        {
+            bool ok = CommOrig(out destinationObject, out targetLot);
+            Sims3.Gameplay.Interactions.InteractionInstance ii = (Sims3.Gameplay.Interactions.InteractionInstance)(object)this;
+            if (ok && ii.Autonomous) InSlot(ii.InstanceActor, ref destinationObject, ref targetLot);
+            return ok;
+        }
+        public bool PointHook(out IGameObject destinationObject, out Lot targetLot)
+        {
+            bool ok = PointOrig(out destinationObject, out targetLot);
+            if (ok && !(bool)sSuccess.GetValue(this))
+                InSlot(((Sims3.Gameplay.Interactions.InteractionInstance)(object)this).InstanceActor, ref destinationObject, ref targetLot);
+            return ok;
+        }
+        static void InSlot(Sim actor, ref IGameObject destination, ref Lot lot)
+        {
+            Lot pick = destination as Lot;
+            MwSameSlotCore.Table t = actor != null && pick != null ? MwLotPicks.Live() : null;
+            if (t == null) return;
+            MwLotPicks.sPicks++;
+            Vector3 a = actor.Position;
+            if (MwLotPicks.Same(t, a.x, a.z, pick)) return;
+            List<Lot> inSlot = new List<Lot>();
+            foreach (Lot l in Sims3.Gameplay.Objects.Vehicles.CarOwnable.GetValidCommunityLots(actor))
+                if (l != null && MwLotPicks.Same(t, a.x, a.z, l)) inSlot.Add(l);
+            if (inSlot.Count == 0) { MwLotPicks.sNone++; return; }
+            pick = RandomUtil.GetRandomObjectFromList(inSlot);
+            destination = pick;
+            lot = pick.LotCurrent;
+        }
+        public bool CommOrig(out IGameObject destinationObject, out Lot targetLot) { destinationObject = null; targetLot = null; return false; }  // stub: receives EA's body
+        public bool PointOrig(out IGameObject destinationObject, out Lot targetLot) { destinationObject = null; targetLot = null; return false; }  // stub: receives EA's body
     }
 
     // G-578 Q5 (docs/049 §3.5, object caps): Urnstone.GhostsInWorld counts the ghosts among every instantiated Sim, and its
