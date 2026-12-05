@@ -467,6 +467,8 @@ New log lines (2): `UH-1 mask: slot N, tree ..` per tree at the gate, and `UH-1 
 
 ### 15.4 Still open (the arm gate keeps `-95` until 1 to 4 are in)
 
+Item 1 was built in the fifth step (§16); the list as it stands now is §16.5.
+
 1. **The apply half of the tree step.** Make a missing depth d - 1 parent (and the nodes above it) with EA's node
    maker on the split path, `0x628B70` [inferred name; its arguments and allocator are not read], and collapse a
    parent left empty as EA's insert does (the release `0x664CE0`). Then the two refusals `mw-tree-parent-missing` and
@@ -507,3 +509,154 @@ Run at the code head `fd14afd` with `S3M_ROOT` = an s3 checkout at `afda8177`. T
 None new can run: no part of the grid can be armed. M1 to M5 of §10 stand on this head, with the lines of §14.6;
 add: no `UH-1 mask` line in M1 and M2. When `-95` goes: a slot's slide on a world with `WorldLotTree=1`, the
 `UH-1 mask:` line per tree with its counts, then a route across the slot (item 6 of §15.4).
+
+## 16. Fifth step (2026-12-05, later): the world-lot tree step, the apply half
+
+Item 1 of §15.4, one commit on `06e8960`: `691e37d`, not pushed. Still build only; the game was not started. The arm
+gate is unchanged (`-95`). EA's node maker and the way EA takes an emptied node out were read in the binary; the two
+refusals `mw-tree-parent-missing` and `mw-tree-parent-emptied` are gone wherever EA's two calls are found.
+
+### 16.1 Read in the binary
+
+`TS3W.exe` Steam 1.67 (the installed copy, 14 510 400 bytes), capstone, 2026-12-05. No Ghidra instance was running
+(the bridge answered with none), and none was started beside the running game test. **[verified]** = the bytes were
+disassembled and read here; **[inferred]** as marked. The image is the Steam 1.67 one: `tools/shape-rows-check.ts`
+passes on it with the nine new rows (210 rows, 0 off). No fake-world run can settle these: EA's pool exists only in
+the game (§16.7).
+
+| What | Read | Mark |
+|---|---|---|
+| Node maker `0x628B70` | One stack argument, where the node goes (`ret 4`); `this` is not read (EA passes the planner `[tree+0x20]`). Takes 0x1C bytes from `0x667990`, sets vtable `0xFEC0C0`, `+0x04` = kind 1 with every other bit below the count clear, count `+0x07` = 1 at return, parent `+0x08` = 0, four children 0. Two callers: the split in the insert (`0x6655BD`) and the tree's load from a stream (`0x6650E0`, in `0x665090`) | verified |
+| Its allocator `0x667990`, free `0x6679D0` | A pool of fixed blocks, object `[0x11CF430]`, free list head at `+0x10`: take pops the head (and grows the pool through `0x4E42F0` when it is empty), free pushes. The size argument is not read. One caller each (the maker; the node's `0x628A40`): internal nodes have this pool to themselves. No count of blocks in either | verified |
+| A leaf | Made by `0x627470`: 0x14 bytes from `0x667920`, another allocator | verified call, its body not read |
+| Child setter `0x668BC0` | thiscall on the parent, (k, child): an internal child gets `+0x08` = the parent; an internal old child gets `+0x08` = 0; when they differ the child's count goes up, the slot is written, the old child's count goes down and at 0 its vtable slot 0 runs with 1. Nine callers | verified |
+| Release `0x664CE0` | thiscall on a slot: empties it, takes the node's count down, at 0 sets it to 1 and calls vtable slot 0 with 1 = `0x628A40`: destructor `0x668B70` (releases the four children it finds), then the pool free | verified |
+| How EA takes an emptied node out | Insert `0x6653A0`: after the four recursive inserts into an internal node, when none stored and its four children are 0 (`0x66571D`): child setter (k, 0) on the cursor's parent, or root `[tree+0x24]` = 0; then `0x625560` and the release. Remove `0x666010`: the same when the four child cursors are empty after the recursion (`0x666237`); an emptied leaf leaves its slot the same way (`0x66614A`). `0x6657E0` merges four leaf children into one leaf. So no internal node without a child is left | verified |
+| Parent links | The maker leaves 0; the split writes the cursor's parent (`0x6655CF`) and the child setter writes it again. The root's stays 0 (the root is assigned by `0x664330`, a counted pointer store: the new node's count up, the old one's down and released at 0) | verified |
+| Counts | None of nodes: the insert reads the tree's `+0x20` (planner), `+0x24` (root) and `+0x40` (levels) only. Of the two planner calls made when a node goes, `0x625560` empties the children of an internal node through the child setter, and `0xB9C560` is an empty function (`ret 4`) | verified |
+| Levels | The insert does not split at depth `[tree+0x40]` - 1 (`0x665463`) | verified |
+| `+0x04` bits 3-23 of an internal node | 0 from the maker; a loaded tree takes the low 24 bits from the stream (`0x6651AD`). The test `0x667960` has three callers, each reads the kind first: `0x66ACA1` and `0x669D59` skip an internal node; `0x66B76E` compares the kind with a register whose value was not traced | verified, bar the third caller |
+| Who holds the routing lock | EA's deferred inserts and removes run inside the pin / unpin flush, which the gate calls under `world+0x918`. That every user of the node pool holds it | inferred: not every caller was read; settle with the first game job (§16.7) |
+| The count of a node in the tree | 1 after the flush (its parent's). A higher count only delays the free, as in EA's release | inferred |
+| Cached search cells | EA's own collapse frees a node with no call to a cache (`0xB9C560` is empty). That no cached cell keeps the pointer of a freed node | inferred; item 6 of §15.4 stands |
+
+Corrected with this: docs/049 §6.1 (`0x628B70` was "inferred name") and docs/022 §8.7.8 item 1 (it named the release
+`0x664CE0` as the node constructor).
+
+### 16.2 Built
+
+- **`mwm::TreePlan` takes a maker and two node lists** (`mwmaskcore.h`). Without them it is the dry plan of §15: no
+  node is made, the two cases are counted and refuse. With them: on the way down to a parent that does not exist,
+  each missing node is asked from the maker once (a node made for one parent serves the next one under it) and gets
+  two planned values, the slot above it (0 to the node) and its parent link (0 to the node above). After every make,
+  each parent the step leaves without a child is taken out by two planned values (its slot to 0, its parent link to
+  0), and so is each node above it left with none. A node that gets a made child stays; an empty node the step did
+  not touch stays. Refused still: a maker that gives none (`mw-tree-parent-missing`), a made node that is not EA's
+  fresh one or an emptied node whose parent link is not the node above it (`mw-tree-shape`), a root left empty
+  (`mw-tree-parent-emptied`: the root's slot is the tree's; no step can reach it while a leaving subtree refuses).
+- **`UhTreeMask`** runs the dry plan first, so a step refused for an edge, a leaving subtree or a high entry makes no
+  node. Only a step that needs a node runs the whole plan, with EA's maker, under the routing lock. A tree whose
+  levels `+0x40` leave no room above the 256 m cells is `mw-tree-shape`.
+- **Who owns a node outside the tree: the run.** `UhApply` and `UhUndo` keep which values stand. At the run's end
+  (`UhTreeEnd`, in `UhFree`, and at a refused gate) the nodes outside the tree go back to EA's pool through EA's
+  release, under the routing lock: the made ones when the gate's values stand (refused, rolled back, or a round trip
+  that came home), newest first, so the pool's free list is as it was; the ones taken out when the step's values
+  stand. Only a node that stands alone goes (not in its slot, no parent link, no child); any other, and every one
+  when the lock is not taken, stays allocated and is counted.
+- **EA's two calls are checked on their own** (`kUhNodeSite`, nine sites, read only with `WorldLotTree=1`). A
+  differing byte leaves them unset: every UH part stays as it is, and a step that needs a node is refused by the two
+  old names.
+
+New log lines (4): `UH-1 mask: tree ..: nodes made ..` per tree that needs one, `UH-1 mask: the run ends on ..` when
+nodes go back, `UH-1 mask nodes at ..` at world quit, `UH-1 mask: EA's node maker and release are not used ..` at boot
+on a mismatch. None is written without a mask for part of the grid, bar the last.
+
+### 16.3 Found on the way
+
+- **The 400 random trees were not the same trees in every build.** The generator of `fd14afd` drew two random
+  numbers in one expression (the tree's offset, twice) and two in one argument list (the step). C++ fixes no order
+  for either, and the compiler changed the step's order when `TreePlan` grew (run 8 of the 400: step (-1, 1) at
+  `fd14afd`, (1, -1) after, the same tree geometry): the dry plan's refusals went from 61 to make and 20 left empty
+  to 39 and 20 with no change to the plan. Each draw now has its own declarator. The counts of §15.3 were of one
+  such order. Looked for the same in every random test of `native/atlas` (`test-*`, the `rebase-*-check.inl`
+  files): the other lines with two draws use declarators, statements or braced lists, which are ordered. No other
+  place.
+- The release's place in the split: `0x664CE0` runs before the maker, on the slot the maker then fills (docs/049
+  said "the call before it" of the maker).
+
+### 16.4 Proof
+
+- **Nothing armed, or the whole grid.** As §15.3: every line of the step sits behind `MkPart()`. The run-state
+  fields and `UhTreeEnd` do nothing without a node. Run 5 passes (1141 of 1141, five runs). The one difference with
+  `WorldLotTree=1`: nine sites (68 bytes) are read at boot, and nothing is logged when they match.
+- **Pure core**: `test-mwmask` 97 checks (was 80), 95 / 95 mutants (was 78): 17 new on the make and the collapse.
+  Directed two-slot cases: a parent made and one taken out in one step, a missing node of 1024 m made once for two
+  parents with the node above two emptied parents taken out after them, a node that loses a parent and gets a made
+  one, an untouched empty node, no node to be had, a node that is not fresh, lists too short, a refused step that
+  makes none. The 400 random trees: 154 steps move something and all of them go (the dry plan refuses 66 of them:
+  52 for a parent to make, 14 for one left empty); 102 nodes made, 90 taken out. Each step is checked cell by cell
+  as before, and: no internal node above the 256 m level is left without a child, each points at the node above it,
+  each node taken out stands alone, and the values written back leave the scene's bytes as before and every made
+  node fresh.
+- **Glue** (asi self-check, 9 new checks: 1132 to 1141), the two-slot fake with a fake maker and release: without
+  the two calls the two old names; a parent made (8 values), forward, verify, rollback, the made node given back at
+  the run's end on the gate's values and kept on the step's; a parent left empty out of its slot, back by the
+  rollback, given back only on the step's values; a step refused after the maker ran gives its node back at once.
+  Glue mutants built by hand: three mutations in two copies of `native/atlas`, each failed checks written for it.
+  Build F: `UhTreeEnd` reading the wrong way round which values stand, and the give-back of a refused step removed
+  (5 checks in each run, among them the two run-end checks of the made node and the refused step's). Build G:
+  `UhApply` not recording that the step's values stand (2 checks: the emptied parent is not given back at the run's
+  end; the check after it counts the same releases).
+- **Not covered by a check**: the lock not taken (the nodes stay allocated, counted), the test that a node stands
+  alone before it goes back (no check builds a node that does not), and the give-back at a gate refused by a later
+  tree or pass (in the checks `UhFree` follows at once and does the same).
+
+### 16.5 Still open (the arm gate keeps `-95` until 1 to 4 are in)
+
+1. **EA's two calls in the game.** They were read, not run: the self-checks use fakes, because EA's pool exists only
+   in the game. The first masked job must show a step with `nodes made` and one with nodes taken out, a route
+   across the slot after each, and world quit without a `left allocated` count.
+2. Entries above the 256 m level (`mw-tree-high-entries`), as §15.4 item 2.
+3. The script half (§15.4 item 3) and
+4. the guard (§15.4 item 4), unchanged.
+5. UH-3's three chunk range nets against the slot's chunk rectangle (§15.2).
+6. Cached search cells (§15.4 item 6). New: the step now frees nodes, as EA's own collapse does without a cache
+   call [verified]; the route across the slot of item 1 settles it.
+7. Not read for the mask (§14.4 item 4), `SeamRestore` (item 5), `Session` on a fake world (item 6).
+8. `uh2-fp-shared` for a shared footprint of any slot (§15.4 item 8).
+9. The third caller of the node test `0x667960` (`0x66B76E`), and whether every user of the node pool holds the
+   routing lock (§16.1).
+
+### 16.6 Gates of this step
+
+Run on the working tree that became the code head `691e37d`, with `S3M_ROOT` = an s3 checkout at `afda8177`. The
+game was not started. After the last commit both halves were built again and the rebase self-check run on that
+build; read the commit field from the start line, do not copy it from here.
+
+| Gate | Result |
+|---|---|
+| native `native/atlas/build.cmd` (/W4 /WX), managed `node tools/build-mod.ts` | built |
+| `tools/selftest/*` (25 with a `run.ts`, and `readable`) | all PASS (26 exit 0); mwmask 97 checks and 95 / 95 mutants; the others as before (multiwindow 152 and 55 / 55, slidepark 54 and 13 / 13, readable 9) |
+| `native/atlas/test-*` (8) | PASS (mwmask 97, longroute 121; `S3M_ROOT` set) |
+| asi rebase self-check | PASS 1141 (was 1132), five runs |
+| asi meta scope | PASS, 15 self-checks, 1473 guarded globals (was 1453: four counters in five runs), 0 leaks |
+| asi multi-window | PASS 18 + isolate 24 |
+| `icall-guard-check`, `selfcheck-standdown-check` (11 sites), `swap-target-check` (1043 targets) | PASS |
+| `shape-rows-check` on the installed Steam 1.67 image (read only) | PASS, 210 rows, 0 off (the nine new rows among them) |
+| `log-formats diff` against `06e8960` | +4 added (§16.2), 0 removed, 0 changed |
+| queue rules | 2080 scanned, 0 break |
+
+Not run: the terrainopt oracle (it needs a game copy in `S3M_ROOT`).
+
+### 16.7 Game jobs
+
+None new can run: no part of the grid can be armed. M1 to M5 of §10 stand on this head with the lines of §14.6 and
+§15.6; add for M1 and M2: no `UH-1 mask` line of any kind (with `WorldLotTree=1` the nine sites match silently).
+When `-95` goes, on a world with `WorldLotTree=1` (item 1 of §16.5):
+
+| Job | Expected lines | Pass |
+|---|---|---|
+| a slot's one-way slide whose step needs a parent | `UH-1 mask: tree ..: nodes made with EA's maker N, ..` with N > 0, then the slide's lines | the slide passes; a route across the slot after it; no `the run ends on the gate's values` line |
+| the same as a round trip | the same, then `UH-1 mask: the run ends on the gate's values: N of N tree nodes made go back to EA's pool` | no `WARN` |
+| a slot's one-way slide that leaves a parent empty | `.. nodes the step leaves empty and takes out M` with M > 0, then `UH-1 mask: the run ends on the step's values: M of M tree nodes taken out go back to EA's pool` | no `WARN`; a route across the slot after it |
+| world quit after them | `UH-1 mask nodes at world quit: made .., taken out .., given back .., left allocated 0` | `left allocated 0` |
