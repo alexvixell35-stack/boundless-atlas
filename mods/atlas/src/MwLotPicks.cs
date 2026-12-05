@@ -28,6 +28,7 @@
 // active career's job house lots (Occupation.TryGetCandidateResidentialLots) keep to the owner's home slot (MwJobLotsHook);
 // scavenger items (ScavengerOpportunity.OnAdded) land near community lots of the Sim's home slot (MwScavengerHook).
 // H3: footpath and sidewalk road-search points (World.FindPlaceOnRoadOffScreen) keep to the search centre's slot (MwRoadHook).
+// H2: a spawn with no lot (Service.GetPositionInRandomLot(null)) draws its lot from the active home's slot (MwRandomLotHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -97,7 +98,9 @@ namespace Atlas
                 + ", road search " + In(FreezeSwap.Patch(typeof(Sims3.SimIFace.World), "FindPlaceOnRoadOffScreen",
                                         new Type[] { typeof(IScriptProxy), typeof(Vector3), typeof(FindPlaceOnRoadOption), typeof(float),
                                                      typeof(Vector3[]).MakeByRefType(), typeof(Quaternion[]).MakeByRefType() },
-                                        typeof(MwRoadHook), "RoadHook", "RoadOrig"));
+                                        typeof(MwRoadHook), "RoadHook", "RoadOrig"))
+                + ", null-lot spawn " + In(FreezeSwap.Patch(typeof(Service), "GetPositionInRandomLot", new Type[] { typeof(Lot) },
+                                                            typeof(MwRandomLotHook), "PosHook", "PosOrig"));
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -397,6 +400,31 @@ namespace Atlas
             return all;
         }
         public static List<Lot> CommunityOrig() { return null; }  // stub: receives EA's body
+    }
+
+    // H2 (services and visitors, null lot): Service.GetPositionInRandomLot(null) draws a lot over the whole world but
+    // searches the road around (0, 0, 0) (EA bug: the drawn lot only feeds its FindPlaceOutsideLot fallback). No caller
+    // passes a literal null; the lot is null when a caller's home or LotManager.GetFarthestLot gives none. With a live
+    // table, EA's body runs with a lot drawn uniformly among the non-world lots whose centre is in the active household
+    // home's slot, so the search centres on that lot's entry. No active home or no such lot: EA's body (lotPicksNone).
+    public static class MwRandomLotHook
+    {
+        public static Vector3 PosHook(Lot lot)
+        {
+            MwSameSlotCore.Table t = lot == null ? MwLotPicks.Live() : null;
+            Household h = t != null ? Household.ActiveHousehold : null;
+            Lot home = h != null ? h.LotHome : null;
+            if (home == null) return PosOrig(lot);
+            MwLotPicks.sPicks++;
+            Vector3 c = home.GetCenterPosition();
+            List<Lot> inSlot = new List<Lot>();
+            foreach (Lot l in LotManager.AllLots)
+                if (l != null && !l.IsWorldLot && MwLotPicks.Same(t, c.x, c.z, l)) inSlot.Add(l);
+            if (inSlot.Count > 0) return PosOrig(RandomUtil.GetRandomObjectFromList(inSlot));
+            MwLotPicks.sNone++;
+            return PosOrig(lot);
+        }
+        public static Vector3 PosOrig(Lot lot) { return Vector3.Origin; }  // stub: receives EA's body
     }
 
     // H3 (docs/049 §3.5, V-049-10): World.FindPlaceOnRoadOffScreen, the script wrapper of the native road search, returns the

@@ -1297,3 +1297,31 @@ in a multi-window world it always spawns in that lot's slot.
 Boot line: `.., scavenger lots in, road search in`.
 
 build pkg=c9b73aa8; icall-guard, swap-target-check PASS; not run in a game.
+
+## 33. MW-10 H2: a spawn with no lot draws its lot from the active home's slot (2026-12-05)
+
+docs/049 §3.5 row "Services, null lot". EA's `Service.GetPositionInRandomLot(null)` draws a lot from
+`LotManager.AllLots`, but the road search runs around (0, 0, 0): the drawn lot only feeds the `FindPlaceOutsideLot`
+fallback (an EA bug). With H3 the search keeps to the slot that holds (0, 0, 0), or to no slot.
+
+**Who passes null** [verified: IL scan with a new `ldnull` mark in gscan; read]. No caller of
+`GetPositionInRandomLot` (12) or `InstantiateOffScreen` (24) passes a literal null. The lot is null when a caller's
+own lot is null: a Sim with no home (`LotHome`), or `LotManager.GetFarthestLot` giving none (passport return, alien
+abduction and visits; H1's farthest hook keeps that pick in the slot when it gives one). So this path is rare.
+
+**Hook.** `MwRandomLotHook` swaps `Service.GetPositionInRandomLot(Lot)` (static; ts3fixes swaps `Service::CreateSim`,
+not this method). With a null lot and a live table, EA's body runs with a lot drawn uniformly among the non-world lots
+whose centre is in the active household home's slot. The road search then centres on that lot's entry, and EA's
+fallbacks (200 m ring, `FindPlaceOutsideLot`, the entry point) all use that lot. No active household home, or no lot in
+its slot: EA's body with null (`lotPicksNone`). A lot given, or one window: EA's body.
+
+Left of H2: the virtual home swap in `CreateSim` (`FindSimForAssignment`).
+
+Boot line: `.., road search in, null-lot spawn in`.
+
+Also checked (§7 of g695-lots-1204, "PAGE_READWRITE uses not audited"): the three `VirtualProtect(..., PAGE_READWRITE)`
+calls in `native/atlas` change only non-executable pages. `atlas.cpp` physics root `0xFEFBCC` and `born.inl`
+`kBornSlot` `0x106528C` are in TS3W.exe `.rdata` (R--); `rebase-rddirty.inl` `IatSet` writes ts3native's IAT, which
+is in its `.rdata` (R--). The other 17 lines allocate new memory. No change needed.
+
+build pkg=8146ec63; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
