@@ -44,6 +44,20 @@ namespace Atlas
             return 0;
         }
 
+        // H1 pick order (MwLotPicks): indices by distance, nearest first or farthest first, equal distances in list order
+        // (EA's strict compare keeps the first of equals)
+        public static int[] Order(float[] d, bool farthest)
+        {
+            int[] ix = new int[d.Length];
+            for (int i = 0; i < ix.Length; i++) ix[i] = i;
+            Array.Sort(ix, delegate(int a, int b)
+            {
+                int c = d[a].CompareTo(d[b]);
+                if (farthest) c = -c;
+                return c != 0 ? c : a.CompareTo(b);
+            });
+            return ix;
+        }
         public static bool InSameSlot(Table t, float ax, float az, float bx, float bz)
         {
             if (t == null || t.N < 2 || !t.Moved) return true;

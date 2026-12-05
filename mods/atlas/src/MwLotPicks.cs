@@ -1,0 +1,113 @@
+// MW-10 H1, first piece (docs/049 §3.5, LotManager picks): LotManager.GetNearestLot(Vector3, List<Lot>, bool) and
+// GetFarthestLot(Lot, Sim, bool), the bodies every shorter overload calls, take only lots in the reference's slot.
+// Farthest lot has 22 callers (abduction, travel, boarding school, police drive-off) and in a multi-window world picks a
+// lot of another slot almost every time; nearest lot (12 callers) does when its own slot has none closer in EA space.
+// [MultiWindow] SameSlot=1 (default 0) installs both swaps at script load. They pick as EA does, by calling EA's body,
+// while MultiWindowSlots has no table, fewer than two slots, or no masked slide has moved content (MwSameSlotCore rules),
+// so a one-window town is unchanged. Otherwise the same loop as EA's runs over the lots for which
+// MwSameSlotCore.InSameSlot(reference, lot centre) holds (a lot belongs to the slot of its centre, as the pager says).
+// shortcut: with no candidate in the reference's slot EA's own pick is returned (another slot, as today); give these
+// callers the Atlas distance of docs/046 LR-4 once the long-route graph is in game.
+// Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
+using System;
+using System.Collections.Generic;
+using Sims3.Gameplay.Actors;
+using Sims3.Gameplay.Core;
+using Sims3.Gameplay.Routing;
+using Sims3.SimIFace;
+
+namespace Atlas
+{
+    public static class MwLotPicks
+    {
+        static bool sBooted;
+        internal static string sState = "not booted";
+        internal static int sPicks, sNone;   // picks made with the slot filter; of them, no lot in the slot (EA's pick kept)
+
+        public static void Boot()
+        {
+            if (sBooted) return;
+            if (!AtlasNative.Decided("mwpicks", AtlasNative.kMultiWindow, BootLate)) return;   // not known yet (docs/031 §16.2): retried
+            if (!AtlasNative.Has(AtlasNative.kMultiWindow)) { sBooted = true; return; }       // never call a missing internal call
+            int on;
+            try { on = MultiWindowNative.Switch("SameSlot"); } catch (Exception) { return; }
+            sBooted = true;
+            if (on != 1) { sState = "off"; return; }
+            string a = FreezeSwap.Patch(typeof(LotManager), "GetNearestLot", new Type[] { typeof(Vector3), typeof(List<Lot>), typeof(bool) },
+                                        typeof(MwLotPicksHook), "NearestHook", "NearestOrig");
+            string b = FreezeSwap.Patch(typeof(LotManager), "GetFarthestLot", new Type[] { typeof(Lot), typeof(Sim), typeof(bool) },
+                                        typeof(MwLotPicksHook), "FarthestHook", "FarthestOrig");
+            sState = "nearest " + In(a) + ", farthest " + In(b);
+            AtlasNative.Say("atlas:mw picks hooks " + sState);
+        }
+        public static void BootLate() { if (!sBooted) Boot(); }
+        static string In(string refused) { return refused == null ? "in" : "REFUSED " + refused; }
+
+        // the table when it separates slots, else null (EA's own pick)
+        internal static MwSameSlotCore.Table Live()
+        {
+            MwSameSlotCore.Table t = MultiWindowSlots.sTable;
+            return t != null && t.N >= 2 && t.Moved ? t : null;
+        }
+        internal static bool Same(MwSameSlotCore.Table t, float ax, float az, Lot l)
+        {
+            Vector3 c = l.GetCenterPosition();
+            return MwSameSlotCore.InSameSlot(t, ax, az, c.x, c.z);
+        }
+    }
+
+    public static class MwLotPicksHook
+    {
+        // EA's answer over the slot's lots: the nearest that passes, first in EA's order on a tie. The street-parking test
+        // (up to ten ArePointsConnectedByLand calls a lot, s3 docs/677) runs from the nearest out, as s3's nearestlotlazy does
+        public static Lot NearestHook(Vector3 point, List<Lot> ignoreList, bool requireStreetParking)
+        {
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            if (t == null) return NearestOrig(point, ignoreList, requireStreetParking);
+            MwLotPicks.sPicks++;
+            List<Lot> lots = new List<Lot>();
+            List<float> ds = new List<float>();
+            foreach (Lot l in LotManager.AllLotsWithoutCommonExceptions)
+            {
+                if (l.IsWorldLot || (ignoreList != null && ignoreList.Contains(l)) || !MwLotPicks.Same(t, point.x, point.z, l)) continue;
+                float d = (point - l.Position).LengthSqr();
+                if (!float.IsNaN(d)) { lots.Add(l); ds.Add(d); }   // EA's compares never take a NaN
+            }
+            int[] order = MwSameSlotCore.Order(ds.ToArray(), false);
+            foreach (int i in order)
+                if (!requireStreetParking || lots[i].HasValidStreetParking()) return lots[i];
+            MwLotPicks.sNone++;
+            return NearestOrig(point, ignoreList, requireStreetParking);
+        }
+        public static Lot NearestOrig(Vector3 point, List<Lot> ignoreList, bool requireStreetParking) { return null; }  // stub: receives EA's body
+
+        // EA's loop keeps the farthest lot whose plan succeeds (a plan is tried only on a lot farther than the best so far),
+        // so its answer is the farthest routable lot: the same here over the slot's lots, plans tried from the farthest in
+        // (as s3's farthestsorted), first in EA's order on a tie
+        public static Lot FarthestHook(Lot inputLot, Sim actor, bool bSimCanRoute)
+        {
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            if (t == null || inputLot == null || inputLot.IsWorldLot) return FarthestOrig(inputLot, actor, bSimCanRoute);
+            MwLotPicks.sPicks++;
+            Vector3 c = inputLot.GetCenterPosition();
+            List<Lot> lots = new List<Lot>();
+            List<float> ds = new List<float>();
+            foreach (Lot l in LotManager.AllLotsWithoutCommonExceptions)
+            {
+                if (l == inputLot || !MwLotPicks.Same(t, c.x, c.z, l)) continue;
+                float d = (inputLot.Position - l.Position).LengthSqr();
+                if (!float.IsNaN(d)) { lots.Add(l); ds.Add(d); }
+            }
+            int[] order = MwSameSlotCore.Order(ds.ToArray(), true);
+            foreach (int i in order)
+            {
+                if (actor == null || !bSimCanRoute) return lots[i];
+                Route route = actor.CreateRoute();
+                if (lots[i].PlanToLot(route).Succeeded()) return lots[i];
+            }
+            MwLotPicks.sNone++;
+            return FarthestOrig(inputLot, actor, bSimCanRoute);
+        }
+        public static Lot FarthestOrig(Lot inputLot, Sim actor, bool bSimCanRoute) { return null; }  // stub: receives EA's body
+    }
+}

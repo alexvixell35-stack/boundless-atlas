@@ -966,3 +966,41 @@ rule F5 as before). The result is EA's own no-path result. Off unless both `[Lon
 
 Not run in a game. What a run answers: `atlas:mw sameslot guard table 2 slots` after a masked slide, and
 `lrOtherSlot` above 0 with no refused household plan (`far goal refused` lines name NPC followers only).
+
+## 21. MW-10 H1, first piece: the nearest and farthest lot keep to the slot (2026-12-05)
+
+docs/049 §3.5 lists the LotManager picks as H1. The two with the most callers that leak to another slot are hooked:
+
+| EA method (the body every shorter overload calls) | Callers | Leak |
+|---|---|---|
+| `LotManager.GetFarthestLot(Lot, Sim, bool)` | 22 (abduction, travel, boarding school, police drive-off) | almost always another slot |
+| `LotManager.GetNearestLot(Vector3, List<Lot>, bool)` | 12 | when the slot has no lot closer in EA space |
+
+`MwLotPicks.cs`: `[MultiWindow] SameSlot=1` (default 0) installs both swaps at script load (`FreezeSwap`, the
+ts3fixes mechanism). While `MultiWindowSlots` has no table, fewer than two slots, or no masked slide has moved
+content, each hook calls EA's body unchanged, so a one-window town is unchanged. Otherwise:
+
+- Candidates are EA's (`AllLotsWithoutCommonExceptions`, the same tests), restricted to lots whose centre is in the
+  reference's slot by `MwSameSlotCore.InSameSlot` (the reference is the point, or the input lot's centre).
+- The answer is EA's over those lots: the nearest that passes, or the farthest routable one, the first in EA's order
+  on a tie. The expensive test runs from the best end (`MwSameSlotCore.Order`): street parking from the nearest out
+  (as s3's `nearestlotlazy`), route plans from the farthest in (as s3's `farthestsorted`). EA's farthest loop only
+  plans a lot farther than its best so far, so its answer is the farthest routable lot: the same result.
+- With no lot in the slot, EA's pick is returned (another slot, as today). shortcut, noted in the file: those callers
+  need the Atlas distance of docs/046 LR-4.
+- Counted on the world-quit line: `atlas:mw sameslot quit .. lotPicks=N lotPicksNone=M (picks hooks nearest in,
+  farthest in)`; `atlas:mw picks hooks ..` at boot names a refused swap.
+
+**Chain with s3.** ts3fixes swaps both methods (`NearestLot.cs` nearestlotlazy, `CandidateLoops.cs` farthestsorted).
+Whichever mod swaps last runs first. With Atlas outside, ts3fixes' bodies answer while no slot has moved. With
+ts3fixes outside and its switch on, its body answers and does not call ours: the slot filter is bypassed. Not
+read in a game yet.
+
+| Check | Result |
+|---|---|
+| `tools/selftest/multiwindow` | 182 checks (was 181), 91 / 91 mutants (two new: farthest order, ties) |
+| `tools/icall-guard-check.ts` | PASS |
+| build | `atlas.package` pkg=848cb420 |
+
+Not run in a game. A run answers: `atlas:mw picks hooks nearest in, farthest in` at boot, and `lotPicks` above 0
+once a masked slide has moved a slot.

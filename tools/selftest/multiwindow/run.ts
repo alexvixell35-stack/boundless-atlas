@@ -81,6 +81,8 @@ const mutants: [string, string, string, string][] = [
   ['MwSameSlotCore.cs', 'if (float.IsNaN(ax) || float.IsNaN(az) || float.IsNaN(bx) || float.IsNaN(bz)) return true;', '', 'an unknown position is filtered'],
   ['MwSameSlotCore.cs', 'if (a && b) return true;', 'if (a || b) return true;', 'a slot sees outside itself'],
   ['MwSameSlotCore.cs', 'return !any;', 'return false;', 'points outside every slot are separated'],
+  ['MwSameSlotCore.cs', 'if (farthest) c = -c;', '', 'H1 order: farthest picks the nearest'],
+  ['MwSameSlotCore.cs', 'return c != 0 ? c : a.CompareTo(b);', 'return c != 0 ? c : b.CompareTo(a);', 'H1 order: equal distances not in list order'],
   ['MwSameSlotCore.cs', 'any |= a || b;', '', 'a slot sees the space outside the windows'],
   ['MwSameSlotCore.cs', 'mE = new Entry[n]; Array.Copy(e, mE, n);', 'mE = e;', 'the table follows the caller\'s buffer'],
   ['MwSameSlotCore.cs', 'return x >= X0 && x < X1 && z >= Z0 && z < Z1;', 'return x >= X0 && x <= X1 && z >= Z0 && z <= Z1;', 'closed rectangle'],

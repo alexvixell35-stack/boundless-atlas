@@ -13,6 +13,9 @@ static partial class MwTest
 
     static void SameSlotTests()
     {
+        Chk(string.Join(",", Array.ConvertAll(MwSameSlotCore.Order(new float[] { 3, 1, 2, 1 }, false), delegate(int i) { return i.ToString(); })) == "1,3,2,0"
+            && string.Join(",", Array.ConvertAll(MwSameSlotCore.Order(new float[] { 3, 1, 3, 2 }, true), delegate(int i) { return i.ToString(); })) == "0,2,3,1"
+            && MwSameSlotCore.Order(new float[0], true).Length == 0, "sameslot H1 order: nearest and farthest first, equal distances in list order");
         MwSameSlotCore.Table one = ST(1000, 1000, 2000, 2000), two = ST(1000, 1000, 2000, 2000, 60000, 60000, 61000, 61000), lap = ST(0, 0, 1000, 1000, 800, 0, 1800, 1000);
         Chk(MwSameSlotCore.InSameSlot(null, 0, 0, 9e6f, 9e6f) && MwSameSlotCore.InSameSlot(ST(), 0, 0, 9e6f, 9e6f) && MwSameSlotCore.InSameSlot(one, 1500, 1500, 5000, 5000) && MwSameSlotCore.InSameSlot(one, 1, 1, 5000, 5000),
             "sameslot: no table or a single window: nothing is filtered (the vanilla town)");

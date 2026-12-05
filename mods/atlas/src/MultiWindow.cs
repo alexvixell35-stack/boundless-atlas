@@ -25,7 +25,8 @@
 // changed; a household Sim outside the camera rectangle is off screen, which is a vanilla state.
 // MW-10, first piece ([MultiWindow] SameSlot=1, default 0): the slot table (the live rectangles of every location and
 // pocket, a snapshot per sample) and MultiWindowSlots.InSameSlot, the one predicate the leakage hooks of docs/049 §3.5
-// will ask. No script hook calls it yet; with the switch off, or fewer than two slots, it answers true. With [LongRoute]
+// will ask. H1's first two picks use its rules (MwLotPicks.cs: LotManager nearest and farthest lot); with the switch off,
+// or fewer than two slots, it answers true. With [LongRoute]
 // Guard=1 the same table goes to the native route guard (SlotsToGuard): an NPC's plan whose every goal lies in another
 // slot than its start gets EA's own no-path result, once a masked slide has moved content into slots.
 using System;
@@ -197,7 +198,8 @@ namespace Atlas
                 Say("atlas:mw pager quit loads=" + t.mPage.Loads + " drops=" + t.mPage.Drops + " lots=" + t.mPage.LotsLoaded + " lotsDropped=" + t.mPage.LotsDropped
                     + " worldObjs=" + t.mPage.WorldObjsLoaded + " loaded=" + t.mPage.Loaded.Count + " queue=" + t.mPage.Queue.Count);
             MultiWindowSlots.sTable = null;
-            if (t.mSameSlot) Say("atlas:mw sameslot quit asked=" + MultiWindowSlots.sAsked + " no=" + MultiWindowSlots.sNo + " slots=" + t.mTableN + " (no hook asks yet)");
+            if (t.mSameSlot) Say("atlas:mw sameslot quit asked=" + MultiWindowSlots.sAsked + " no=" + MultiWindowSlots.sNo + " slots=" + t.mTableN
+                + " lotPicks=" + MwLotPicks.sPicks + " lotPicksNone=" + MwLotPicks.sNone + " (picks hooks " + MwLotPicks.sState + ")");
             if (t.mIsolate)
             {
                 t.IsolateOff("world quit");
