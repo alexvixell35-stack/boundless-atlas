@@ -1940,3 +1940,33 @@ a 200 m rectangle, and EA's box for a 100 m one and for a rectangle that is off;
 its stub with three no-ops, and the roll-back restores EA's bytes. A mutant that tests `on` instead of `clamp` fails
 the 100 m case. The rebase self-check 1173, icall-guard, swap-target-check and selfcheck-standdown-check PASS; the
 package builds. Not run in a game: Isolate has not run yet (the T-MW3 job).
+
+## 55. G-564: sound events outside the camera slot are dropped (MW-6 site 6) (2026-12-05)
+
+docs/049 §3.2 (audio row): EA drops a new sound event whose emitter lies more than 200 m from the camera point. With
+several slots in one world box, the camera eye at 350 m zoom can bring another slot's emitters inside 200 m. The rule
+there: drop events and park emitters outside the camera slot.
+
+**EA's code, read in the Steam 1.67 image [verified, capstone]:** the sound-event start `0x9442D0` (thiscall, `ret
+0x10`) reads the emitter position into `[esp+0x30]` with the call at `0x944359` (`0x959640`), subtracts the camera
+point `[edi+0x60]`, stores the squared distance over the position (`0x944385`) and compares it with `[0x1043644]` =
+40000 (`0x944390`); `ja` goes to `0x94493B`, the function's `return 0` epilogue (`pop edi, esi, ebx`, `ret 0x10`),
+which reads no flag, xmm register or stack slot. No branch lands inside `0x94435E..0x944366`.
+
+**Built** (`native/atlas/multiwindow.cpp`): a seventh Isolate site, a 9-byte `jmp` to `MwAudioStub` in place of the two
+`movaps` at `0x94435E`, where the position is still in `[esp+0x30]`. With the rectangle on, an emitter whose x or z
+lies past one edge goes to EA's own `return 0` epilogue, as EA's 200 m drop does; inside, on an edge, a NaN coordinate
+(EA's compare keeps those too) or the rectangle off run EA's two instructions and go on at `0x944367`. ecx is dead
+there (clobbered by the call before it, next written after another call); eax is saved; xmm0 is loaded next by EA.
+
+- Installed with the other six sites, all or none, under `[MultiWindow] Isolate=1` on Steam 1.67 after the
+  self-check. Shapes: the position call, the resume instruction, the 200 m compare and the epilogue.
+- `IsoCount(11)` counts the events dropped; the script's isolate lines add `soundsDropped=`.
+- Left for later: the emitter position pass `0x9436A0` (emitters that started before the camera rectangle moved keep
+  playing until they end).
+- The household: sound only; no sim, lot or object state is written.
+- ts3native: no table entry overlaps `0x94435E` (overlap.py, ts3native and Atlas sources).
+
+**Checks.** The isolate self-check (now 30): the stub body on nine positions (inside, both corners, past each edge,
+NaN in x and in z) and with the rectangle off. A mutant without the high z edge fails it. The rebase self-check 1173,
+icall-guard, swap-target-check and selfcheck-standdown-check PASS; the package builds. Not run in a game.

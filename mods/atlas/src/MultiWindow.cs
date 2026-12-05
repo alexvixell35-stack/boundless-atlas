@@ -58,7 +58,7 @@ namespace Atlas
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int SlotsWrite(string key, string text);
         // MW-6: the camera slot's live rectangle for the hooks (on = 0: off); 1 when the hooks are installed. IsoCount: what
         // site 0..4 (quadtree cull, linear cull, camera visibility, on-screen call, fog marker) skipped; 5 -> installed;
-        // 6 -> lots the lot scoring site sent far (G-570)
+        // 6 -> lots the lot scoring site sent far (G-570); 11 -> sound events dropped outside the camera slot (G-564)
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int Isolate(float x0, float z0, float x1, float z1, int on);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int IsoCount(int site);
         // MW-2 (native 7+): the slide's mask. slot > 0 arms it for cells [i0, i1) x [j0, j1): 1 armed, -90 Mask=0, -91 slot id,
@@ -394,7 +394,7 @@ namespace Atlas
             mIsoKey = key; mIsoLines++;
             Say("atlas:mw isolate on L" + cam.Id + " tier " + cam.Tier + " rect (" + r.X0.ToString("F0") + ", " + r.Z0.ToString("F0") + ")-(" + r.X1.ToString("F0") + ", " + r.Z1.ToString("F0")
                 + ") skipped quadtree=" + MultiWindowNative.IsoCount(0) + " linear=" + MultiWindowNative.IsoCount(1) + " cameraVisible=" + MultiWindowNative.IsoCount(2)
-                + " onScreen=" + MultiWindowNative.IsoCount(3) + " fogMarkers=" + MultiWindowNative.IsoCount(4) + " lotsFar=" + MultiWindowNative.IsoCount(6) + (mClamp ? " cameraCuts=" + mCuts : " cameraClamp=off"));
+                + " onScreen=" + MultiWindowNative.IsoCount(3) + " fogMarkers=" + MultiWindowNative.IsoCount(4) + " lotsFar=" + MultiWindowNative.IsoCount(6) + " soundsDropped=" + MultiWindowNative.IsoCount(11) + (mClamp ? " cameraCuts=" + mCuts : " cameraClamp=off"));
         }
 
         // G-571, docs/049 §6.6: the camera looks outside the new camera rectangle (the player selected a Sim in another

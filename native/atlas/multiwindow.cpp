@@ -10,7 +10,7 @@
 //   Atlas.MultiWindowNative::SlotsLen(string key) / SlotsChar(int) / SlotsWrite(string key, string text) -> the MW-8 sidecar
 //     <Documents>\Electronic Arts\The Sims 3\ts3native\atlas\<key>.slots.jsonl (never in the .sims3), as freeze.cpp's place file
 // Registered whatever the switches say (Track defaults to 0: the script half then starts nothing). The only file written
-// is the slots sidecar, and only with [MultiWindow] Sidecar=1. The only code patched is MW-6's six hook sites, and only
+// is the slots sidecar, and only with [MultiWindow] Sidecar=1. The only code patched is MW-6's seven hook sites, and only
 // with [MultiWindow] Isolate=1 (its four camera bound reads also with CameraClamp=1), and MW-10's 28 segment ray calls, only with [MultiWindow] RayClip=1 and SameSlot=1 (each
 // through the patch registry, after its self-check and every shape matched).
 #define WIN32_LEAN_AND_MEAN
@@ -115,7 +115,7 @@ static int __cdecl IcMwCommitMB() {
 struct MwRect { float x0, z0, x1, z1; DWORD on, clamp; };
 static MwRect g_mwIsoBuf[2];
 static MwRect* volatile g_mwIsoCur = &g_mwIsoBuf[0];   // the writer fills the idle buffer, then stores the pointer: no torn rectangle
-static DWORD g_mwIsoCulled[6];                         // per site; plain adds on the render / main thread: a tally, not exact
+static DWORD g_mwIsoCulled[7];                         // per site; plain adds on the render / main thread: a tally, not exact
 static bool g_mwIsoInstalled;
 static const float kMwCamInset = 50.0f;                // EA's camera clamp inset (0xFED328, read at 0x978CA7; docs/021 §8)
 
@@ -273,6 +273,45 @@ static __declspec(naked) void MwLotStub() {
   __asm fld dword ptr [kMwLotFar]            // the score, as EA returns it
   __asm ret 0Ch
 }
+// 6 (G-564): EA's sound-event start 0x9442D0 reads the emitter position into [esp+0x30] (x +0x30, z +0x38) with the call
+// at 0x944359, then drops the event when it lies over 200 m from the camera point (comiss at 0x944390, ja to its
+// "return 0" epilogue 0x94493B). In place of the two movaps at 0x94435E: an emitter outside the camera rectangle takes
+// that same epilogue; a NaN coordinate keeps EA's path. ecx is dead here (clobbered by that call, next written at
+// 0x9443E4 / 0x9443F0 after another call); eax is saved; xmm0 is EA's to load next; the flags are set again at 0x944390.
+// Body: ecx = the position (x, y, z); falls through to keep, or jumps to drop.
+#define MW_AUDIO_BODY(keep, drop) \
+  __asm mov eax, g_mwIsoCur  __asm cmp dword ptr [eax + 16], 0  __asm je keep \
+  __asm movss xmm0, dword ptr [ecx]  __asm comiss xmm0, dword ptr [eax]  __asm jp keep  __asm jb drop \
+  __asm comiss xmm0, dword ptr [eax + 8]  __asm ja drop \
+  __asm movss xmm0, dword ptr [ecx + 8]  __asm comiss xmm0, dword ptr [eax + 4]  __asm jp keep  __asm jb drop \
+  __asm comiss xmm0, dword ptr [eax + 12]  __asm ja drop
+static __declspec(naked) void MwAudioStub() {
+  __asm push eax
+  __asm lea ecx, [esp + 4 + 30h]
+  MW_AUDIO_BODY(a_keep, a_drop)
+  __asm a_keep:
+  __asm pop eax
+  __asm movaps xmm1, xmmword ptr [edi + 60h]   // EA's two instructions
+  __asm movaps xmm0, xmmword ptr [esp + 30h]
+  __asm push 0x00944367
+  __asm ret
+  __asm a_drop:
+  __asm inc dword ptr [g_mwIsoCulled + 24]
+  __asm pop eax
+  __asm push 0x0094493B                         // EA's own drop: pop edi, esi, ebx; return 0
+  __asm ret
+}
+// the same body on a C call, for the self-check: 1 = dropped
+static __declspec(naked) int __cdecl MwAudioAsm(const float*) {
+  __asm mov ecx, dword ptr [esp + 4]
+  MW_AUDIO_BODY(t_keep, t_drop)
+  __asm t_keep:
+  __asm xor eax, eax
+  __asm ret
+  __asm t_drop:
+  __asm mov eax, 1
+  __asm ret
+}
 // ---- MW-6 camera clamp (G-571; docs/021 §8, docs/049 §6.6) ----
 // EA's main camera update 0x976FC0 clamps its target to [WM+0xB4 + 50, WM+0xBC - 50] x [WM+0xB8 + 50, WM+0xC0 - 50]
 // (edi = WM, loaded from [0x11ECBC4] at 0x978AF5), reading each bound with one 8-byte "movss xmm0, [edi+N]": 0x978CD3
@@ -354,7 +393,8 @@ static const MwHook kMwHooks[] = {
   { "camera visibility 0x980D50", 0x00980D50, 6, 0xE9, { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 }, (void*)MwSeenStub },
   { "on-screen plane test call 0x78ABD3", 0x0078ABD3, 5, 0xE8, { 0xE8, 0x58, 0x25, 0xF0, 0xFF }, (void*)MwIcStub },
   { "fog marker 0x6FE978", 0x006FE978, 5, 0xE9, { 0xF3, 0x0F, 0x10, 0x40, 0x38 }, (void*)MwFogStub },
-  { "lot scoring distance call 0xC6C5D7", 0x00C6C5D7, 5, 0xE8, { 0xE8, 0xA4, 0x67, 0xFF, 0xFF }, (void*)MwLotStub } };
+  { "lot scoring distance call 0xC6C5D7", 0x00C6C5D7, 5, 0xE8, { 0xE8, 0xA4, 0x67, 0xFF, 0xFF }, (void*)MwLotStub },
+  { "sound event position 0x94435E", 0x0094435E, 9, 0xE9, { 0x0F, 0x28, 0x4F, 0x60, 0x0F, 0x28, 0x44, 0x24, 0x30 }, (void*)MwAudioStub } };
 enum { kMwHookN = sizeof kMwHooks / sizeof kMwHooks[0] };
 // EA code the stubs return into or rely on, read only
 struct MwShape { const char* name; DWORD addr; BYTE len; BYTE want[8]; };
@@ -372,7 +412,11 @@ static const MwShape kMwShapes[] = {
   { "fog marker next 0x6FEB74", 0x006FEB74, 5, { 0x8B, 0x40, 0x40, 0x85, 0xC0 } },
   { "lot distance 0xC62D80", 0x00C62D80, 6, { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 } },
   { "lot distance ret 0xC 0xC63034", 0x00C63034, 3, { 0xC2, 0x0C, 0x00 } },
-  { "scorer after the call: fstp score 0xC6C5DC", 0x00C6C5DC, 8, { 0x8B, 0x54, 0x24, 0x7C, 0x8B, 0x4C, 0x24, 0x34 } } };
+  { "scorer after the call: fstp score 0xC6C5DC", 0x00C6C5DC, 8, { 0x8B, 0x54, 0x24, 0x7C, 0x8B, 0x4C, 0x24, 0x34 } },
+  { "sound event position read call 0x944359", 0x00944359, 5, { 0xE8, 0xE2, 0x52, 0x01, 0x00 } },
+  { "sound event resume 0x944367", 0x00944367, 3, { 0x0F, 0x5C, 0xC1 } },
+  { "sound event 200 m drop 0x944390", 0x00944390, 8, { 0x0F, 0x2F, 0x05, 0x44, 0x36, 0x04, 0x01, 0x0F } },
+  { "sound event return 0 0x94493B", 0x0094493B, 8, { 0x5F, 0x5E, 0x33, 0xC0, 0x5B, 0x8B, 0xE5, 0x5D } } };
 // the camera clamp's four bound reads (G-571), installed after the isolate hooks with [MultiWindow] CameraClamp=1
 static const MwHook kMwCamHooks[] = {
   { "camera clamp z0 read 0x978CD3", 0x00978CD3, 8, 0xE9, { 0xF3, 0x0F, 0x10, 0x87, 0xB8, 0x00, 0x00, 0x00 }, (void*)MwCamZ0 },
@@ -491,6 +535,19 @@ static bool MwIsoSelfCheck() {
   g_mwIsoCulled[5] = c5;   // the live tally stays as the game left it
   MwIsoSet(100, 200, 300, 400, 0);
   MwIsoChk(!MwLotOut((DWORD)(DWORD_PTR)fake) && !MwLotOut(0), "rectangle off or no lot: EA's score");
+  // sound events (G-564): the stub body on positions (x, y, z) against the rectangle (100, 200)-(300, 400)
+  {
+    struct { float p[3]; int drop; } au[] = {
+      { { 150, 9, 250 }, 0 }, { { 100, 0, 200 }, 0 }, { { 300, 0, 400 }, 0 },     // inside, on the low and the high corner
+      { { 99, 0, 250 }, 1 }, { { 301, 0, 250 }, 1 }, { { 150, 0, 199 }, 1 }, { { 150, 0, 401 }, 1 },   // past each edge
+      { { nan, 0, 250 }, 0 }, { { 150, 0, nan }, 0 } };                            // NaN: EA's path
+    bool ok = true;
+    MwIsoSet(100, 200, 300, 400, 1);
+    for (int k = 0; k < (int)(sizeof au / sizeof au[0]); k++) ok = ok && MwAudioAsm(au[k].p) == au[k].drop;
+    MwIsoSet(100, 200, 300, 400, 0);
+    ok = ok && MwAudioAsm(au[3].p) == 0;
+    MwIsoChk(ok, "sound event: a position past one edge of the camera rectangle is dropped; inside, on an edge, NaN or the rectangle off keep EA's path");
+  }
   // camera clamp: the stubs' body against a fake WM (EA's world box at +0xB4)
   {
     __declspec(align(16)) BYTE wm[0xD0]; memset(wm, 0, sizeof wm);
@@ -595,7 +652,7 @@ static bool MwIsoInstall() {
     return false;
   }
   g_mwIsoInstalled = true;
-  MwLog("atlas:mw isolate installed: %d hooks (quadtree and linear cull, camera visibility, on-screen call, fog markers, lot scoring), %d shapes; rectangle off until the script half sets it",
+  MwLog("atlas:mw isolate installed: %d hooks (quadtree and linear cull, camera visibility, on-screen call, fog markers, lot scoring, sound events), %d shapes; rectangle off until the script half sets it",
         (int)kMwHookN, (int)(sizeof kMwShapes / sizeof kMwShapes[0]));
   MwCamInstall(ini);
   return true;
@@ -759,9 +816,10 @@ static bool MwRayInstall() {
 }
 
 // 0..4: what MW-6 site skipped so far; 5: MW-6 installed; 6: lots the MW-6 lot scoring site sent far; 7: MW-10 rays
-// clipped so far; 8: MW-10 ray clip installed; 10: the MW-6 camera clamp installed
+// clipped so far; 8: MW-10 ray clip installed; 10: the MW-6 camera clamp installed; 11: sound events MW-6 dropped
 static int __cdecl IcMwIsoCount(int site) {
   if (site == 10) return g_mwClampInstalled ? 1 : 0;
+  if (site == 11) return (int)g_mwIsoCulled[6];
   return site >= 0 && site < 5 ? (int)g_mwIsoCulled[site] : site == 5 ? (g_mwIsoInstalled ? 1 : 0) : site == 6 ? (int)g_mwIsoCulled[5]
        : site == 7 ? (int)g_mwRayClips : site == 8 ? (g_mwRayInstalled ? 1 : 0) : -1;
 }
