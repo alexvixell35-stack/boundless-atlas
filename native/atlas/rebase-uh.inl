@@ -288,6 +288,13 @@ static int UhLotEntry(DWORD e, DWORD lot, float dx, float dz, int w, int h, int 
       if (ns >= 512) { g_uhWhy = "uh3-portals-many"; return -1; }
       seen[ns++] = pt;
       DWORD ref = RD(pt + 0x4C); int c = (int)(ref & 0x3FFF);
+      // ref 0: the portal has no link into the world's route graph and its point is (0, 0). Nothing in it stands in
+      // the world's frame: left alone. A linked portal's ref names a key of the entry's edge hash (chunk bits 0-13,
+      // waypoint bits 14-23) [verified, a game read 2026-12-05: 6485 of 9583 portals linked, one edge node each;
+      // the other 3098 all ref 0 and point (0, 0)]. Until then they were shifted like the rest: a step to lower
+      // chunks was refused (chunk 0 leaves the grid: uh3-portal-dropped), a step to higher ones wrote a point and a
+      // chunk into them. A ref 0 with a point was in no game: refused.
+      if (!ref) { if (RF(pt + 0x50) != 0.0f || RF(pt + 0x54) != 0.0f) { g_uhWhy = "uh3-portal-shape"; return -1; } continue; }
       int cx = c % w + dcx, cz = c / w + dcz;
       if (c >= w * h || cx < 0 || cx >= w || cz < 0 || cz >= h || c + delta > 0x3FFF) { g_uhWhy = "uh3-portal-dropped"; return -1; }
       if (!UhPushF(pt + 0x50, dx, 3) || !UhPushF(pt + 0x54, dz, 3)) return -1;
