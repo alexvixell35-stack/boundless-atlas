@@ -24,6 +24,8 @@
 // station outside the arrest place's slot is drawn again over that slot's stations (MwArrestHook).
 // GrimReaperSituation.AddGraveToRandomMausoleum puts a non-household Sim's grave into a mausoleum of the slot it died in;
 // the daily NPC protest (ImprovedProtestSituation.ScheduleTodaysprotest) gets an organizer from its lot's slot (MwProtestHook).
+// H5: the day's location opportunities (OpportunityManager.GetLotTarget) land in the active household's home slot; an
+// active career's job house lots (Occupation.TryGetCandidateResidentialLots) keep to the owner's home slot (MwJobLotsHook).
 // Household rule: none needed (docs/049 §3.5): with one window the lists and the result are EA's for everyone.
 using System;
 using System.Collections.Generic;
@@ -83,7 +85,12 @@ namespace Atlas
                 + ", arrest station " + In(h)
                 + ", grave mausoleum " + In(FreezeSwap.Patch(typeof(GrimReaperSituation), "AddGraveToRandomMausoleum",
                                                              new Type[] { typeof(Sims3.Gameplay.Objects.Urnstone) }, typeof(MwLotPicksHook), "GraveHook", "GraveOrig"))
-                + ", protest organizer " + In(Protest());
+                + ", protest organizer " + In(Protest())
+                + ", location opportunity " + In(FreezeSwap.Patch(typeof(Sims3.Gameplay.Opportunities.OpportunityManager), "GetLotTarget",
+                                                   new Type[] { typeof(Sims3.Gameplay.Opportunities.Opportunity), typeof(List<Lot>) },
+                                                   typeof(MwLotPicksHook), "OppLotHook", "OppLotOrig"))
+                + ", job house lots " + In(FreezeSwap.Patch(typeof(Occupation), "TryGetCandidateResidentialLots",
+                                                   new Type[] { typeof(JobId), typeof(List<Lot>).MakeByRefType() }, typeof(MwJobLotsHook), "LotsHook", "LotsOrig"));
             AtlasNative.Say("atlas:mw picks hooks " + sState);
         }
         public static void BootLate() { if (!sBooted) Boot(); }
@@ -285,6 +292,63 @@ namespace Atlas
             pick.Inventory.TryToAdd(urn);
         }
         public static void GraveOrig(Sims3.Gameplay.Objects.Urnstone urn) { }  // stub: receives EA's body
+
+        // H5 (location opportunities): LotManager.ChooseNewLocationBasedOpportunities puts each day's special opportunities on
+        // lots drawn uniformly over the world (GetLotTarget), for the active household to pick up there. The draw keeps to
+        // the slot of the active household's home. GetLotTarget has no effect but its draw, so an out-of-slot pick joins a copy
+        // of alreadyChosenLots and EA's body draws again: the first slot lot drawn is uniform over EA's candidates in the slot,
+        // without copying its filters, and EA's own draw whenever the first pick is in the slot. None in the slot (the body
+        // returns null) or kOppTries draws out of it: EA's first pick stays. No active household or no home: EA's body.
+        const int kOppTries = 64;
+        public static Lot OppLotHook(Sims3.Gameplay.Opportunities.Opportunity op, List<Lot> alreadyChosenLots)
+        {
+            Lot first = OppLotOrig(op, alreadyChosenLots);
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            Household h = t != null && first != null ? Household.ActiveHousehold : null;
+            Lot home = h != null ? h.LotHome : null;
+            if (home == null) return first;
+            MwLotPicks.sPicks++;
+            Vector3 c = home.GetCenterPosition();
+            List<Lot> skip = alreadyChosenLots != null ? new List<Lot>(alreadyChosenLots) : new List<Lot>();
+            Lot pick = first;
+            for (int i = 0; pick != null && !MwLotPicks.Same(t, c.x, c.z, pick); i++)
+            {
+                if (i >= kOppTries) { pick = null; break; }
+                skip.Add(pick);
+                pick = OppLotOrig(op, skip);
+            }
+            if (pick != null) return pick;
+            MwLotPicks.sNone++;
+            return first;
+        }
+        public static Lot OppLotOrig(Sims3.Gameplay.Opportunities.Opportunity op, List<Lot> alreadyChosenLots) { return null; }  // stub: receives EA's body
+    }
+
+    // H5 (job house lots): Occupation.TryGetCandidateResidentialLots lists the home lot of every other household in the world
+    // that passes AddLotIfValidForNewJob, for an active career's next job (Stylist, InteriorDesigner and
+    // InitializeBaseJobCreationSpec draw from it). The list keeps the lots in the slot of the career owner's home; with none
+    // in the slot, EA's list stays (lotPicksNone). No owner home: EA's list.
+    public class MwJobLotsHook
+    {
+        public bool LotsHook(JobId jobId, out List<Lot> lots)
+        {
+            bool ok = LotsOrig(jobId, out lots);
+            MwSameSlotCore.Table t = MwLotPicks.Live();
+            if (t == null || !ok || lots == null || lots.Count == 0) return ok;
+            Occupation o = (Occupation)(object)this;
+            SimDescription owner = o.OwnerDescription;
+            Lot home = owner != null && owner.Household != null ? owner.Household.LotHome : null;
+            if (home == null) return ok;
+            MwLotPicks.sPicks++;
+            Vector3 c = home.GetCenterPosition();
+            List<Lot> inSlot = new List<Lot>();
+            foreach (Lot l in lots)
+                if (l != null && MwLotPicks.Same(t, c.x, c.z, l)) inSlot.Add(l);
+            if (inSlot.Count == 0) { MwLotPicks.sNone++; return ok; }
+            lots = inSlot;
+            return true;
+        }
+        public bool LotsOrig(JobId jobId, out List<Lot> lots) { lots = null; return false; }  // stub: receives EA's body
     }
 
     // H6 (wild animals: NPCAnimal.GetRandomLotToVisit, private, called by ChooseAndVisitNewRandomLot for raccoons, deer and the

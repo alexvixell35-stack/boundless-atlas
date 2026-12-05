@@ -1231,3 +1231,32 @@ reference. Two reference sites took it anyway:
 The other references are a Sim, an object or the home lot. The candidate side is not changed: in the animal-visit and
 horse hooks, a world lot that EA draws counts as in or out of the slot by its centre. Whether EA ever draws the world
 lot there is not read. Follow-up build pkg=4f7da91a.
+
+## 31. MW-10 H5: location opportunities and job house lots keep to the home slot (2026-12-05)
+
+docs/049 §3.5 lists four H5 methods. Two are hooked here; the other two are swapped by s3 ts3fixes and wait.
+
+**Location opportunities (hooked).** `LotManager.ChooseNewLocationBasedOpportunities` (its only caller) puts each day's
+special opportunities on lots for the active household to pick up there. `OpportunityManager.GetLotTarget` draws each
+lot uniformly over the world: community lots with an object type, of a venue type, or a rabbit hole's lot. It has no
+effect but that draw. `MwLotPicksHook.OppLotHook` keeps EA's pick when it stands in the slot of the active household's
+home. Otherwise it adds the pick to a copy of `alreadyChosenLots` and calls EA's body again. The first slot lot drawn
+this way is uniform over EA's candidates in the slot, and the hook copies none of EA's filters. With one window the first
+pick is in the slot, so the draw is EA's. No candidate in the slot (EA's body returns null), or 64 draws out of it:
+EA's first pick stays (`lotPicksNone`).
+
+**Job house lots (hooked).** `Occupation.TryGetCandidateResidentialLots(JobId, out List<Lot>)` lists the home lot of
+every other household in the world that passes `AddLotIfValidForNewJob`. Its callers are Stylist and InteriorDesigner
+`ChooseNewRandomJobToCreate` (through the one-argument overload) and `InitializeBaseJobCreationSpec`. ts3fixes swaps
+that last caller (`ComboJobHook`), not this method. `MwJobLotsHook` keeps the lots in the slot of the career owner's
+home. With none in the slot, EA's list stays.
+
+Both serve household Sims. Per §3.5's household rule they need no exemption: with one window the list and the draw are
+EA's for everyone.
+
+**Not hooked: `OpportunityManager.FindValidTargets` and `ScavengerOpportunity.OnAdded`.** s3 ts3fixes swaps both
+(docs/data/ts3fixes-swap-targets.txt). A filter there needs ts3fixes' bodies read first, as with H4.
+
+Boot line: `.., protest organizer in, location opportunity in, job house lots in`.
+
+build pkg=42f56df6; icall-guard, swap-target-check and selfcheck-standdown-check PASS; not run in a game.
