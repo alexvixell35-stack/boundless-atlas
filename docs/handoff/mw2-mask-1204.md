@@ -789,7 +789,7 @@ the job's report (it settles the inferred row of §16.1).
 6. Slots without the selected Sim are not driven; the tracker's locations are not slots until MW-7's cut arms them
    (a moved line with a location on its live rectangle is "missing" at load, by `MwSidecarCore.Check`).
 7. A 512 m slot (2 cells) never triggers the driver: `SlideDriveCore.EdgeOf` caps the trigger at half the window
-   less one cell, which is 0 [verified, read]. The cut must give a slot at least 3 cells, or the rule a new case.
+   less one cell, which is 0 [verified, read]. The cut must give a slot at least 3 cells, or the rule a new case. **Done (§60): the rule has a new case.**
 8. `StripBackground` is still not read for the mask (§14.4 item 4). The script half only keeps the slot's mask
    armed and its window held while its strip pends.
 9. Items 5 to 9 of §16.5, unchanged.
@@ -2078,3 +2078,21 @@ simulation reads by §2.5's kept list (their lots and reach).
 the route lasts, dropped to R + 64 m after, clipped to the rectangle; a full tier's corridor adds nothing. Mutations:
 94/94 caught (3 new). Native multiwindow self-check PASS (23, one new: the switch name). icall-guard,
 swap-target-check, selfcheck-standdown-check PASS. The package and asi build. Not run in a game.
+
+## 60. A two-cell slot triggers the slide driver at a quarter cell (2026-12-05)
+
+§17.5 item 7. `SlideDriveCore.EdgeOf` caps the trigger at half the window less one cell, so a window never slides
+back after a step. For a 512 m slot (two cells) that cap is 0: the driver never slid it. The exact bound for no
+step back is `e < (W - cell) / 2`, 128 m here, which would leave 2 m of margin; a viewer moving a few metres would
+flip the window each time, one strip build per flip.
+
+**Built:** a window of exactly two cells gets `e = cell / 4` (64 m), or the asked edge when smaller. A step at the
+trigger puts the viewer 192 m from the far edge, 128 m past the trigger there. Windows of three cells or more keep
+the old cap; one cell still never slides.
+
+The household: the driver's household rules are unchanged (a household Sim in the dropped column holds the
+window). This only lets a 512 m slot be driven at all.
+
+**Checks.** slidedrive self-check PASS (61): the two-cell edge, a boundary check (step at 64 m, none at 65 m, none
+back from 320 m), and the sweep over 512 m and 768 m windows too (cells, inside, toward the centre, no step back).
+Mutants run by hand: without the case, and with a half-cell trigger, both fail. Package builds. Not run in a game.

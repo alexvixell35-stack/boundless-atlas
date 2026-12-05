@@ -21,10 +21,13 @@ namespace Atlas
         public const long kHoldPollUs = 1000000L;        // while it holds, the household is looked at again this often (the look walks every object)
 
         // The trigger distance on one axis. A step must never leave the viewer inside the opposite trigger, or the
-        // window would slide back and forth: at most half the window less one cell.
+        // window would slide back and forth: at most half the window less one cell. A window of two cells (a 512 m slot,
+        // handoff mw2-mask-1204 §17.5 item 7) gets a quarter cell: a step leaves the viewer 192 m from the opposite edge,
+        // 128 m past its trigger.
         public static int EdgeOf(float lo, float hi, int edgeM)
         {
             int max = (int)Math.Floor(((double)hi - lo) / 2) - kCell;
+            if (max <= 0 && (double)hi - lo >= 2 * kCell) max = kCell / 4;
             int e = edgeM < max ? edgeM : max;
             return e > 0 ? e : 0;
         }

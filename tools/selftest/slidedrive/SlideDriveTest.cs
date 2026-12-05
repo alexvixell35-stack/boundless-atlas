@@ -12,7 +12,9 @@ static class SlideDriveTest
         // ---- trigger distance ----
         Chk(SlideDriveCore.EdgeOf(0f, 2048f, 512) == 512, "edge: 512 fits a 2048 m window");
         Chk(SlideDriveCore.EdgeOf(0f, 2048f, 900) == 768, "edge: capped at half the window less one cell");
-        Chk(SlideDriveCore.EdgeOf(0f, 512f, 512) == 0 && SlideDriveCore.EdgeOf(0f, 256f, 64) == 0, "edge: a window of two cells or less never slides");
+        Chk(SlideDriveCore.EdgeOf(0f, 512f, 512) == 64 && SlideDriveCore.EdgeOf(0f, 512f, 32) == 32 && SlideDriveCore.EdgeOf(0f, 256f, 64) == 0, "edge: a two-cell window triggers at a quarter cell, one cell never slides");
+        Chk(SlideDriveCore.AxisStep(0f, 512f, 64f, 512) == 256 && SlideDriveCore.AxisStep(0f, 512f, 64f + 256f, 512) == 0 && SlideDriveCore.AxisStep(0f, 512f, 65f, 512) == 0 && SlideDriveCore.AxisStep(0f, 512f, 448f, 512) == -256 && SlideDriveCore.AxisStep(0f, 512f, 192f, 512) == 0,
+            "two-cell window: a step at the trigger lands 192 m from the far edge and is not asked back");
         Chk(SlideDriveCore.EdgeOf(0f, 2048f, 0) == 0 && SlideDriveCore.EdgeOf(0f, 2048f, -5) == 0, "edge: 0 or less is off");
 
         // ---- one axis ----
@@ -27,7 +29,7 @@ static class SlideDriveTest
         // every viewer place, several windows and triggers: a step is one cell, keeps the viewer inside, moves it toward
         // the centre, and whatever is asked from where it lands goes the same way (no back and forth)
         bool cells = true, inside = true, toward = true, calm = true, fires = true; int steps = 0;
-        float[] los = { 0f, 4096f, -2048f }; int[] sizes = { 1024, 2048, 4096 }; int[] edges = { 64, 256, 512, 768, 1000, 5000 };
+        float[] los = { 0f, 4096f, -2048f }; int[] sizes = { 512, 768, 1024, 2048, 4096 }; int[] edges = { 64, 256, 512, 768, 1000, 5000 };
         foreach (float lo in los) foreach (int size in sizes) foreach (int edge in edges)
         {
             float hi = lo + size; int e = SlideDriveCore.EdgeOf(lo, hi, edge);
