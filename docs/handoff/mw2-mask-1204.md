@@ -1004,3 +1004,26 @@ read in a game yet.
 
 Not run in a game. A run answers: `atlas:mw picks hooks nearest in, farthest in` at boot, and `lotPicks` above 0
 once a masked slide has moved a slot.
+
+## 22. MW-7's seam rule: a stashed link goes back only inside one frame (2026-12-05)
+
+docs/049 §3.2 (routing goal snapping row) asks for "seam links restore only to a tile live in the same slot (a change to
+the P3 stash rule, which today restores when the target decodes live)". Built in `rebase-p3.inl`:
+
+- `SeamSameFrame(x, z, tx, tz)`: the two chunks' 256 m cells hold equal extras in `g_mkH` (both axes). Equal extras
+  mean one frame: an unmoved pair, or two cells that moved together, are neighbours in the town as well; a pair
+  with different extras holds content of two places that only lie side by side in the window.
+- `SeamRestore` takes this as one more condition per reference of a stashed record, after its own live test. A
+  record kept out stays in the stash, as one whose target does not decode. The first three are logged:
+  `seam stash: the link of chunk x,z to tx,tz stays out: the cells stand in different frames (MW-7)`.
+- No extras table (one window, or no slot moved alone): every extra is 0, so every record is restored as before.
+
+This is the frame form of "the same slot": it needs no slot ids in the native half, and it is exact for what a
+link needs (both ends in one coordinate frame).
+
+| Check | Result |
+|---|---|
+| asi rebase self-check | 1164 of 1164 (was 1162): west cell moved alone, east not, links inside a cell pass and across fail; no table, all pass |
+| mutant: `SeamSameFrame` always true | 1 check fails |
+
+Not run in a game: it acts only after a slot has moved alone and a one-way slide stashed links.

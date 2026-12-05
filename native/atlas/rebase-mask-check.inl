@@ -41,7 +41,12 @@ static void SelfCheckMaskRt() {
     Chk(s1 && MkSlotShift(0) == 64 + 512 && g_nSeam == seam0 + 16 && g_seam[seam0].ax == 4 - (64 + 512) / 32, "mask Rt: a stashed record is filed in the slot's frame (window shift + the slot's extra at the gate)");
     g_mk.slot = 0; const bool plain = MkSlotShift(0) == 64; g_mk.slot = 1;
     Chk(plain, "mask Rt: without a mask the frame is the window shift alone");
+    // MW-7: the west cell (chunks 0-7) has moved alone, the east one (8-15) has not: a link goes back inside one cell's
+    // frame only
+    Chk(SeamSameFrame(6, 0, 7, 0) && SeamSameFrame(8, 3, 15, 7) && !SeamSameFrame(7, 0, 8, 0) && !SeamSameFrame(8, 2, 7, 2),
+        "mask Rt: a stashed seam link is restored only between cells of one frame");
     SeamUndoRun(A3(R)); g_shift[0] = 0; MkHReset(); g_mk.slot = 1; g_r.mkSet = 0;
+    Chk(SeamSameFrame(7, 0, 8, 0), "mask Rt: without an extras table every seam link may go back");
     { // a chunk table that does not fit the armed grid (15 chunks over 2 cells) fails the pass and is not half moved
       BYTE* a2; DWORD* t2; BYTE* R2 = FakeR(15, 8, &a2, &t2); static DWORD tmp2[120], c2[120]; memcpy(c2, t2, sizeof c2);
       static RunState rs; memset(&rs, 0, sizeof rs); rs.nDirs = 2; rs.rt.R = A3(R2); rs.rt.w = 15; rs.rt.h = 8; rs.rt.tmp = tmp2;

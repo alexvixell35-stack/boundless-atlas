@@ -141,6 +141,15 @@ static void SeamScan(DWORD R, int w, int h, int* bad, int* alias) {
 
 // Records stashed by earlier slides whose every reference decodes to a live waypoint again get their bytes back.
 // shiftNow: the shift after this slide. Returns records restored.
+// MW-7's seam rule (docs/049 §6, mw-next handoff): a stashed link goes back only between chunks whose 256 m cells stand
+// in the same frame (equal extras in g_mkH). Once a slot has moved alone, two neighbouring cells with different extras
+// hold content of different places in the town, and a restored link would join them. No table (one window, or nothing
+// moved alone): every extra is 0 and every link may go back, as before.
+static volatile LONG g_seamOtherFrame;
+static bool SeamSameFrame(int x, int z, int tx, int tz) {
+  const int ax = x * 32 + 16, az = z * 32 + 16, bx = tx * 32 + 16, bz = tz * 32 + 16;
+  return MkExtra(ax, az, 0) == MkExtra(bx, bz, 0) && MkExtra(ax, az, 1) == MkExtra(bx, bz, 1);
+}
 static int SeamRestore(DWORD R, int w, int h, const int* shiftNow) {
   DWORD area = RD(R + 0xC); int got = 0;
   for (int i = 0; i < g_nSeam; i++) {
@@ -156,6 +165,10 @@ static int SeamRestore(DWORD R, int w, int h, const int* shiftNow) {
     for (int k = 0; k < s.orig[0] && ok; k++) {
       int tx = x + ((oref[k] >> 10) & 7) - 3, tz = z + (oref[k] >> 13) - 3;
       ok = InMap(tx, tz, w, h) && (oref[k] & 0x3FF) < *(const WORD*)ChunkPtr(R, tz * w + tx);
+      if (ok && !SeamSameFrame(x, z, tx, tz)) {
+        ok = false;
+        if (InterlockedIncrement(&g_seamOtherFrame) <= 3) Log("seam stash: the link of chunk %d,%d to %d,%d stays out: the cells stand in different frames (MW-7)", x, z, tx, tz);
+      }
     }
     if (!ok) continue;
     memcpy(rec, s.orig, s.len); s.state = 1; got++;
