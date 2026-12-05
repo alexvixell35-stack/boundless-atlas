@@ -11,6 +11,9 @@
 // Limit: a swap is safe only while no hooked method yields (a task frame saved inside a swapped body would resume in the
 // other body). Every Atlas hook so far is a non-yielding body; check that before adding one. Note for s3: its AutShadow
 // needs an allow-list entry for Autonomy.Update (swapped here) before AutShadow ships ON (docs/022 §11.4 to-do).
+// Household+Members.GetActorsOfType (Freeze), SimDescription.Find and MiniSimDescription.Find (FarDesc) are on AutShadow's
+// worker allow-list: the class pointer this copy writes at +0x08 trips its L3 check, so the worker turns off for the load
+// (MW-2 handoff §51).
 using System;
 using System.Collections.Generic;
 using System.Reflection;

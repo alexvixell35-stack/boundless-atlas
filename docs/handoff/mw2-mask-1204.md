@@ -1803,7 +1803,7 @@ Boot line: `.., spell summons in, dragon ghost cap in, ghost cap in, ..`.
 
 build pkg=fa60b8a9; icall-guard, swap-target-check, selfcheck-standdown-check PASS; not run in a game.
 
-## 51. G-578 Q1: the desired-Sims ratio stays EA's; no Atlas swap sits in ts3fixes' autonomy worker list (2026-12-05)
+## 51. G-578 Q1: the desired-Sims ratio stays EA's; three Atlas swaps sit on ts3fixes' autonomy worker list (2026-12-05)
 
 §41 left the ratio half of Q1 [verified, decompiled]. `Autonomy.GetDesiredNumSimsForMetaObject(venue, tuning, hours24,
 ..)` returns the venue's desired Sims times `min(1, LotManager.Actors.Count / MetaAutonomyManager.GetTotalSimsRequired(
@@ -1814,13 +1814,18 @@ averaged over the slots. A per-slot share differs from it only when the slots di
 **Not built.** One curve cannot hold a share per slot, so the seam is `GetDesiredNumSimsForMetaObject` itself. Its
 callers are the venue scores (`Lot`, `RabbitHole`, `GardeningMetaObject`, `WorldPondHelper` `HowMuchItWantsSimToCome`,
 `GoHome` and `GoToVirtualHomeMeta` scores, the rabbit hole's followers), so it runs on every meta-autonomy search. Both
-overloads are on the allow-list of s3 ts3fixes' autonomy worker (`AutShadowLists.cs`). A FreezeSwap there either
-trips AutShadow's L3 sweep (`MonoMethod+0x08`: AutShadow off for the load) or runs the hook on the worker thread,
-where reading Sim positions is not safe and Atlas has no proven test for the thread (ts3fixes asks its native
-`IsWorker`). The gain (unequal slots only) does not pay for that.
+overloads are on the allow-list of s3 ts3fixes' autonomy worker (`AutShadowLists.cs`). A FreezeSwap there trips
+AutShadow's L3 check (see the sweep below): the worker would be off for every load with multi-window on. The gain
+(unequal slots only) does not pay for that.
 
-**Sweep.** No Atlas swap target is on that allow-list: the 41 method names that `FreezeSwap.Patch` names in
-`mods/atlas/src` against the 511 names in `AutShadowLists.cs`, 0 shared. `Autonomy.Update` (Freeze) is not on it
-either; FreezeSwap's header already notes that AutShadow needs it before it ships on.
+**Sweep** [verified, names and declaring types]. Every method name Atlas swaps (`FreezeSwap.Patch` and the `Hook` /
+`FarDesc.Site` wrappers in `mods/atlas/src`, 83 names) against the 511 names in `AutShadowLists.cs`: three Atlas
+swaps are on the worker's list. `Household+Members.GetActorsOfType` (Freeze, `FzMembersHook`), `SimDescription.Find`
+and `MiniSimDescription.Find` (FarDesc, `FdHooks`). The other shared names are other types (`Motive.get_Value`,
+`BestScores.Add`). FreezeSwap copies the hook's header bytes 0 to 0x17 over the game method, `+0x08` (the class)
+included, so AutShadow's L3 check (`MonoMethod+0x08` == the declaring class) and its IL-hash sweep (G-M6) see a
+foreign swap and turn the worker off for that load: it fails safe, the hooks never run on the worker. AutShadow is
+off by default (offline only), so this costs nothing today; with Freeze or FarDesc on, AutShadow cannot run beside
+them. FreezeSwap's header now lists the three. A new Atlas swap on that list would do the same.
 
 Left of Q1: this ratio. Nothing built; no boot line change.
