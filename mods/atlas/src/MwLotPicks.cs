@@ -283,6 +283,78 @@ namespace Atlas
             sNone++;
             return all;
         }
+
+        // TEST ONLY (harness reflect_call, docs/handoff/mw2-mask-1204.md §58): the H1 and H2 picks through EA's own entry
+        // points under a stand-in table, inside this call only. The table has two slots, split at the median lot centre (x),
+        // as if a masked slide had moved content. For up to kProbeLots lots, each with another lot in its half:
+        // GetFarthestLot(lot) must be the farthest lot of its half, GetNearestLot(its centre) and
+        // Service.FindLotForServiceNPCToDisappearInto(lot) a lot of its half (the latter may fall back to EA's draw when
+        // the half has no eligible lot: lotPicksNone). EA's bodies (the Orig stubs) are asked too, to show the leak.
+        // The real table is put back before the call returns. No game state changes.
+        const int kProbeLots = 16;
+        public static Dictionary<string, object> PickProbe()
+        {
+            Dictionary<string, object> r = new Dictionary<string, object>();
+            List<Lot> lots = new List<Lot>();
+            foreach (Lot l in LotManager.AllLotsWithoutCommonExceptions) if (!l.IsWorldLot) lots.Add(l);
+            bool hooks = sState.StartsWith("nearest in, nearest with a position in, farthest in, service leaving in");
+            r["hooks"] = hooks; r["lots"] = lots.Count; r["ok"] = false;
+            if (!hooks || lots.Count < 4)
+            {
+                AtlasNative.Say("atlas:mw pickprobe skipped: " + (hooks ? "fewer than 4 lots" : "hooks " + sState));
+                return r;
+            }
+            float[] xs = new float[lots.Count];
+            for (int i = 0; i < xs.Length; i++) xs[i] = lots[i].GetCenterPosition().x;
+            Array.Sort(xs);
+            float split = xs[xs.Length / 2];
+            MwSameSlotCore.Entry[] e = {
+                new MwSameSlotCore.Entry { Id = 1, X0 = -1e7f, Z0 = -1e7f, X1 = split, Z1 = 1e7f },
+                new MwSameSlotCore.Entry { Id = 2, X0 = split, Z0 = -1e7f, X1 = 1e7f, Z1 = 1e7f } };
+            int p0 = sPicks, n0 = sNone, asked = 0, far = 0, farBest = 0, farEa = 0, near = 0, nearEa = 0, gone = 0, goneAsked = 0, goneEa = 0;
+            MwSameSlotCore.Table saved = MultiWindowSlots.sTable;
+            MultiWindowSlots.sTable = new MwSameSlotCore.Table(e, 2, true);
+            try
+            {
+                MwSameSlotCore.Table t = Live();
+                int stride = Math.Max(1, lots.Count / kProbeLots);
+                for (int i = 0; i < lots.Count && asked < kProbeLots; i += stride)
+                {
+                    Lot a = lots[i];
+                    Vector3 c = a.GetCenterPosition();
+                    float best = -1f;
+                    foreach (Lot b in lots)
+                        if (b != a && Same(t, c.x, c.z, b)) best = Math.Max(best, (a.Position - b.Position).LengthSqr());
+                    if (best < 0f) continue;   // alone in its half: the hooks give EA's pick (lotPicksNone)
+                    asked++;
+                    Lot f = LotManager.GetFarthestLot(a);
+                    if (f != null && Same(t, c.x, c.z, f)) { far++; if ((a.Position - f.Position).LengthSqr() == best) farBest++; }
+                    Lot fe = MwLotPicksHook.FarthestOrig(a, null, false);
+                    if (fe != null && Same(t, c.x, c.z, fe)) farEa++;
+                    Lot n = LotManager.GetNearestLot(c);
+                    if (n != null && Same(t, c.x, c.z, n)) near++;
+                    Lot ne = MwLotPicksHook.NearestOrig(c, null, false);
+                    if (ne != null && Same(t, c.x, c.z, ne)) nearEa++;
+                    Lot g = Service.FindLotForServiceNPCToDisappearInto(a);
+                    if (g == null) continue;
+                    goneAsked++;
+                    if (Same(t, c.x, c.z, g)) gone++;
+                    Lot ge = MwLotPicksHook.DisappearOrig(a);
+                    if (ge != null && Same(t, c.x, c.z, ge)) goneEa++;
+                }
+            }
+            finally { MultiWindowSlots.sTable = saved; }
+            int none = sNone - n0;
+            bool ok = asked > 0 && far == asked && farBest == asked && near == asked && gone + none >= goneAsked;
+            r["asked"] = asked; r["farthest"] = far; r["farthestBest"] = farBest; r["farthestEa"] = farEa;
+            r["nearest"] = near; r["nearestEa"] = nearEa; r["leaving"] = gone; r["leavingAsked"] = goneAsked; r["leavingEa"] = goneEa;
+            r["picks"] = sPicks - p0; r["none"] = none; r["ok"] = ok;
+            AtlasNative.Say("atlas:mw pickprobe split x=" + split.ToString("0") + ", lots " + lots.Count + ", asked " + asked + ": farthest "
+                + far + "/" + asked + " in the half, " + farBest + " the half's farthest (EA's body " + farEa + "), nearest " + near + "/" + asked
+                + " (EA's body " + nearEa + "), service leaving " + gone + "/" + goneAsked + " (EA's body " + goneEa + "), picks +" + (sPicks - p0)
+                + ", none +" + none + "; ok " + ok);
+            return r;
+        }
     }
 
     public static class MwLotPicksHook

@@ -2021,3 +2021,28 @@ adds `opportunity targets in`.
   nothing else of the opportunity changes. With one window the table is not live, and EA runs as before.
 
 **Checks.** The package builds (pkg `bac1abea`). Not run in a game; no test entry yet.
+
+## 58. A test entry for the picks hooks: `MwLotPicks.PickProbe` (2026-12-05)
+
+The slot table goes live only once a masked slide has moved content (`Mask(-3) == 1`). No game run has done that yet,
+so none of the `MwLotPicks` hooks has picked under a live table in a game. Their boot line only says the swaps went in.
+
+`Atlas.MwLotPicks.PickProbe()` is TEST ONLY (harness `reflect_call`). For the length of the call it puts in a stand-in
+table, then puts the real one back before it returns:
+- two slots, split at the median lot centre (x);
+- `Moved` set, as after a masked slide.
+
+It takes up to 16 lots, each with another lot in its half, and asks through EA's own entry points:
+- `LotManager.GetFarthestLot(lot)`: must be a lot of the same half, and the half's farthest (`farthestBest`).
+- `LotManager.GetNearestLot(centre)`: must be a lot of the same half.
+- `Service.FindLotForServiceNPCToDisappearInto(lot)`: a lot of the same half. It may fall back to EA's draw when the
+  half has no eligible residential lot; those count in `none`.
+
+EA's own bodies (the Orig stubs) answer the same questions, to show the leak the hooks close. The line
+`atlas:mw pickprobe split x=.., lots N, asked A: farthest ../A in the half, .. the half's farthest (EA's body ..), ..; ok
+True|False` and the returned fields give the counts. No game state changes: the three picks only read.
+
+Not covered: the other picks (they need a Sim, an opportunity or an alarm to call them), and the native Isolate sites
+(they use their own rectangle).
+
+**Checks.** The package builds (pkg `0a8b4bfa`). Not run in a game.
