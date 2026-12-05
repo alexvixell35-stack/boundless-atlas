@@ -184,8 +184,8 @@ static void SelfCheckUh() {
   BYTE *rw = UhZ(0x1000), *P = UhZ(0x200), *bk = UhZ(64), *nodeW = UhZ(0x1A0), *nodeL = UhZ(0x1A0), *tv = UhZ(16), *tree = UhZ(0x60), *root = UhZ(0x20),
        *c1 = UhZ(0x20), *c3 = UhZ(0x20), *wm = UhZ(0x100), *wl = UhZ(0x60), *H = UhZ(0x10), *hb = UhZ(16), *hn = UhZ(0x14), *he = UhZ(0x14), *fp = UhZ(0x40),
        *cache = UhZ(0x24), *polys = UhZ(16), *pts = UhZ(32), *R = UhZ(0x20), *lot = UhZ(0x1C0), *rooms = UhZ(0x44), *pv = UhZ(8), *portal = UhZ(0x60),
-       *eb = UhZ(16), *en1 = UhZ(12), *en2 = UhZ(12), *eo = UhZ(0x4C);
-  bool built = rw && P && bk && nodeW && nodeL && tv && tree && root && c1 && c3 && wm && wl && H && hb && hn && he && fp && cache && polys && pts && R && lot && rooms && pv && portal && eb && en1 && en2 && eo;
+       *eb = UhZ(16), *en1 = UhZ(12), *en2 = UhZ(12), *eo = UhZ(0x4C), *pu = UhZ(0x60);
+  bool built = rw && P && bk && nodeW && nodeL && tv && tree && root && c1 && c3 && wm && wl && H && hb && hn && he && fp && cache && polys && pts && R && lot && rooms && pv && portal && eb && en1 && en2 && eo && pu;
   Chk(built, "UH fakes allocated");
   if (built) {
     const DWORD fakeVt = 0xDEAD0001; g_uhTreeVt = fakeVt;
@@ -217,7 +217,8 @@ static void SelfCheckUh() {
     const int c0 = 3 * 64 + 93;   // chunk (x 93, z 3): 3000 / 32, 100 / 32 (any value inside the grid)
     RD(eL + 8) = 0x0005u | ((DWORD)c0 << 16);
     RD(eL + 0x90) = UA(rooms); RD(eL + 0x94) = UA(rooms) + 0x44;
-    RD(UA(rooms) + 4) = UA(pv); RD(UA(rooms) + 8) = UA(pv) + 4; RD(UA(rooms) + 0x14) = UA(pv); RD(UA(rooms) + 0x18) = UA(pv) + 4;  // the same portal twice
+    RD(UA(rooms) + 4) = UA(pv); RD(UA(rooms) + 8) = UA(pv) + 4; RD(UA(rooms) + 0x14) = UA(pv); RD(UA(rooms) + 0x18) = UA(pv) + 8;  // the same portal twice
+    RD(UA(pv) + 4) = UA(pu);   // and a portal with no link into the world's graph, as a third of a game's: ref 0, point (0, 0)
     RD(UA(pv)) = UA(portal); RD(UA(portal) + 0x4C) = 0xABC4000u | (DWORD)c0; RF(UA(portal) + 0x50) = 3005; RF(UA(portal) + 0x54) = 104;
     RD(eL + 0x124) = UA(eb); RD(eL + 0x128) = 3;
     RD(UA(en1)) = ((DWORD)c0 << 16) | 2; RD(UA(en2)) = ((DWORD)(c0 + 1) << 16) | 7;
@@ -264,6 +265,7 @@ static void SelfCheckUh() {
     const int cN = c0 - 64 - 2;
     Chk(UhApply(0) == 0 && RF(eL + 0xA0 + 48) == -2936 && RF(eL + 0xE0 + 56) == 68 && RF(eL + 0xE0 + 52) == -0.5f, "UH-3 forward: matrices = the builders at the new origin");
     Chk(RF(UA(portal) + 0x50) == 2941 && RF(UA(portal) + 0x54) == 72 && (RD(UA(portal) + 0x4C) & 0x3FFF) == (DWORD)cN && (RD(UA(portal) + 0x4C) & ~0x3FFFu) == 0xABC4000u, "UH-3 forward: portal point and chunk");
+    Chk(g_uh.portals == 1 && RD(UA(pu) + 0x4C) == 0 && RF(UA(pu) + 0x50) == 0 && RF(UA(pu) + 0x54) == 0, "UH-3 forward: a portal with no link (ref 0, no point) is left alone, and a step to lower chunks is not refused for it");
     Chk((RD(eL + 8) >> 16) == (DWORD)cN && (RD(eL + 8) & 0xFFFF) == 5 && (RD(UA(en1)) >> 16) == (DWORD)cN, "UH-3 forward: anchor and edge keys");
     DWORD hit = 0; for (DWORD q = RD(UA(eb) + 4 * (RD(UA(en2)) % 3)); q; q = RD(q + 8)) hit |= q == UA(en2);
     Chk(hit != 0, "UH-3 forward: edge node in its new bucket");
@@ -283,6 +285,9 @@ static void SelfCheckUh() {
     UhFree(); RF(eL + 0xA0 + 52) = 0.5f;
     RD(UA(portal) + 0x4C) = 0xABC4000u | 1;   // chunk x 1: x - 2 falls off the grid
     Chk(UhGate(UA(rw), UA(wm), UA(R), wl2, -64, -32, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "uh3-portal-dropped"), "UH-3: portal off the grid refuses");
+    UhFree(); RD(UA(portal) + 0x4C) = 0xABC4000u | (DWORD)c0; RF(UA(pu) + 0x54) = 7;   // ref 0 with a point: in no game
+    Chk(UhGate(UA(rw), UA(wm), UA(R), wl2, -64, -32, 1, 1, &li, 1) < 0 && !strcmp(g_uhWhy, "uh3-portal-shape"), "UH-3: a portal with ref 0 and a point refuses");
+    RF(UA(pu) + 0x54) = 0;
     UhFree(); RD(UA(portal) + 0x4C) = 0xABC4000u | (DWORD)c0;
     // 10) MW-2: one slot slides alone (docs/049 §6.1). The tree stands; the slot's 256 m subtrees move inside it; only
     // the slot's footprint polygons move. 8 x 8 cells, two slots of 4 x 8; the fake of test-mwmask's TreeTests.
@@ -427,7 +432,7 @@ static void SelfCheckUh() {
       g_uhRoute = 1; Chk(UhCovers(1) && UhLeft(1) == NULL && !UhCovers(5), "UH list: routing covered with all four parts, window restore stays");
       g_uhFpComplete = sc; g_uhRoute = sr; g_uhLoose = sl; }
   }
-  BYTE* all[] = { rw, P, bk, nodeW, nodeL, tv, tree, root, c1, c3, wm, wl, H, hb, hn, he, fp, cache, polys, pts, R, lot, rooms, pv, portal, eb, en1, en2, eo };
+  BYTE* all[] = { rw, P, bk, nodeW, nodeL, tv, tree, root, c1, c3, wm, wl, H, hb, hn, he, fp, cache, polys, pts, R, lot, rooms, pv, portal, eb, en1, en2, eo, pu };
   for (BYTE* p : all) _aligned_free(p);
   Chk(UhFrameBlock() == 0 || RD(kUhFrameDbPP) != 0, "UH-4: no FrameDatabase = nothing done");
   SelfCheckUhFx();
