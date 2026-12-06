@@ -29,7 +29,7 @@ namespace Atlas
             public float MinX, MinZ, MaxX, MaxZ;
         }
 
-        public sealed class Pocket { public ulong Lot; public float X, Z; public bool Home; public int Sims; }
+        public sealed class Pocket { public ulong Lot; public float X, Z; public bool Home, Selected; public int Sims; }
 
         // pressure: the free block is known and below the reserve. Unknown (-1) keeps the normal tier.
         public static bool Pressure(int freeMB) { return freeMB >= 0 && freeMB < kReserveMB; }
@@ -82,6 +82,7 @@ namespace Atlas
                     foreach (Pocket q in Pockets) if (!q.Home && q.Lot == sims[i].HoleLot) pk = q;
                     if (pk == null) { pk = new Pocket { Lot = sims[i].HoleLot, X = sims[i].X, Z = sims[i].Z }; Pockets.Add(pk); }
                     pk.Sims++;
+                    if (sims[i].Selected) pk.Selected = true;
                 }
                 // single linkage with hysteresis: union-find over the live Sims
                 int m = live.Count;
@@ -198,7 +199,7 @@ namespace Atlas
                 foreach (Location l in Locations)
                     s.Append("; L" + l.Id + (l.Camera ? "*" : "") + " tier " + l.Tier + (l.Target != l.Tier ? "(->" + l.Target + ")" : "") + " sims " + l.Sims.Count
                         + " at (" + ((l.MinX + l.MaxX) / 2).ToString("F0") + ", " + ((l.MinZ + l.MaxZ) / 2).ToString("F0") + ") span " + Math.Max(l.MaxX - l.MinX, l.MaxZ - l.MinZ).ToString("F0"));
-                foreach (Pocket p in Pockets) s.Append("; pocket " + (p.Home ? "home" : "hole") + " lot " + p.Lot.ToString("X") + " sims " + p.Sims);
+                foreach (Pocket p in Pockets) s.Append("; pocket " + (p.Home ? "home" : "hole") + " lot " + p.Lot.ToString("X") + " sims " + p.Sims + (p.Selected ? "*" : ""));
                 return s.ToString();
             }
 

@@ -221,6 +221,7 @@ static partial class MwTest
         MwTrackCore.Location h0 = t.Locations[0].Sims.Contains(2) ? t.Locations[0] : t.Locations[1];
         MwTrackCore.Location h1 = h0 == t.Locations[0] ? t.Locations[1] : t.Locations[0];
         Chk(t.Locations.Count == 2 && h0.Camera && h0.Tier == 2048 && !h1.Camera && h1.Tier == 1024, "selected Sim in a pocket: the camera target's location keeps the camera tier");
+        Chk(t.Pockets.Count == 1 && t.Pockets[0].Selected && t.Describe().Contains("sims 1*"), "the selected Sim's pocket is marked * in the log");
         t.Update(s, 4, 1, 2000, 0, 0, 0, 0, 3700, 1000);
         h0 = t.Locations[0].Sims.Contains(2) ? t.Locations[0] : t.Locations[1];
         h1 = h0 == t.Locations[0] ? t.Locations[1] : t.Locations[0];

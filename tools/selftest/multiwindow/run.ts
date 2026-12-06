@@ -44,6 +44,7 @@ const mutants: [string, string, string, string][] = [
   ['MwPageCore.cs', '{ want[k] = p; keep[k] = true; }', '{ want[k] = p; }', 'MW-11: corridor squares dropped while the route lasts'],
   ['MwPageCore.cs', '{ return selectedHere || live.Has(camX, camZ); }', '{ return selectedHere; }', 'MW-11: the camera target does not keep its location full'],
   ['MwTrackCore.cs', 'if (g == camG) loc.Camera = true;', '', 'MW-3: a pocketed selected Sim leaves no camera location'],
+  ['MwTrackCore.cs', 'if (sims[i].Selected) pk.Selected = true;', '', 'MW-3: the selected Sim\'s pocket not marked'],
   ['MwTrackCore.cs', 'if (d <= best) { best = d; camG = g; }', '{ best = d; camG = g; }', 'MW-3: any location takes the camera, however far the target'],
   ['MwTrackCore.cs', 'if (!selLive && !float.IsNaN(camX)', 'if ((selLive || !selLive) && !float.IsNaN(camX)', 'MW-3: the target overrides the selected Sim'],
   ['MwPageCore.cs', '{ return selectedHere || live.Has(camX, camZ); }', '{ return live.Has(camX, camZ); }', 'MW-11: the selected Sim\'s location goes sim-only'],
