@@ -2207,3 +2207,23 @@ Checks: multiwindow self-check PASS 193 (five new: target's location keeps 2048 
 moves and the camera moves with it; target beyond 1024 m: none; unknown: none; the selected Sim back in a location
 wins), mutants 99 / 99 (three new). Not changed: `IsolateSet` and `IsoProbe` still look for the selected Sim's
 location and turn isolation off without one (everything drawn: safe).
+
+## 66. 1205s passed hollow: the camera never moved; IsoProbe now frees the camera and checks the move (2026-12-06)
+
+`atlas-mw2-1205s` PASS, 10 min (Atlas 9fbc3e6; isolate, CameraClamp=1, IsoProbe shrink:512) [verified, its
+atlas.log]. Isolation ran (114 sets; quadtree 364688, camera-visible 80840 and on-screen 1202 answers skipped, 88170
+lots kept far; identity rebase PASS, 147858 slots). But the camera part proved nothing: `camera out` set the target
+from (931, 708) to (1780, 708), 300 m past the shrunk rectangle (456, 213)-(1480, 1237), and both checks read the
+target back at exactly (931, 708). EA's clamp (docs/021 §8) moves a target onto the bound less the 50 m inset, so a
+clamped target would sit near x = 1430; (931, 708) is where it started. Every check of 1205p (no `camera out` there)
+read (931, 708) too. The set did not hold.
+
+**Likely cause** [inferred]: the camera was following or tethered. The agent's working camera moves (`camera_line`,
+`camera_sweep`) call `CameraController.DisableObjectFollow()` and `Untether()` before `SetPositionAndTarget`;
+IsoProbe did not.
+
+**Changed (test only):** `camera out` logs the follow id, frees the camera as the agent does, and logs the target
+right after the set. `camera check` adds `moved True/False` (target more than 1 m from where `camera out` found it);
+queues require `moved True`, so a camera that never moved is a failure, not a pass. `CameraCut` (G-571) uses the
+same setter without freeing the camera; it runs after the player selected a Sim elsewhere, when EA's own focus
+moves the camera to that Sim anyway. Not tested in a game.

@@ -206,6 +206,7 @@ namespace Atlas
                     + (t.mSimOnly ? " simOnlyPlans=" + t.mSimOnlyPlans : ""));
             MultiWindowSlots.sTable = null;
             sIsoTestHalf = 0f;   // TEST ONLY shrink (IsoProbe) ends with the world
+            sProbeTX = sProbeTZ = float.NaN;
             string rays = "";   // MW-10 native ray clip ([MultiWindow] RayClip=1): rays ended at their slot's edge
             try
             {
@@ -430,7 +431,7 @@ namespace Atlas
         // tallies; "camera out" = the camera moved (target and eye together, EA's setter) 300 m past one edge of the
         // rectangle, inside the world; "camera check" = where the target is now; "shrink:<m>" = TEST ONLY, the camera rectangle
         // bounded round the selected Sim (TestShrink). Changes the camera and that bound only; nothing else.
-        static float sProbeX0, sProbeZ0, sProbeX1, sProbeZ1;
+        static float sProbeX0, sProbeZ0, sProbeX1, sProbeZ1, sProbeTX = float.NaN, sProbeTZ = float.NaN;
         // TEST ONLY (IsoProbe "shrink:<m>"): the camera rectangle bounded to a square of half-side m round the selected Sim, so the
         // camera probes have room on a world no larger than the tier (Sunset Valley at tier 2048: "no room"). 0 = off; world quit clears it.
         static float sIsoTestHalf;
@@ -477,19 +478,26 @@ namespace Atlas
                 else if (r.Z1 + kOut < e.Height) nz = r.Z1 + kOut;
                 else if (r.Z0 - kOut > 0f) nz = r.Z0 - kOut;
                 else { d["why"] = "no room: the rectangle covers the world"; return d; }
-                sProbeX0 = r.X0; sProbeZ0 = r.Z0; sProbeX1 = r.X1; sProbeZ1 = r.Z1;
+                sProbeX0 = r.X0; sProbeZ0 = r.Z0; sProbeX1 = r.X1; sProbeZ1 = r.Z1; sProbeTX = tg.x; sProbeTZ = tg.z;
+                // a followed or tethered camera snaps back to its anchor: free it first, as the agent's camera_line does
+                ulong follow = CameraController.GetObjectFollowId();
+                CameraController.DisableObjectFollow(); CameraController.Untether();
                 Vector3 nt = new Vector3(nx, tg.y, nz);
                 CameraController.SetPositionAndTarget(CameraController.GetPosition() + (nt - tg), nt);
+                Vector3 now = CameraController.GetTarget();
                 d["setX"] = nx; d["setZ"] = nz;
                 Say("atlas:mw isoprobe camera out: target (" + tg.x.ToString("F0") + ", " + tg.z.ToString("F0") + ") set to (" + nx.ToString("F0") + ", " + nz.ToString("F0")
-                    + ") outside rect (" + r.X0.ToString("F0") + ", " + r.Z0.ToString("F0") + ")-(" + r.X1.ToString("F0") + ", " + r.Z1.ToString("F0") + ")");
+                    + ") outside rect (" + r.X0.ToString("F0") + ", " + r.Z0.ToString("F0") + ")-(" + r.X1.ToString("F0") + ", " + r.Z1.ToString("F0") + "); follow 0x"
+                    + follow.ToString("X") + " (freed, tether off), target after the set (" + now.x.ToString("F0") + ", " + now.z.ToString("F0") + ")");
             }
             else if (step == "camera check")
             {
                 bool inProbe = tg.x >= sProbeX0 && tg.x <= sProbeX1 && tg.z >= sProbeZ0 && tg.z <= sProbeZ1;
-                d["insideProbeRect"] = inProbe;
+                // without a move the check proves nothing: the target may simply never have left (1205s)
+                bool moved = !float.IsNaN(sProbeTX) && Math.Abs(tg.x - sProbeTX) + Math.Abs(tg.z - sProbeTZ) > 1f;
+                d["insideProbeRect"] = inProbe; d["moved"] = moved;
                 Say("atlas:mw isoprobe camera check: target (" + tg.x.ToString("F0") + ", " + tg.z.ToString("F0") + ") " + (inProbe ? "inside" : "OUTSIDE")
-                    + " the rect of the camera-out step, cuts " + t.mCuts + ", clamp " + (t.mClamp ? "on" : "off"));
+                    + " the rect of the camera-out step, cuts " + t.mCuts + ", clamp " + (t.mClamp ? "on" : "off") + ", moved " + moved);
             }
             return d;
         }
