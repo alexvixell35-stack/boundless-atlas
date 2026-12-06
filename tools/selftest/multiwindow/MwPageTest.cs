@@ -137,6 +137,12 @@ static partial class MwTest
         bool outside = false; foreach (MwPageCore.Pick k in p.Queue) if (!soClip.Rect.Has(MwPageCore.Centre(MwPageCore.KeyX(k.Key)), MwPageCore.Centre(MwPageCore.KeyZ(k.Key)))) outside = true;
         Chk(!outside && p.Queue.Count > 0, "page: sim-only: the corridor stays inside the live rectangle");
 
+        // MW-11 (§2.5): full detail where the camera is: the selected Sim's location, or one whose live rectangle holds the target
+        MwPageCore.Rect camLr = MwPageCore.LiveRect(900, 700, 1000, 800, 512);
+        Chk(MwPageCore.CameraOn(true, camLr, 5000, 5000) && MwPageCore.CameraOn(false, camLr, 950, 750) && MwPageCore.CameraOn(false, camLr, 389, 189)
+            && !MwPageCore.CameraOn(false, camLr, 1512.5f, 750) && !MwPageCore.CameraOn(false, camLr, 5000, 5000),
+            "page: camera on a location: the selected Sim's, or the target inside its live rectangle (a rabbit-hole pocket holds the Sim)");
+
         // ---- clip, union, discs around Sims, pockets ----
         MwPageCore.Want half = Want(1, 256, cx, cz); half.Clip = true; half.Rect = new MwPageCore.Rect(cx, cz - 1000, cx + 1000, cz + 1000);
         p.Clear(); p.Plan(Wants(half));

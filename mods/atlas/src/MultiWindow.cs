@@ -308,20 +308,22 @@ namespace Atlas
         {
             if (mMap == null) BuildMap();
             List<MwPageCore.Want> wants = new List<MwPageCore.Want>();
+            Vector3 cam = CameraController.GetTarget();
             foreach (MwTrackCore.Location l in mTrack.Locations)
             {
                 float r = l.Tier / 2f;
-                // MW-11: a location without the selected Sim wants only the sim-only reach; its rectangle stays the tier's
+                MwPageCore.Rect live = MwPageCore.LiveRect(l.MinX, l.MinZ, l.MaxX, l.MaxZ, r);
+                bool camOn = MwPageCore.CameraOn(l.Camera, live, cam.x, cam.z);
+                // MW-11: a location the camera is not on wants only the sim-only reach; its rectangle stays the tier's
                 // shortcut: no upgrade to the full tier before the camera arrives (the controller's queue, docs/050), the
-                // location takes the full tier on the first plan after the selected Sim is in it.
-                bool so = mSimOnly && !l.Camera;
+                // location takes the full tier on the first plan after the camera target or the selected Sim is in it.
+                bool so = mSimOnly && !camOn;
                 if (so) mSimOnlyPlans++;
-                MwPageCore.Want w = new MwPageCore.Want { Id = l.Id, R = so ? Math.Min(r, MwPageCore.kNearM) : r, SimOnly = so, Clip = true,
-                                                          Rect = MwPageCore.LiveRect(l.MinX, l.MinZ, l.MaxX, l.MaxZ, r) };
+                MwPageCore.Want w = new MwPageCore.Want { Id = l.Id, R = so ? Math.Min(r, MwPageCore.kNearM) : r, SimOnly = so, Clip = true, Rect = live };
                 foreach (ulong id in l.Sims)
                     for (int i = 0; i < n; i++)
                         if (mBuf[i].Id == id) { w.X.Add(mBuf[i].X); w.Z.Add(mBuf[i].Z); AddRoute(w, mSims[i]); break; }
-                if (l.Camera) { Vector3 c = CameraController.GetTarget(); w.X.Add(c.x); w.Z.Add(c.z); }   // clipped to the location's rectangle
+                if (camOn) { w.X.Add(cam.x); w.Z.Add(cam.z); }   // clipped to the location's rectangle
                 wants.Add(w);
             }
             foreach (MwTrackCore.Pocket pk in mTrack.Pockets)

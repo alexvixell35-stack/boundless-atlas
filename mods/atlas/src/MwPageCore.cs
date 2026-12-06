@@ -43,6 +43,9 @@ namespace Atlas
         public static int KeyZ(long k) { return (int)(k >> 32); }
 
         // a location's live rectangle while no masked slide has moved it (MW-2): its members' extent grown by the tier radius
+        // MW-11 (§2.5 "the window the camera is on"): a location keeps full detail when it holds the selected Sim or its live
+        // rectangle holds the camera target (the selected Sim may sit in a rabbit hole, a pocket, while the camera stays here)
+        public static bool CameraOn(bool selectedHere, Rect live, float camX, float camZ) { return selectedHere || live.Has(camX, camZ); }
         public static Rect LiveRect(float minX, float minZ, float maxX, float maxZ, float r) { return new Rect(minX - r, minZ - r, maxX + r, maxZ + r); }
 
         // lots the pager may hand to loader A in one step of stepS seconds at a sim budget of budgetMs per tick; at least 1

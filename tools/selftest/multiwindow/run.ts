@@ -42,6 +42,8 @@ const mutants: [string, string, string, string][] = [
   ['MwPageCore.cs', 'if (fresh && (!w.SimOnly || (w.Clip', 'if (fresh && (w.R >= 0f || (w.Clip','MW-11: a sim-only corridor adds nothing'],
   ['MwPageCore.cs', 'if (fresh && (!w.SimOnly || (w.Clip && !w.Rect.Has(Centre(ix), Centre(iz))))) continue;', 'if (fresh && !w.SimOnly) continue;', 'MW-11: the sim-only corridor leaves the live rectangle'],
   ['MwPageCore.cs', '{ want[k] = p; keep[k] = true; }', '{ want[k] = p; }', 'MW-11: corridor squares dropped while the route lasts'],
+  ['MwPageCore.cs', '{ return selectedHere || live.Has(camX, camZ); }', '{ return selectedHere; }', 'MW-11: the camera target does not keep its location full'],
+  ['MwPageCore.cs', '{ return selectedHere || live.Has(camX, camZ); }', '{ return live.Has(camX, camZ); }', 'MW-11: the selected Sim\'s location goes sim-only'],
   ['MwBudgetCore.cs', 'LiveMB = Live();\n                if (Known && BudgetMB + Headroom < 0 && !Shrinkable()) Pressure = true;', 'LiveMB = Live(); HighWaterMB = LiveMB;\n                if (Known && BudgetMB + Headroom < 0 && !Shrinkable()) Pressure = true;', 'a shrink returns address space (G-572)'],
   ['MwBudgetCore.cs', 'if (w.Tier < w.Required) w.Tier = w.Required;', '', 'required tier not served'],
   ['MwBudgetCore.cs', 'BudgetMB - spent - charge > kGrowKeepMB)', 'BudgetMB - spent - charge > 0)', 'grow margin lost'],

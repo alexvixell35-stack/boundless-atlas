@@ -2157,3 +2157,31 @@ quit: updates 65, faults 0.
 Not shown: a pick under a live table (a masked slide that moved content, the arm gate's `-95`), the opportunity
 targets hook (no opportunity step ran), and the nearest pick differing from EA's (the nearest lot is in the half
 anyway).
+
+## 64. The pager's first game run (1205r); sim-only follows the camera, not only the selected Sim (2026-12-06)
+
+`atlas-mw2-1205r` PASS, 27.9 min (Atlas 0cd356e, pkg a05e91a9; Sunset Valley, a new game, 20 min at fast speed;
+Track=1 Pager=1 SimOnly=1 Budget=1 SameSlot=1 RayClip=1) [verified, its atlas.log]. The first game run of the
+MW-4 pager, the MW-5 budget controller and the MW-11 sim-only reach, all logging only:
+
+- Pager map: 92 lots and 7 world-lot objects in 70 squares (15 ms). 82 plan lines; quit `loads=1947 drops=1910
+  lots=188 lotsDropped=166 worldObjs=3 loaded=37 queue=0 simOnlyPlans=119`. First plan: 810 squares wanted (the
+  1024 m disc), 7 loaded per step.
+- Budget: grows 0, shrinks 0, limited 0, high water 154 MB; the last plan line says PRESSURE with headroom 60 MB.
+- Tracker: updates 635, faults 0, tier steps 3, world-switch plans 6. Identity rebase PASS (149810 slots).
+
+**Found: sim-only keyed on the selected Sim, not on the camera.** Late in the run the selected Sim went into a rabbit
+hole (a pocket): no location held it, so L1 (the other two household Sims) went sim-only and its plan fell from 810
+squares to 15, while the camera had not moved. docs/049 §2.5 says the full tier is for "the window the camera is on".
+Once the pager acts, that would page out the area the player is looking at whenever the selected Sim is in a rabbit
+hole; the 1947 loads and 1910 drops are mostly that flip, back and forth.
+
+**Fixed:** `MwPageCore.CameraOn(selectedHere, live, camX, camZ)`: a location keeps its tier when it holds the
+selected Sim or its live rectangle holds the camera target, and then also gets the camera disc. multiwindow
+self-check PASS 188, mutants 96 / 96 (two new: the target ignored, the selected Sim's location going sim-only).
+
+**The same assumption elsewhere** [verified, read]: the tracker's `Location.Camera` (MwTrackCore:121) is "holds
+the selected Sim". Its tier rule (line 123) steps a location down to the secondary tier (1024) when the selected Sim
+leaves it, so L1 went 2048 -> 1024 here too (`tierSteps=3`); logging only, MW-3's call, left as it is. `IsolateSet`
+turns isolation off when no location holds the selected Sim (everything drawn: safe). Still open: a camera target
+in no location at all (looking at the rabbit hole far from home) gets no disc; nothing in §4.4 covers it.
