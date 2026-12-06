@@ -2227,3 +2227,20 @@ right after the set. `camera check` adds `moved True/False` (target more than 1 
 queues require `moved True`, so a camera that never moved is a failure, not a pass. `CameraCut` (G-571) uses the
 same setter without freeing the camera; it runs after the player selected a Sim elsewhere, when EA's own focus
 moves the camera to that Sim anyway. Not tested in a game.
+
+## 67. 1205t: the pager keeps the home location while a Sim is in the rabbit hole (2026-12-06)
+
+`atlas-mw2-1205t` PASS, 27.8 min (Atlas bdf14f6, pkg e719895c; the 1205r repro and rules) [verified, its atlas.log].
+The household sent a Sim into the same rabbit-hole lot as in 1205r (pocket `6C11001DA75281F0`, 4 locations lines with
+a pocket). This time L1 stayed the camera location (`L1*`, tier 2048) throughout:
+
+| | 1205r (0cd356e) | 1205t (bdf14f6) |
+|---|---|---|
+| lowest `pager wanted` | 15 squares | 811 squares |
+| pager loads / drops | 1947 / 1910 | 1553 / 685 |
+| `simOnlyPlans` | 119 | 0 |
+| tracker `tierSteps` | 3 | 0 |
+
+Identity rebase PASS (149930 slots), tracker faults 0, budget grows / shrinks 0. [inferred] that the pocketed Sim was
+the selected one, as in 1205r: same household, same lot, same composition (2 in L1, 1 in the pocket); the log does
+not name the selected Sim. The few plans above 900 squares are the camera disc plus Sims spread out (span 334 m).
