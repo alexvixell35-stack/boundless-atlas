@@ -2188,3 +2188,22 @@ the selected Sim". Its tier rule (line 123) steps a location down to the seconda
 leaves it, so L1 went 2048 -> 1024 here too (`tierSteps=3`); logging only, MW-3's call, left as it is. `IsolateSet`
 turns isolation off when no location holds the selected Sim (everything drawn: safe). Still open: a camera target
 in no location at all (looking at the rabbit hole far from home) gets no disc; nothing in §4.4 covers it.
+
+## 65. The tracker's camera location follows the camera target while the selected Sim is in a pocket (2026-12-06)
+
+§64's sibling, fixed at the root. `MwTrackCore.Location.Camera` was "holds the selected Sim"; with the selected Sim
+in a rabbit hole (a pocket, no location) no location was the camera's. Four readers took that as "the player looks
+nowhere": the tier rule (the home location stepped 2048 -> 1024 after the dwell, 1205r `tierSteps=3`, which halves
+the pager's radius even with §64's fix), the budget's camera window (`kCameraTier` normal tier), the sidecar's `cam`
+flag, and the log's `*`.
+
+**Fix:** `Tracker.Update(..., camX, camZ)` (the old signature passes NaN = unknown, as before). The camera location
+is the selected Sim's; when the selected Sim is in no location, it is the location whose Sims' extent, grown by
+1024 m (half the camera tier), holds the camera target, the nearest if several (square distance). A target farther
+from every location, or unknown, gives none, as before. The selected Sim in a location always wins, wherever the
+target is, so the camera clamp (MW-6) keeps its anchor. `MultiWindow` passes `CameraController.GetTarget()`.
+
+Checks: multiwindow self-check PASS 193 (five new: target's location keeps 2048 while the other is 1024; the target
+moves and the camera moves with it; target beyond 1024 m: none; unknown: none; the selected Sim back in a location
+wins), mutants 99 / 99 (three new). Not changed: `IsolateSet` and `IsoProbe` still look for the selected Sim's
+location and turn isolation off without one (everything drawn: safe).

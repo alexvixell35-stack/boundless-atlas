@@ -62,6 +62,14 @@ namespace Atlas
             // active household's lot (homeLot 0 = none). nowMin: sim minutes, for the dwell.
             public void Update(SimPos[] sims, int n, double nowMin, int freeMB, int forced, ulong homeLot, float homeX, float homeZ)
             {
+                Update(sims, n, nowMin, freeMB, forced, homeLot, homeX, homeZ, float.NaN, float.NaN);
+            }
+
+            // camX/camZ: the camera target (NaN = unknown). The camera location is the selected Sim's; while the selected Sim
+            // is in a rabbit hole (no location, §2.2) it is the location the camera target is on (§2.5), so a household
+            // location the player is looking at keeps the camera tier.
+            public void Update(SimPos[] sims, int n, double nowMin, int freeMB, int forced, ulong homeLot, float homeX, float homeZ, float camX, float camZ)
+            {
                 int sec = forced > 0 ? forced : SecondaryTier(freeMB);
                 float r = sec / 2f, rh = r + kHystM;
                 // pockets: Sims inside a rabbit hole, one per rabbit-hole lot (§2.2)
@@ -97,6 +105,20 @@ namespace Atlas
                     g.Add(live[i]);
                 }
                 List<List<int>> order = new List<List<int>>(groups.Values);
+                List<int> camG = null;
+                bool selLive = false;
+                foreach (int i in live) if (sims[i].Selected) selLive = true;
+                if (!selLive && !float.IsNaN(camX) && !float.IsNaN(camZ))
+                {
+                    float best = 2048 / 2f;   // the camera tier's radius round the location's Sims
+                    foreach (List<int> g in groups.Values)
+                    {
+                        float x0 = float.MaxValue, z0 = float.MaxValue, x1 = float.MinValue, z1 = float.MinValue;
+                        foreach (int i in g) { x0 = Math.Min(x0, sims[i].X); x1 = Math.Max(x1, sims[i].X); z0 = Math.Min(z0, sims[i].Z); z1 = Math.Max(z1, sims[i].Z); }
+                        float d = Math.Max(Math.Max(x0 - camX, camX - x1), Math.Max(z0 - camZ, camZ - z1));   // square distance to the extent
+                        if (d <= best) { best = d; camG = g; }
+                    }
+                }
                 order.Sort(delegate (List<int> a, List<int> b) { return a.Count != b.Count ? b.Count - a.Count : a[0] - b[0]; });
                 // identity: a group keeps the prior location id most of its Sims had (largest group first)
                 Dictionary<int, bool> taken = new Dictionary<int, bool>();
@@ -120,6 +142,7 @@ namespace Atlas
                         loc.MinZ = Math.Min(loc.MinZ, sims[i].Z); loc.MaxZ = Math.Max(loc.MaxZ, sims[i].Z);
                         if (sims[i].Selected) loc.Camera = true;
                     }
+                    if (g == camG) loc.Camera = true;
                     loc.Target = forced > 0 ? forced : Math.Max(loc.Camera ? 2048 : sec, MwSlotsCore.TierFor(Math.Max(loc.MaxX - loc.MinX, loc.MaxZ - loc.MinZ)));
                     Location old;
                     if (forced > 0 || !mPrevLoc.TryGetValue(id, out old)) loc.Tier = loc.Target;   // new: at its target

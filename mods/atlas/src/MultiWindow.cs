@@ -271,7 +271,8 @@ namespace Atlas
             Vector3 hp = home != null ? home.GetCenterPosition() : Vector3.Zero;
             double now = SimClock.CurrentTicks / (double)SimClock.ConvertToTicks(1f, TimeUnit.Minutes);
             int free = MultiWindowNative.FreeMB();
-            mTrack.Update(mBuf, n, now, free, mForced, home != null ? home.LotId : 0, hp.x, hp.z);
+            Vector3 camT = CameraController.GetTarget();
+            mTrack.Update(mBuf, n, now, free, mForced, home != null ? home.LotId : 0, hp.x, hp.z, camT.x, camT.z);
             Rect e = World.GetTerrainExtents();   // read at use (EA worlds start at 0): no world-size constant
             MwSlotsCore.Plan plan = MwSlotsCore.Place(e.Width, e.Height, mTrack.ToSlots(mSlots));
             mUpdates++;

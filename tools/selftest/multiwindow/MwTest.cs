@@ -211,6 +211,29 @@ static partial class MwTest
         s[0].InHole = true; s[0].HoleLot = 0xAB;
         t.Update(s, 4, 0, 2000, 0, 0x77, 3800, 3800);
         Chk(t.Locations.Count == 0 && t.Pockets.Count == 3 && t.Pockets[0].Sims == 3, "everyone in rabbit holes: no location");
+        // the selected Sim in a rabbit hole: the camera location is the one the camera target is on (§2.5)
+        t.Clear();
+        s[0] = new MwTrackCore.SimPos { Id = 1, X = 3000, Z = 3000, InHole = true, HoleLot = 0xAB, Selected = true };
+        s[1] = new MwTrackCore.SimPos { Id = 2, X = 1000, Z = 1000 };
+        s[2] = new MwTrackCore.SimPos { Id = 3, X = 1100, Z = 1000 };
+        s[3] = new MwTrackCore.SimPos { Id = 4, X = 3800, Z = 1000 };
+        t.Update(s, 4, 0, 2000, 0, 0, 0, 0, 1050, 1300);
+        MwTrackCore.Location h0 = t.Locations[0].Sims.Contains(2) ? t.Locations[0] : t.Locations[1];
+        MwTrackCore.Location h1 = h0 == t.Locations[0] ? t.Locations[1] : t.Locations[0];
+        Chk(t.Locations.Count == 2 && h0.Camera && h0.Tier == 2048 && !h1.Camera && h1.Tier == 1024, "selected Sim in a pocket: the camera target's location keeps the camera tier");
+        t.Update(s, 4, 1, 2000, 0, 0, 0, 0, 3700, 1000);
+        h0 = t.Locations[0].Sims.Contains(2) ? t.Locations[0] : t.Locations[1];
+        h1 = h0 == t.Locations[0] ? t.Locations[1] : t.Locations[0];
+        Chk(!h0.Camera && h0.Target == 1024 && h1.Camera && h1.Tier == 2048, "the target moves to the other location: it takes the camera");
+        t.Update(s, 4, 2, 2000, 0, 0, 0, 0, 2400, 3000);
+        Chk(!t.Locations[0].Camera && !t.Locations[1].Camera, "the target more than 1024 m from every location: none");
+        t.Update(s, 4, 3, 2000, 0, 0, 0, 0, float.NaN, float.NaN);
+        Chk(!t.Locations[0].Camera && !t.Locations[1].Camera, "target unknown: none (as before)");
+        s[0].InHole = false; s[0].X = 3850; s[0].Z = 1000;
+        t.Update(s, 4, 4, 2000, 0, 0, 0, 0, 1050, 1000);
+        h0 = t.Locations[0].Sims.Contains(2) ? t.Locations[0] : t.Locations[1];
+        h1 = h0 == t.Locations[0] ? t.Locations[1] : t.Locations[0];
+        Chk(!h0.Camera && h1.Camera, "the selected Sim in a location: its location is the camera's, wherever the target is");
         // TestTier gate and the forced tier
         string why;
         Chk(MwTrackCore.TestTier(512, "C:\\x\\Worlds\\AtlasCawStitchedWN_4096.world", false, out why) == 512, "TestTier on an Atlas generated world");
