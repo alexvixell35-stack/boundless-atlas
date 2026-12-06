@@ -2172,9 +2172,12 @@ MW-4 pager, the MW-5 budget controller and the MW-11 sim-only reach, all logging
 
 **Found: sim-only keyed on the selected Sim, not on the camera.** Late in the run the selected Sim went into a rabbit
 hole (a pocket): no location held it, so L1 (the other two household Sims) went sim-only and its plan fell from 810
-squares to 15, while the camera had not moved. docs/049 §2.5 says the full tier is for "the window the camera is on".
+squares to 15, while the camera stayed home [inferred: the pager lines do not log the camera target; the identity
+rebase at the end shifted `Camera.mPreviousTarget` from (930.5, 707.5), inside L1, and the harness does not move the
+camera]. docs/049 §2.5 says the full tier is for "the window the camera is on".
 Once the pager acts, that would page out the area the player is looking at whenever the selected Sim is in a rabbit
-hole; the 1947 loads and 1910 drops are mostly that flip, back and forth.
+hole. The plan lines show two such flips (840 -> 26 and 882 -> 37 loaded squares): about 1660 of the 1910 drops, and
+about 860 of the 1947 loads (re-loading what the first flip dropped; the first fill is another 840).
 
 **Fixed:** `MwPageCore.CameraOn(selectedHere, live, camX, camZ)`: a location keeps its tier when it holds the
 selected Sim or its live rectangle holds the camera target, and then also gets the camera disc. multiwindow
